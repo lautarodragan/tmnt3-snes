@@ -19,6 +19,7 @@ RT_TILEMAP   = $7E2000      ; 2 x 32 x 32 tilemap words: NES nametables 0, 1
 RT_ATTR      = $7E3000      ; 2 x 64 attribute bytes, as the NES holds them
 RT_OAM       = $7E3100      ; 544 bytes: the SNES OAM to DMA (512 + high table)
 RT_APU_LOG   = $7E3400      ; test builds: packets sent (tests/test_snes_runtime.py)
+RT_VIEW_LOG  = $7E4F00      ; the last 64 view switches: return address (3 bytes), new bank
 RT_SPLITS    = $7E5000      ; 512 records of the frame's mid-frame writes (4 bytes)
 RT_HDMA_A    = $7E6000      ; HDMA tables, double-buffered (split.asm)
 RT_HDMA_B    = $7E7000

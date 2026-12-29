@@ -50,6 +50,7 @@ q_end:      .res 2
 q_src:      .res 3
 budget:     .res 2
 reg_tmw:    .res 1
+frame_ready: .res 1         ; rt_frame_end has prepared the queue and tables
 reg_inidisp: .res 1
 vb_tmp:     .res 2
 vb_row:     .res 2
@@ -156,6 +157,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda #$80
     pha
     plb
+    stz frame_ready         ; (a vblank meanwhile leaves the queue alone)
     ldx #0
     stx q_end
     stz queue
@@ -301,6 +303,8 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ora reg_tmw
     sta reg_tmw
     stz rt_split_on
+    lda #1
+    sta frame_ready
 
     rep #$30
     plb
@@ -531,6 +535,12 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda #$80
     pha
     plb
+    lda #$80
+    sta rt_vbl              ; (PPUSTATUS bit 7 for the game's vblank waits)
+    lda frame_ready
+    bne :+
+    jmp @not_ready          ; no frame prepared (start-up, or still preparing)
+:   stz frame_ready
     lda reg_inidisp
     bpl :+
     sta INIDISP             ; forced blank before the transfers
@@ -663,7 +673,9 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 :   cmp rt_vblank_maxline
     bcc :+
     sta rt_vblank_maxline
-:   rep #$30
+:
+@not_ready:
+    rep #$30
     pld
     plb
     ply

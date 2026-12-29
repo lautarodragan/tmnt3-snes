@@ -24,7 +24,9 @@
 .export rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
-.export rt_mmc3_select, rt_mmc3_data, rt_mmc3_mirror
+.export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
+.export rt_views_on, rt_view_bank, rt_vlog
+.import rt_view_table
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val
@@ -41,7 +43,10 @@ rt_mirror:      .res 1      ; MMC3 $A000 bit 0: 0 vertical, 1 horizontal
 rt_bank_select: .res 1
 rt_chr:         .res 6      ; R0-R5
 rt_chr_dirty:   .res 1      ; bit n: Rn changed since the last vblank
-rt_prg:         .res 2      ; R6, R7 (the views: milestone 1)
+rt_prg:         .res 2      ; R6, R7
+rt_views_on:    .res 1      ; set by the port's start-up: R6/R7 switch views (not in tests)
+rt_view_bank:   .res 1      ; $80 + the view the game runs in
+rt_vlog:        .res 1
 rt_pal:         .res 32     ; palette RAM
 rt_pal_dirty:   .res 1
 rt_rows:        .res 8      ; dirty tilemap rows: bytes 0-3 nametable 0, 4-7 nametable 1
@@ -858,8 +863,24 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     rtl
 .endproc
 
+.proc rt_mmc3_data_x
+    ENTER
+    txa
+    bra mmc3_data
+.endproc
+
+.proc rt_mmc3_data_y
+    ENTER
+    tya
+    bra mmc3_data
+.endproc
+
 .proc rt_mmc3_data
     ENTER
+.endproc
+; (the three entries share this frame: P, A, X, Y pushed, the JSL's return
+; address at 8,s, its bank at 10,s)
+.proc mmc3_data
     sta rt_val
     rep #$20
     .a16
@@ -878,7 +899,6 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sta rt_split_val + 1
     lda #4
     jsr split_rec
-    lda rt_val
     lda f:bits,x
     ora rt_chr_dirty
     sta rt_chr_dirty
@@ -887,6 +907,59 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 @prg:
     lda rt_val
     sta rt_prg - 6,x
+    lda rt_views_on
+    beq @done
+    ; the view of R7 ($A000) and R6 ($C000): the code goes on at the same
+    ; address in that view (the caller is in a fixed bank, the same in all
+    ; views, or in the window that does not change), data bank with it
+    rep #$20
+    .a16
+    lda rt_prg + 1          ; R7 * 32 + R6
+    and #$001F
+    asl
+    asl
+    asl
+    asl
+    asl
+    sta rt_tmp
+    lda rt_prg
+    and #$001F
+    ora rt_tmp
+    tax
+    sep #$20
+    .a8
+    lda f:rt_view_table,x
+    and #$7F
+    clc
+    adc #$80
+    cmp rt_view_bank
+    beq @done
+    sta rt_view_bank
+    ; (a log of the last 64 switches for debugging: RT_VIEW_LOG)
+    pha
+    lda rt_vlog
+    rep #$20
+    .a16
+    and #$00FC
+    tax
+    sep #$20
+    .a8
+    lda 9,s                 ; (A pushed: the frame is one byte deeper)
+    sta f:RT_VIEW_LOG,x
+    lda 10,s
+    sta f:RT_VIEW_LOG + 1,x
+    lda 11,s
+    sta f:RT_VIEW_LOG + 2,x
+    lda 1,s
+    sta f:RT_VIEW_LOG + 3,x
+    lda rt_vlog
+    clc
+    adc #4
+    sta rt_vlog
+    pla
+    sta 10,s                ; the return bank
+    pha
+    plb                     ; the data bank
     LEAVE
 .endproc
 

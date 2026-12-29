@@ -208,7 +208,10 @@ def record(play_name, frames, rom=None, shots=()):
 def assemble(apu=False):
     os.makedirs(BUILD, exist_ok=True)
     objs = []
-    flags = ["--cpu", "65816", "-I", "snes", "-I", "snes/runtime", "-I", "build/snes", "-D", "RT_TEST"]
+    flags = ["--cpu", "65816", "-I", "snes", "-I", "snes/runtime", "-I", "build/snes",
+             "--bin-include-dir", "build/snes", "-D", "RT_TEST"]
+    from tools.snes import views
+    views.main(["--table", os.path.join(BUILD, "view_table.bin")])
     for m in MODULES:
         o = os.path.join(BUILD, "rt_%s.o" % m)
         subprocess.check_call(["ca65"] + flags + ["-o", o, "snes/runtime/%s.asm" % m], cwd=ROOT)

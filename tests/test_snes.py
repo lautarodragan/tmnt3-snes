@@ -16,7 +16,7 @@ from tools.snes import mkrom, views
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
-NES = os.path.join(ROOT, "build", "tmnt3.nes")
+NES = os.path.join(ROOT, "build", "snes", "program.nes")  # the -D SNES program the views hold
 CHR0 = os.path.join(ROOT, "assets", "chr", "chr_00.bin")
 
 
@@ -94,25 +94,49 @@ def boot(core):
 
 
 @pytest.mark.parametrize("core", [snes.SNES9X, snes.BSNES], ids=["snes9x", "bsnes"])
-def test_boot_stub(sfc, core):
+def test_boots_into_the_game(sfc, core):
+    """The start-up runs the NES reset handler: the game's frame counter
+    (game.GAME_FRAME) counts the NES NMI handler's frames."""
     c = boot(core)
     try:
-        assert c.ram(0x804, 4) == b"SNES"
-        frames = c.peek16(0x800)
-        c.run(30)
-        assert c.peek16(0x800) - frames == 30       # one NMI per frame
-        img = c.image()
-        assert img.size == (256, 224)
-        assert len(img.getcolors()) == 4             # the grid in four colours
+        assert c.ram(0x800, 4) == b"SNES"
+        c.run(200)
+        assert c.peek(game.GAME_FRAME) >= 150
         if c.has_mem_api:
-            tiles = snes_chr.to_snes_2bpp(open(CHR0, "rb").read()[:0x1000])
-            assert c.vram()[:0x1000] == tiles
-            assert c.cgram()[:4] == [0x2800, 0x294A, 0x56B5, 0x7FFF]
-            assert c.oam()[1] == 0xF0
             r = c.regs()
-            assert r["emulation"] == 0 and r["db"] == 0x80
+            assert r["emulation"] == 0 and 0x100 <= r["s"] <= 0x1FF
     finally:
         c.close()
+
+
+def test_attract_ram_matches_the_nes(sfc, rom, core):
+    """Milestone 0's exit criterion: the first 300 logic frames from power-on
+    (no input: the logos, the attract mode's start) leave the same RAM on
+    the SNES as on the NES, but for compare.EXCLUDE (stack page, OAM buffer,
+    IRQ machinery) and the RNG (stirred by the idle loop, CPU timing)."""
+    from tools import compare
+    from tools.emu import retro
+
+    def logic_frames(c, n):
+        out, last = [], None
+        while len(out) < n and c.frame_count < 3 * n:
+            c.run(1)
+            g = c.peek(game.GAME_FRAME)
+            if g != last and not c.peek(game.NMI_BUSY):
+                last = g
+                out.append(c.ram(0, 0x800))
+        c.close()
+        return out
+
+    if not os.path.exists(snes.SNES9X):
+        pytest.skip("no snes9x core")
+    nes = logic_frames(retro.Console(rom, core=core), 300)
+    sn = logic_frames(snes.Console(SFC), 300)
+    assert len(sn) == 300
+    m = compare.mask(compare.EXCLUDE + compare.RNG)
+    for i, (x, y) in enumerate(zip(nes, sn)):
+        diff = [(hex(j), x[j], y[j]) for j in range(0x800) if x[j] != y[j] and m[j]]
+        assert not diff, (i, diff[:8])
 
 
 def test_cores_agree(sfc):
