@@ -73,6 +73,14 @@ chr_pend:   .res 1          ; bit 0: BG set changed, bit 1: OBJ set changed (emi
 pend_line:  .res 2
 sc_line:    .res 2
 we_ptr:     .res 2
+hx_src:     .res 2          ; template: the source of b_hx (a record, SRC_START, SRC_FIXED)
+ch_owner:   .res 2          ;   that of the scroll channel's pending entry
+tpl_rec:    .res 1          ;   recording this build's patch list
+tpl_abort:  .res 1          ;   this picture cannot be a template
+tpl_sig:    .res 2          ;   this buffer's signature, patch list (bank $7E offsets)
+tpl_patch:  .res 2
+tpl_n:      .res 2
+img_epoch:  .res 2          ; changes when assign_images assigns anew
 last_n_bg:  .res 2          ; assign_images: the last frame's sets
 last_n_obj: .res 2
 last_bg_cfg: .res 16
@@ -108,6 +116,10 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bne :+
     ldx #.loword(RT_HDMA_B)
 :   stx b_buf
+    jsr tpl_check               ; the same shape as this buffer's last picture:
+    bcc :+                      ; its scroll values patched in, done
+    rts
+:
     ; the frame-start state
     lda rt_split_on
     beq @current
@@ -163,6 +175,9 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     pla
     ora b_hx
     sta b_hx
+    ldx #SRC_START              ; (template: the horizontal scroll's source)
+    stx hx_src
+    stx ch_owner
     ; the sets
     rep #$20
     .a16
@@ -231,6 +246,10 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     .a16
     lda f:RT_SPLITS + 2,x
     sta b_hx
+    lda b_rec                   ; (template: this record is its source)
+    lsr
+    lsr
+    sta hx_src
     sep #$20
     .a8
     jsr emit_scroll
@@ -240,6 +259,10 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bne @not_v
     rep #$20                    ; v: both scrolls start again here
     .a16
+    lda b_rec                   ; (template: this record is its source)
+    lsr
+    lsr
+    sta hx_src
     lda f:RT_SPLITS + 2,x
     sta b_tmp
     jsr v_to_y
@@ -306,6 +329,14 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
 @not_chr:
     cmp #6
     bne @not_fine
+    rep #$20                    ; (template: this record is its source)
+    .a16
+    lda b_rec
+    lsr
+    lsr
+    sta hx_src
+    sep #$20
+    .a8
     lda b_hx                    ; fine X only
     and #$F8
     ora f:RT_SPLITS + 2,x
@@ -350,7 +381,7 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     cpy #5
     bne :-
     jsr assign_images
-    rts
+    jmp tpl_done
 .endproc
 
 ; the CHR sets changed by the records of the line pend_line, when the
@@ -659,7 +690,13 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
 :   ; the same data: nothing changes
     cpy #0
     bne @one
-    lda ch_new + 2
+    lda tpl_rec                 ; (template: another source is another entry)
+    and #$00FF
+    beq :+
+    lda hx_src
+    cmp ch_owner
+    bne @cmp
+:   lda ch_new + 2
     eor ch_data + 2,x
     sta we_ptr                  ; (scratch)
     lda ch_new
@@ -707,6 +744,9 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     ldx we_ptr
     sta f:$7E0003,x
     plx
+    lda we_ptr
+    inc a
+    jsr tpl_entry               ; (template: where this entry's HOFS is)
     lda #5
     bra @adv
 @one_w:
@@ -726,6 +766,11 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     sta ch_data,x
     lda ch_new + 2
     sta ch_data + 2,x
+    cpy #0
+    bne :+
+    lda hx_src
+    sta ch_owner
+:
 @done:
     sep #$20
     .a8
@@ -803,6 +848,10 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     rep #$20
     .a16
     lda we_ch
+    bne :+
+    txa
+    jsr tpl_entry               ; (template: where this entry's HOFS is)
+:   lda we_ch
     asl
     tay                         ; 4 * channel: the pending data
     lda we_ch
@@ -863,6 +912,411 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     lda #0
     sta f:$7E0000,x
     ply
+    rts
+.endproc
+
+; --- templates ------------------------------------------------------------------------
+; A picture is kept with its shape: the frame-start state but the horizontal
+; scroll, and the records but the horizontal scroll values (kind 1). When a
+; frame has the shape of the last picture built in the same buffer (and the
+; CHR images are as they were), that picture is reused: only the HOFS of its
+; scroll entries are written again, each from its source (the record, or the
+; frame-start scroll). Stage 2's water changes nothing else from frame to
+; frame. Per buffer, in bank $7E: TPL_SIG (count, epoch, start, records)
+; and TPL_PATCH (count, then offset and source per scroll entry).
+TPL_MAX    = 128                ; records in a template at most
+TPL_SIG_A  = $9000
+TPL_SIG_B  = $9400
+TPL_PAT_A  = $9800
+TPL_PAT_B  = $A000
+SRC_START  = $FFFF
+SRC_FIXED  = $FFFE
+
+; C set: the picture was the buffer's template, patched; else the build
+; goes on, recording (b_buf chosen)
+.proc tpl_check
+    .a8
+    .i16
+    stz tpl_abort
+    stz tpl_rec
+    rep #$20
+    .a16
+    ldx #TPL_SIG_A
+    ldy #TPL_PAT_A
+    lda b_buf
+    cmp #.loword(RT_HDMA_A)
+    beq :+
+    ldx #TPL_SIG_B
+    ldy #TPL_PAT_B
+:   stx tpl_sig
+    sty tpl_patch
+    ; this frame's shape against the buffer's
+    lda #0
+    ldy rt_split_on - 1
+    cpy #$0100
+    bcc :+
+    lda rt_split_count
+:   sta tpl_n
+    cmp #TPL_MAX + 1
+    bcc :+
+    jmp @new_bad
+:   ldx tpl_sig
+    cmp f:$7E0000,x
+    bne @new
+    lda img_epoch
+    cmp f:$7E0002,x
+    bne @new
+    jsr tpl_start_bytes         ; X = tpl_sig: compares the start (Z)
+    bne @new
+    ; the records
+    ldy #0
+@rec:
+    cpy tpl_n
+    beq @same
+    tya
+    asl
+    asl
+    tax                         ; the record
+    clc
+    adc tpl_sig
+    adc #14
+    sta b_tmp                   ; its copy in the signature
+    jsr tpl_rec_key             ; A = the record's line and kind, as kept
+    phx
+    ldx b_tmp
+    cmp f:$7E0000,x
+    plx
+    bne @new
+    and #$0700
+    cmp #$0100
+    beq :+                      ; kinds 1, 6: the value is patched
+    cmp #$0600
+    beq :+
+    lda f:RT_SPLITS + 2,x
+    phx
+    ldx b_tmp
+    cmp f:$7E0002,x
+    plx
+    bne @new
+:   iny
+    bra @rec
+@same:
+    ldx #2                      ; (b_mask: the start's, for the left-column window)
+    jsr tpl_start_value
+    sep #$20
+    .a8
+    sta b_mask
+    rep #$20
+    .a16
+    jsr tpl_apply
+    sep #$20
+    .a8
+    sec
+    rts
+@new:
+    .a16
+    ; keep this frame's shape; the build records its scroll entries
+    ldx tpl_sig
+    lda tpl_n
+    sta f:$7E0000,x
+    jsr tpl_start_store
+    ldy #0
+:   cpy tpl_n
+    beq :+
+    tya
+    asl
+    asl
+    tax
+    clc
+    adc tpl_sig
+    adc #14
+    sta b_tmp
+    jsr tpl_rec_key
+    pha
+    lda f:RT_SPLITS + 2,x
+    ldx b_tmp
+    sta f:$7E0002,x
+    pla
+    sta f:$7E0000,x
+    iny
+    bra :-
+:   lda #0
+    ldx tpl_patch
+    sta f:$7E0000,x
+    sep #$20
+    .a8
+    lda #1
+    sta tpl_rec
+    clc
+    rts
+@new_bad:
+    .a16
+    ldx tpl_sig
+    lda #$FFFF                  ; (no template)
+    sta f:$7E0000,x
+    sep #$20
+    .a8
+    clc
+    rts
+.endproc
+
+; the frame-start state but its horizontal scroll, 10 bytes at tpl_sig + 4:
+; t & $7BE0, mask, mirror, R0-R5
+.proc tpl_start_value           ; A16 = start word k (X = 0, 2, 4, 6, 8)
+    .a16
+    lda rt_split_on - 1
+    and #$FF00
+    beq @current
+    cpx #0
+    bne :+
+    lda rt_split_start
+    and #$7BE0
+    rts
+:   lda rt_split_start + 1,x    ; mask, mirror; R0, R1; R2, R3; R4, R5
+    rts
+@current:
+    cpx #0
+    bne :+
+    lda rt_t
+    and #$7BE0
+    rts
+:   cpx #2
+    bne :+
+    lda rt_mirror
+    xba
+    sep #$20
+    .a8
+    lda rt_mask
+    rep #$20
+    .a16
+    rts
+:   lda rt_chr - 4,x
+    rts
+.endproc
+
+; Z: the start equals the signature's (at tpl_sig + 4)
+.proc tpl_start_bytes
+    .a16
+    ldy #0
+:   tyx
+    jsr tpl_start_value
+    pha
+    tya
+    clc
+    adc tpl_sig
+    tax
+    pla
+    cmp f:$7E0004,x
+    bne @out
+    iny
+    iny
+    cpy #10
+    bne :-
+    lda #0
+@out:
+    rts
+.endproc
+
+.proc tpl_start_store
+    .a16
+    ldy #0
+:   tyx
+    jsr tpl_start_value
+    pha
+    tya
+    clc
+    adc tpl_sig
+    tax
+    pla
+    sta f:$7E0004,x
+    iny
+    iny
+    cpy #10
+    bne :-
+    rts
+.endproc
+
+; A16 = the offset in the buffer (from b_buf) where a scroll entry's HOFS
+; is: recorded with the pending entry's source
+.proc tpl_entry
+    .a16
+    pha
+    lda tpl_rec
+    and #$00FF
+    beq @no
+    phx
+    ldx tpl_patch
+    lda f:$7E0000,x             ; entries so far
+    cmp #255
+    bcs @full
+    inc a
+    sta f:$7E0000,x
+    asl
+    asl
+    clc
+    adc tpl_patch
+    tax                         ; (entry n at patch + 4n - 2: + 4 (n+1) - 4 + 2)
+    lda 3,s
+    sec
+    sbc b_buf
+    sta f:$7E0000 - 2,x
+    lda ch_owner
+    sta f:$7E0000,x
+    plx
+@no:
+    pla
+    rts
+@full:
+    lda #1
+    sta tpl_abort
+    plx
+    pla
+    rts
+.endproc
+
+; A16 = record X's line and kind as the shape keeps them: kind 2's fine X
+; (bits 4-6) left out, it is patched
+.proc tpl_rec_key
+    .a16
+    lda f:RT_SPLITS,x
+    pha
+    and #$0700
+    cmp #$0200
+    bne :+
+    pla
+    and #$8FFF
+    rts
+:   pla
+    rts
+.endproc
+
+; the patch: the horizontal scroll replayed through the records (kinds 1,
+; 2, 6), then every scroll entry's HOFS from its source
+TPL_HX = $A800                  ; (bank $7E) the scroll after each record
+.proc tpl_apply
+    .a16
+    ; the frame-start horizontal scroll
+    lda rt_split_on - 1
+    and #$FF00
+    beq :+
+    lda rt_split_start
+    jsr v_to_x
+    sta b_tmp
+    lda rt_split_start + 2
+    bra :++
+:   lda rt_t
+    jsr v_to_x
+    sta b_tmp
+    lda rt_fine_x
+:   and #$0007
+    ora b_tmp
+    sta b_tmp                   ; (the start's)
+    sta b_hx
+    ldy #0
+@rec:
+    cpy tpl_n
+    beq @entries
+    tya
+    asl
+    asl
+    tax
+    lda f:RT_SPLITS,x
+    xba
+    and #$0007
+    cmp #1
+    bne :+
+    lda f:RT_SPLITS + 2,x
+    bra @set
+:   cmp #6
+    bne :+
+    lda b_hx
+    and #$FFF8
+    ora f:RT_SPLITS + 2,x
+    bra @set
+:   cmp #2
+    bne @keep
+    lda f:RT_SPLITS,x           ; fine X in the kind's bits 4-6
+    xba
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0007
+    sta b_tmp + 2
+    lda f:RT_SPLITS + 2,x
+    jsr v_to_x
+    ora b_tmp + 2
+@set:
+    sta b_hx
+@keep:
+    tya
+    asl
+    tax
+    lda b_hx
+    sta f:$7E0000 + TPL_HX,x
+    iny
+    bra @rec
+@entries:
+    ldx tpl_patch
+    lda f:$7E0000,x
+    beq @done
+    tay                         ; entries
+    txa
+    clc
+    adc #2
+    sta b_tmp + 2               ; the first entry
+@entry:
+    ldx b_tmp + 2
+    lda f:$7E0002,x             ; the source
+    cmp #SRC_START
+    bne :+
+    lda b_tmp
+    bra @put
+:   asl
+    tax
+    lda f:$7E0000 + TPL_HX,x
+@put:
+    and #$03FF
+    pha
+    ldx b_tmp + 2
+    lda f:$7E0000,x             ; the HOFS's offset in the buffer
+    clc
+    adc b_buf
+    tax
+    pla
+    sta f:$7E0000,x
+    lda b_tmp + 2
+    clc
+    adc #4
+    sta b_tmp + 2
+    dey
+    bne @entry
+@done:
+    rts
+.endproc
+
+; after a full build: the template stands (the CHR images as now) unless it
+; could not be one
+.proc tpl_done
+    .a8
+    .i16
+    lda tpl_rec
+    beq @out
+    stz tpl_rec
+    rep #$20
+    .a16
+    ldx tpl_sig
+    lda tpl_abort
+    and #$00FF
+    beq :+
+    lda #$FFFF
+    sta f:$7E0000,x
+    bra :++
+:   lda img_epoch
+    sta f:$7E0002,x
+:   sep #$20
+    .a8
+@out:
     rts
 .endproc
 
@@ -953,6 +1407,7 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     rts
 @full:
     .a16
+    inc img_epoch               ; (templates made before are stale)
     ; (kept for the next frame's test)
     lda n_bg
     sta last_n_bg
