@@ -75,10 +75,10 @@ The write watch (attract mode and plays) saw no writer outside these sites.
 | src/bank_1E.asm:1297 | `map_bank_a000` REPLACED | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
 | src/bank_1E.asm:1306 | `pop_bank_a000` REPLACED | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
 | src/bank_1E.asm:1307 | `pop_bank_a000` REPLACED | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
-| src/bank_1E.asm:1312 | `sub_1E8763` REPLACED | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
-| src/bank_1E.asm:1313 | `sub_1E8763` REPLACED | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
-| src/bank_1E.asm:1317 | `sub_1E8763` REPLACED | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
-| src/bank_1E.asm:1318 | `sub_1E8763` REPLACED | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
+| src/bank_1E.asm:1312 | `map_bank_a000_and_0f` REPLACED | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
+| src/bank_1E.asm:1313 | `map_bank_a000_and_0f` REPLACED | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
+| src/bank_1E.asm:1317 | `map_bank_a000_and_0f` REPLACED | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
+| src/bank_1E.asm:1318 | `map_bank_a000_and_0f` REPLACED | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
 | src/bank_1E.asm:2956 | `update_sound` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
 | src/bank_1E.asm:2957 | `update_sound` | `stx MMC3_BANK_DATA` | `mmc3_bank_stx MMC3_BANK_DATA` |
 | src/bank_1E.asm:2975 | `update_sound_lagged` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
@@ -91,16 +91,16 @@ The write watch (attract mode and plays) saw no writer outside these sites.
 | src/bank_1E.asm:3006 | `play_sound` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
 | src/bank_1E.asm:3011 | `play_sound` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
 | src/bank_1E.asm:3013 | `play_sound` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
-| src/bank_1E.asm:3029 | `sub_1E91D1` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
-| src/bank_1E.asm:3030 | `sub_1E91D1` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
-| src/bank_1E.asm:3035 | `sub_1E91D1` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
-| src/bank_1E.asm:3036 | `sub_1E91D1` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
-| src/bank_1E.asm:3060 | `sub_1E9201` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
-| src/bank_1E.asm:3063 | `sub_1E9201` | `sta PPUADDR` | `ppu_sta PPUADDR` |
-| src/bank_1E.asm:3066 | `sub_1E9201` | `sta PPUADDR` | `ppu_sta PPUADDR` |
-| src/bank_1E.asm:3086 | `sub_1E9201` | `sta PPUDATA` | `ppu_sta PPUDATA` |
-| src/bank_1E.asm:3104 | `sub_1E9201` | `sta PPUDATA` | `ppu_sta PPUDATA` |
-| src/bank_1E.asm:3125 | `sub_1E9201` | `sta PPUDATA` | `ppu_sta PPUDATA` |
+| src/bank_1E.asm:3029 | `stop_all_sounds` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
+| src/bank_1E.asm:3030 | `stop_all_sounds` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
+| src/bank_1E.asm:3035 | `stop_all_sounds` | `sty MMC3_BANK_SELECT` | `mmc3_bank_sty MMC3_BANK_SELECT` |
+| src/bank_1E.asm:3036 | `stop_all_sounds` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
+| src/bank_1E.asm:3060 | `draw_vram_screen` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
+| src/bank_1E.asm:3063 | `draw_vram_screen` | `sta PPUADDR` | `ppu_sta PPUADDR` |
+| src/bank_1E.asm:3066 | `draw_vram_screen` | `sta PPUADDR` | `ppu_sta PPUADDR` |
+| src/bank_1E.asm:3086 | `draw_vram_screen` | `sta PPUDATA` | `ppu_sta PPUDATA` |
+| src/bank_1E.asm:3104 | `draw_vram_screen` | `sta PPUDATA` | `ppu_sta PPUDATA` |
+| src/bank_1E.asm:3125 | `draw_vram_screen` | `sta PPUDATA` | `ppu_sta PPUDATA` |
 | src/bank_1F.asm:161 | `irq_status_bar` | `sta MMC3_IRQ_DISABLE` | `mmc3_irq_sta MMC3_IRQ_DISABLE` |
 | src/bank_1F.asm:162 | `irq_status_bar` | `sta MMC3_IRQ_ENABLE` | `mmc3_irq_sta MMC3_IRQ_ENABLE` |
 | src/bank_1F.asm:166 | `irq_status_bar` | `sta MMC3_IRQ_LATCH` | `mmc3_irq_sta MMC3_IRQ_LATCH` |

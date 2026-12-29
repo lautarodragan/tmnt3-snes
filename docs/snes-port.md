@@ -182,7 +182,7 @@ with the core's write watch on the MMC3, PPU and APU registers.
   combinations left behind by partial switches: the sound driver maps its
   data banks (27, 28, 29 and 15) at `$C000` per channel under bank 26 and
   does not restore `$C000`; `map_bank_a000` changes `$A000` only;
-  `sub_1E8763` maps bank 15 at `$C000` under any bank.
+  `map_bank_a000_and_0f` maps bank 15 at `$C000` under any bank.
 * **Cross-bank data reads** (CDL `xdata`): fixed-bank code reads tables in
   switchable banks (85 instructions, mostly the data banks 16-25); the
   sound driver (bank 26) reads banks 27-29 and 15; 13 instructions read the
@@ -190,7 +190,7 @@ with the core's write watch on the MMC3, PPU and APU registers.
   bank.
 * Bank switching is done by a handful of fixed-bank routines
   (`push_bank_pair`, `map_bank_pair`, `pop_bank_pair`, `push_bank_a000`,
-  `map_bank_a000`, `pop_bank_a000`, `sub_1E8763`), by the sound driver in
+  `map_bank_a000`, `pop_bank_a000`, `map_bank_a000_and_0f`), by the sound driver in
   bank 26, and by the interrupt handlers, which restore `bank_select_copy`.
 * CPU features that differ on a 65816: one `TXS` (reset), 48 `PLP`, no
   `TSX`, no `SED`, no undocumented opcodes in the traced code, two
@@ -324,7 +324,7 @@ finds its RAM and the port's registers whatever the program bank.
   reads listed in section 2 cross banks, a view is needed for each
   combination in which code *or data of both windows* is used: the 13
   code/data pairs, bank 26 with each of 27, 28, 29 and 15, the bank-15
-  combinations of `sub_1E8763`, and the mixed ones where fixed code reads
+  combinations of `map_bank_a000_and_0f`, and the mixed ones where fixed code reads
   `$C000` data under another `$A000` bank. Combinations in which one window
   is never touched (the leftovers after the sound driver) fall back to the
   pair of the window in use. The exact list comes from one more column in
@@ -349,7 +349,7 @@ finds its RAM and the port's registers whatever the program bank.
   26/17 …), `map_bank_a000` combinations, and fixed-bank code between the
   two bank writes of a switch (neither window used, e.g. 0/3, 2/1). No
   combination where fixed code reads `$C000` data under a foreign `$A000`
-  bank needed a view of its own, nor did `sub_1E8763`'s bank-15 mappings.
+  bank needed a view of its own, nor did `map_bank_a000_and_0f`'s bank-15 mappings.
   One context of the earlier CDL (16/8, 275 instructions) was not seen
   again; its windows are inferred from plane B (bank 8 was never seen
   through `$C000`), so the 16/17 view serves it. The runtime gets the
