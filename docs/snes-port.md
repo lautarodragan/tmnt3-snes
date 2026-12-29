@@ -217,9 +217,9 @@ with the core's write watch on the MMC3, PPU and APU registers.
 
 | What | Measured |
 |---|---|
-| PPU register accesses | `PPUCTRL` 19, `PPUMASK` 8, `PPUSTATUS` 36, `PPUSCROLL` 37, `PPUADDR` 57, `PPUDATA` 50 sites; all in banks 30 and 31 except 10 in bank 12 (`sub_0CB35D`), 2 `PPUCTRL` in banks 9 and 21 |
+| PPU register accesses | `PPUCTRL` 19, `PPUMASK` 8, `PPUSTATUS` 36, `PPUSCROLL` 37, `PPUADDR` 57, `PPUDATA` 50 sites; all in banks 30 and 31 except 10 in bank 12 (`check_tamper_vram`), 2 `PPUCTRL` in banks 9 and 21 |
 | VRAM updates during play | through the queue `ppu_queue` and `flush_ppu_queue`: at most 44 bytes a frame, 0.1-1.3 on average. Whole screens are written with rendering off |
-| VRAM reads | `sub_0CB35D` reads back 8 nametable bytes at `$226A` and 8 pattern bytes at `$0B70` and compares them with constants |
+| VRAM reads | `check_tamper_vram` reads back 8 nametable bytes at `$226A` and 8 pattern bytes at `$0B70` and compares them with constants |
 | Sprite size | 8x16 (`ppu_ctrl_copy` = `$A8`); every sprite tile index is odd, so **all sprites come from the `$1000` half** of the pattern space |
 | CHR banks, sprites | R2-R5 (1 KB each at `$1000`-`$1C00`), set by the NMI (`set_chr_banks`). R2 changes in about 10% of the frames (the player's animation banks 0-7, 14, 18 …), R3 in 8% in 2 players (player 2), R4/R5 rarely (enemy sets) |
 | CHR banks, background | R0/R1 (2 KB each at `$0000`/`$0800`): one value per stage, never changed by the NMI during play |
@@ -398,7 +398,7 @@ finds its RAM and the port's registers whatever the program bank.
   becomes a tilemap word (tile number, palette from the attribute shadow);
   an attribute write rewrites the palette bits of its 16 tiles; dirty runs
   are DMA'd in vblank. The two NES nametables are two 32x32 SNES tilemaps
-  (rows 30-31 unused). `sub_0CB35D`'s reads are answered from the shadow
+  (rows 30-31 unused). `check_tamper_vram`'s reads are answered from the shadow
   and from the NES CHR in ROM.
 * **Mirroring** is the tilemap arrangement: with the two tilemaps adjacent
   in VRAM, `BG1SC` size 64x32 is vertical mirroring and size 32x64 is

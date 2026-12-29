@@ -15,16 +15,16 @@ The write watch (attract mode and plays) saw no writer outside these sites.
 |---|---|---|---|
 | src/bank_09.asm:5987 | `sub_09DB20` | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
 | src/bank_0C.asm:508 | `debug_chr_viewer` | `sta MMC3_BANK_SELECT` | `mmc3_bank_sta MMC3_BANK_SELECT` |
-| src/bank_0C.asm:2130 | `sub_0CB35D` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
-| src/bank_0C.asm:2132 | `sub_0CB35D` | `sta PPUADDR` | `ppu_sta PPUADDR` |
-| src/bank_0C.asm:2134 | `sub_0CB35D` | `sta PPUADDR` | `ppu_sta PPUADDR` |
-| src/bank_0C.asm:2136 | `sub_0CB35D` | `lda PPUDATA` | `ppu_lda PPUDATA` |
-| src/bank_0C.asm:2138 | `sub_0CB35D` | `lda PPUDATA` | `ppu_lda PPUDATA` |
-| src/bank_0C.asm:2143 | `sub_0CB35D` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
-| src/bank_0C.asm:2145 | `sub_0CB35D` | `sta PPUADDR` | `ppu_sta PPUADDR` |
-| src/bank_0C.asm:2147 | `sub_0CB35D` | `sta PPUADDR` | `ppu_sta PPUADDR` |
-| src/bank_0C.asm:2149 | `sub_0CB35D` | `lda PPUDATA` | `ppu_lda PPUDATA` |
-| src/bank_0C.asm:2151 | `sub_0CB35D` | `lda PPUDATA` | `ppu_lda PPUDATA` |
+| src/bank_0C.asm:2130 | `check_tamper_vram` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
+| src/bank_0C.asm:2132 | `check_tamper_vram` | `sta PPUADDR` | `ppu_sta PPUADDR` |
+| src/bank_0C.asm:2134 | `check_tamper_vram` | `sta PPUADDR` | `ppu_sta PPUADDR` |
+| src/bank_0C.asm:2136 | `check_tamper_vram` | `lda PPUDATA` | `ppu_lda PPUDATA` |
+| src/bank_0C.asm:2138 | `check_tamper_vram` | `lda PPUDATA` | `ppu_lda PPUDATA` |
+| src/bank_0C.asm:2143 | `check_tamper_vram` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
+| src/bank_0C.asm:2145 | `check_tamper_vram` | `sta PPUADDR` | `ppu_sta PPUADDR` |
+| src/bank_0C.asm:2147 | `check_tamper_vram` | `sta PPUADDR` | `ppu_sta PPUADDR` |
+| src/bank_0C.asm:2149 | `check_tamper_vram` | `lda PPUDATA` | `ppu_lda PPUDATA` |
+| src/bank_0C.asm:2151 | `check_tamper_vram` | `lda PPUDATA` | `ppu_lda PPUDATA` |
 | src/bank_15.asm:725 | `sub_15D60B` | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
 | src/bank_1A.asm:216 | `sound_stop_all` | `sta SQ1_VOL` | `apu_sta SQ1_VOL` |
 | src/bank_1A.asm:217 | `sound_stop_all` | `sta SQ2_VOL` | `apu_sta SQ2_VOL` |
