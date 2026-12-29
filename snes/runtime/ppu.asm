@@ -718,7 +718,86 @@ band_last:      .res 1      ; C at the end
     LEAVE
 .endproc
 
+; PPUDATA: a nametable tile (most writes: whole screens are loaded so) in a
+; few instructions, the rest as before (ppu_write_2007_slow): the tile
+; number into the tilemap shadow, its row marked dirty (its palette when the
+; row goes to VRAM), v advanced
 .proc rt_ppu_write_2007
+    php
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    phy
+    lda rt_v
+    cmp #$3F00
+    bcs @slow
+    cmp #$2000
+    bcc @advance
+    tax
+    and #$03FF
+    cmp #$03C0
+    bcs @slow
+    sta rt_off              ; row * 32 + column
+    ldy #0
+    txa
+    and rt_ntmask
+    beq :+
+    ldy #4                  ; (the second nametable: rt_rows bytes 4-7)
+    lda #$0400
+:   ora rt_off
+    asl
+    tax
+    sep #$20
+    .a8
+    lda 5,s                 ; the value (stack: Y, X, A)
+    sta f:RT_TILEMAP,x
+    rep #$20
+    .a16
+    tya
+    sta rt_tmp
+    lda rt_off
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    tax                     ; the row
+    lsr
+    lsr
+    lsr
+    ora rt_tmp
+    tay                     ; its byte of rt_rows
+    sep #$20
+    .a8
+    lda f:bits,x            ; (bits: 8 entries, repeated below for rows 8-31)
+    ora rt_rows,y
+    sta rt_rows,y
+@advance:
+    rep #$20
+    .a16
+    lda rt_v
+    clc
+    adc rt_inc
+    and #$3FFF
+    sta rt_v
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
+@slow:
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    jml ppu_write_2007_slow
+.endproc
+
+.proc ppu_write_2007_slow
     ENTER
     sta rt_val
     ldx rt_v
@@ -800,14 +879,8 @@ band_last:      .res 1      ; C at the end
     sep #$20
     .a8
     lda rt_val
-    sta f:RT_TILEMAP,x
-    rep #$20
-    .a16
-    lda rt_off
-    jsr tile_palette        ; A8 = palette << 2 for the tile at rt_off
-    .a8
-    sta f:RT_TILEMAP + 1,x
-    rep #$20
+    sta f:RT_TILEMAP,x      ; (its palette, the high byte, when the row goes to
+    rep #$20                ; VRAM: vblank.asm, row_palettes)
     .a16
     lda rt_off
     lsr
@@ -851,8 +924,8 @@ band_last:      .res 1      ; C at the end
     asl                     ; column
     ora rt_off
     sta rt_off              ; offset of the block's first tile
-    lda #4
-    sta rt_cnt
+    lda #4                  ; its four rows dirty (their palettes when they go to
+    sta rt_cnt              ; VRAM: vblank.asm, row_palettes)
 @row:
     lda rt_off
     cmp #$03C0
@@ -863,33 +936,9 @@ band_last:      .res 1      ; C at the end
     lsr
     lsr
     jsr mark_row
-    ldy #4
-@col:
-    lda rt_off
-    phy
-    jsr tile_palette
-    ply
-    .a8
-    pha
-    rep #$20
-    .a16
     lda rt_off
     clc
-    adc rt_phys
-    asl
-    tax
-    sep #$20
-    .a8
-    pla
-    sta f:RT_TILEMAP + 1,x
-    rep #$20
-    .a16
-    inc rt_off
-    dey
-    bne @col
-    lda rt_off
-    clc
-    adc #32 - 4
+    adc #32
     sta rt_off
     dec rt_cnt
     bne @row
@@ -988,6 +1037,9 @@ band_last:      .res 1      ; C at the end
 .endproc
 
 bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
+    .repeat 3       ; (rt_ppu_write_2007 indexes it by row)
+    .byte $01, $02, $04, $08, $10, $20, $40, $80
+    .endrepeat
 
 ; --- register reads ---------------------------------------------------------------
 .proc rt_ppu_read_2002

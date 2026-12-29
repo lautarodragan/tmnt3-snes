@@ -51,6 +51,8 @@ Q_SIZE  = 8                 ; kind, destination (word), source (3 bytes), size (
 Q_MAX   = 72
 
 .segment "BSS"
+vb_pshift:  .res 2          ; row_palettes: the quadrant's shift, groups left
+vb_pcnt:    .res 2
 queue:      .res Q_SIZE * Q_MAX + 1
 q_end:      .res 2
 q_src:      .res 3
@@ -506,9 +508,88 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 .endproc
 
 ; queues rows vb_run .. vb_row - 1 of nametable vb_nt
+; A16 = a row (0-29) of nametable vb_nt: its tilemap words' high bytes, the
+; palettes, from the attribute bytes (the NES writes only keep the tile
+; numbers and mark the row, ppu.asm nt_write)
+.proc row_palettes
+    .a16
+    .i16
+    phx
+    phy
+    pha
+    and #$0002              ; quadrant: rows 2, 3 of a block take bits 4-7
+    asl
+    sta vb_pshift
+    lda 1,s
+    and #$001C
+    asl                     ; (row >> 2) * 8: the attribute row
+    ldx vb_nt
+    beq :+
+    ora #$0040
+:   tay                     ; Y = the first attribute byte
+    lda 1,s
+    xba
+    lsr
+    lsr                     ; row * 64: bytes in a nametable
+    ldx vb_nt
+    beq :+
+    ora #$0800
+:   tax                     ; X = the row's first word in RT_TILEMAP
+    lda #8
+    sta vb_pcnt
+    sep #$20
+    .a8
+@group:
+    phx
+    tyx
+    lda f:RT_ATTR,x
+    plx
+    phy
+    ldy vb_pshift
+    beq :++
+:   lsr
+    dey
+    bne :-
+:   ply
+    pha
+    and #$03
+    asl
+    asl
+    sta f:RT_TILEMAP + 1,x
+    sta f:RT_TILEMAP + 3,x
+    pla
+    and #$0C
+    sta f:RT_TILEMAP + 5,x
+    sta f:RT_TILEMAP + 7,x
+    rep #$21
+    .a16
+    txa
+    adc #8
+    tax
+    sep #$20
+    .a8
+    iny
+    dec vb_pcnt
+    bne @group
+    rep #$20
+    .a16
+    pla
+    ply
+    plx
+    rts
+.endproc
+
 .proc rows_queue
     .a16
-    lda vb_row
+    lda vb_run              ; the rows' palettes from the attributes first
+:   cmp vb_row
+    bcs :+
+    pha
+    jsr row_palettes
+    pla
+    inc a
+    bra :-
+:   lda vb_row
     sec
     sbc vb_run
     beq @none
