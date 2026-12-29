@@ -46,7 +46,7 @@ CORE_OPTIONS = {
     "bsnes": {"bsnes_video_gamma": "100", "bsnes_entropy": "None"},
 }
 
-SPACE_WRAM, SPACE_VRAM, SPACE_CGRAM, SPACE_OAM, SPACE_ROM = range(5)
+SPACE_WRAM, SPACE_VRAM, SPACE_CGRAM, SPACE_OAM, SPACE_ROM, SPACE_ARAM, SPACE_DSP = range(7)
 HEIGHT = 224
 MEMORY_VIDEO_RAM = 3
 NES_RAM = 0x800
@@ -134,7 +134,8 @@ class Console(retro.Console):
         ctypes.memmove(base + address, data, len(data))
 
     def read(self, space, address=0, length=1):
-        """Bytes of a space (SPACE_WRAM, _VRAM, _CGRAM, _OAM, _ROM), snes9x only."""
+        """Bytes of a space (SPACE_WRAM, _VRAM, _CGRAM, _OAM, _ROM, _ARAM: the
+        sound CPU's RAM, _DSP: the DSP's 128 registers), snes9x only."""
         if not self.has_mem_api:
             raise RuntimeError("%s has no retro_snes_read (cores/patches/snes9x-mem.patch)" % self.core_path)
         buf = ctypes.create_string_buffer(length)
@@ -169,6 +170,12 @@ class Console(retro.Console):
         names = ("pc", "a", "x", "y", "s", "d", "db", "p", "emulation",
                  "scanline", "line_cycle", "frame")
         return dict(zip(names, out))
+
+    def sample_rate(self):
+        """The core's audio sample rate (snes9x: 32040 Hz)."""
+        info = retro.AvInfo()
+        self.lib.retro_get_system_av_info(ctypes.byref(info))
+        return info.sample_rate
 
     # -- video ------------------------------------------------------------------
 

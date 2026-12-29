@@ -1,8 +1,8 @@
 diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
-index b7aaace..9795d98 100644
+index b7aaace..2a7a88f 100644
 --- a/libretro/libretro.cpp
 +++ b/libretro/libretro.cpp
-@@ -2663,3 +2663,61 @@ void S9xAutoSaveSRAM()
+@@ -2663,3 +2663,69 @@ void S9xAutoSaveSRAM()
  {
      return;
  }
@@ -16,7 +16,8 @@ index b7aaace..9795d98 100644
 +            copies bytes of a space, without side effects; returns the count:
 +            0 WRAM (128 KB), 1 VRAM (64 KB), 2 CGRAM (256 words, little
 +            endian, 512 bytes), 3 OAM (544 bytes: 512 + the 32-byte high
-+            table), 4 ROM (as loaded, header removed)
++            table), 4 ROM (as loaded, header removed), 5 the sound CPU's
++            RAM (64 KB), 6 the DSP's registers (128)
 +     void   retro_snes_regs(uint32_t out[12])
 +            PB:PC (24 bits), A, X, Y, S, D, DB, P, emulation flag,
 +            scanline (V counter), cycle in the line (master clocks),
@@ -27,6 +28,7 @@ index b7aaace..9795d98 100644
 +    const uint8_t *base = NULL;
 +    size_t size = 0;
 +    uint8_t cg[512];
++    uint8_t dspregs[128];
 +    switch (space)
 +    {
 +        case 0: base = Memory.RAM; size = 0x20000; break;
@@ -41,6 +43,12 @@ index b7aaace..9795d98 100644
 +            break;
 +        case 3: base = PPU.OAMData; size = sizeof(PPU.OAMData); break;
 +        case 4: base = Memory.ROM; size = Memory.CalculatedSize; break;
++        case 5: base = SNES::smp.apuram; size = 0x10000; break;
++        case 6:
++            for (int i = 0; i < 128; i++)
++                dspregs[i] = SNES::dsp.spc_dsp.read(i);
++            base = dspregs; size = sizeof(dspregs);
++            break;
 +        default: return 0;
 +    }
 +    if (!base || addr >= size) return 0;
