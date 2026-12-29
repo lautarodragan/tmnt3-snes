@@ -160,3 +160,21 @@ back:
     sta 3,s
 :
 .endmacro
+
+; the sound packet's next chunk, if one is on its way (apu.asm rt_apu_poll):
+; at the runtime's frequent entry points. Keeps everything
+.global rt_apu_poll, apu_chunk
+.macro APU_POLL
+.ifndef RT_TEST
+    .local skip
+    php
+    sep #$20
+    pha
+    lda f:apu_chunk
+    beq skip
+    jsl rt_apu_poll
+skip:
+    pla
+    plp
+.endif
+.endmacro

@@ -550,6 +550,7 @@ band_last:      .res 1      ; C at the end
 
 .proc rt_ppu_write_2006
     ENTER
+    APU_POLL
     sta rt_val
     lda rt_w
     bne @second
@@ -1185,6 +1186,7 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 ; address at 8,s, its bank at 10,s)
 .proc mmc3_data
     sta rt_val
+    APU_POLL
     rep #$20
     .a16
     lda rt_bank_select
@@ -1292,6 +1294,7 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
 .export rt_map_pair
 .proc rt_map_pair
     php
+    APU_POLL
     rep #$30
     phx
     pha

@@ -146,6 +146,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 
 .proc rt_frame_end
     php
+    APU_POLL
     rep #$30
     pha
     phx

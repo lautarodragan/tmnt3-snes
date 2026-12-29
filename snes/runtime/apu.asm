@@ -22,7 +22,7 @@
 
 .include "rt.inc"
 
-.export rt_apu_upload, rt_apu_frame, rt_apu_mute, rt_apu_packet, rt_apu_frames
+.export rt_apu_poll, apu_chunk, rt_apu_upload, rt_apu_frame, rt_apu_mute, rt_apu_packet, rt_apu_frames
 .export rt_apu_w00, rt_apu_w01, rt_apu_w02, rt_apu_w03, rt_apu_w04, rt_apu_w05
 .export rt_apu_w06, rt_apu_w07, rt_apu_w08, rt_apu_w09, rt_apu_w0a, rt_apu_w0b
 .export rt_apu_w0c, rt_apu_w0d, rt_apu_w0e, rt_apu_w0f, rt_apu_w10, rt_apu_w11
@@ -48,6 +48,8 @@ apu_ptr:        .res 3
 apu_left:       .res 2
 apu_blocks:     .res 1
 apu_busy:       .res 1
+apu_chunk:      .res 1      ; the next chunk of apu_send to send (0: none on its way)
+apu_send:       .res PACKET
 
 .segment "CODE"
 
@@ -196,6 +198,72 @@ rt_apu_x03: APU_X $03
 bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 
 ; --- the packet -----------------------------------------------------------------
+; the first chunk of apu_send (DB $80, 8-bit A, 16-bit X)
+.proc send_chunk0
+    .a8
+    .i16
+    lda apu_send
+    sta APUIO1
+    lda apu_send + 1
+    sta APUIO2
+    lda apu_send + 2
+    sta APUIO3
+    inc apu_token
+    lda apu_token
+    sta APUIO0
+    lda #3
+    sta apu_chunk
+    rts
+.endproc
+
+; the next chunk of the packet on its way, if the sound program has echoed
+; the last; called (JSL) by the runtime's entry points while apu_chunk is not
+; 0. Keeps every register and the data bank
+.proc rt_apu_poll
+    php
+    sep #$20
+    .a8
+    pha
+    lda f:apu_token
+    cmp f:APUIO0
+    bne @out                ; (not yet)
+    rep #$10
+    .i16
+    phx
+    lda f:apu_chunk
+    cmp #PACKET
+    bcc :+
+    lda #0                  ; all sent
+    sta f:apu_chunk
+    bra @done
+:   rep #$20
+    .a16
+    and #$00FF
+    tax
+    sep #$20
+    .a8
+    lda f:apu_send,x
+    sta f:APUIO1
+    lda f:apu_send + 1,x
+    sta f:APUIO2
+    lda f:apu_send + 2,x
+    sta f:APUIO3
+    lda f:apu_token
+    inc a
+    sta f:apu_token
+    sta f:APUIO0
+    txa
+    clc
+    adc #3
+    sta f:apu_chunk
+@done:
+    plx
+@out:
+    pla
+    plp
+    rtl
+.endproc
+
 .proc rt_apu_frame
     php
     rep #$30
@@ -212,6 +280,11 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda apu_busy            ; an NMI in the middle of a send (a lagging frame):
     beq :+                  ; this frame's writes go with the next packet
     jmp @skip
+.ifndef RT_TEST
+:   lda apu_chunk           ; the last packet still on its way: this frame's
+    beq :+                  ; writes go with the next one
+    jmp @skip
+.endif
 :   lda APUIO1              ; the sound program still busy with the last packet:
     cmp #$52                ; this frame's writes go with the next one (no wait)
     beq :+
@@ -220,6 +293,18 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda rt_apu_mute
     sta rt_apu_packet + 25
     stz rt_apu_packet + 26
+.ifndef RT_TEST
+    ; the packet goes out a chunk at a time while the frame goes on: the
+    ; first now, each next one when the sound program has echoed the last
+    ; (rt_apu_poll, from the runtime's frequent entry points)
+    ldx #PACKET - 1
+:   lda rt_apu_packet,x
+    sta apu_send,x
+    dex
+    bpl :-
+    jsr send_chunk0
+    bra @sent
+.endif
     ldx #0
 @xfer:
     lda rt_apu_packet,x
@@ -238,6 +323,7 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     inx
     cpx #PACKET
     bne @xfer
+@sent:
 .ifdef RT_TEST
     ; tests: every packet sent, at RT_APU_LOG + 27 * (frame & 255)
     rep #$20

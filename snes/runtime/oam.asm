@@ -51,6 +51,7 @@ oam_last:       .res 512    ; the page of each buffer's last DMA (direct page)
 RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
 .proc rt_oam_dma
     php
+    APU_POLL
     rep #$30
     pha
     phx
