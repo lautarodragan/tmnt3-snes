@@ -246,15 +246,15 @@ to `$F0`/`$F2`; about 31 lines later back to `$FE`.
 |---|---|---:|---|
 | 1 | `irq_animated_tiles` (17) | 4 | one band with another background bank in R1 (values `200`-`206`: the waves animate by bank switching) |
 | 2 | `irq_scroll_bands` (3) | 17 | the water: 14 bands, each with its own X scroll and nametable bit (`PPUCTRL` `$A8`/`$A9`), vertical mirroring; the first IRQ advances the bands' scroll accumulators in RAM (`ram_0390`, `ram_039E`, `ram_03AC`) |
-| 3 | `sub_1FEBD3` (5) | 10 | 4 `PPUADDR` scroll changes per frame and sprite banks R2/R3 changed mid-frame |
+| 3 | `irq_parallax_bands` (5) | 10 | 4 `PPUADDR` scroll changes per frame and sprite banks R2/R3 changed mid-frame |
 | 4-7 | (status bar only) | 3 | — |
-| 8 | `sub_1FF0B7` (9) | 6 | 3 `PPUADDR` scroll changes and sprite banks R2/R3 changed mid-frame |
+| 8 | `irq_nametable_bands` (9) | 6 | 3 `PPUADDR` scroll changes and sprite banks R2/R3 changed mid-frame |
 | title, menus | `irq_status_bar` | | the menu's bottom band turns rendering off (`PPUMASK` = 0) and writes VRAM there |
 
 The table has 21 distinct handlers; 12 of them ran in the CDL traces (`irq_status_bar`,
-`irq_scroll_bands`, `sub_1FEB87`, `sub_1FEBD3`, `sub_1FF0B7`, `sub_1FF151`,
-`sub_1FF1F4`, `sub_1FF2BA`, `irq_animated_tiles`, `sub_1FF466`, `sub_1FF4C6`,
-`sub_1FF525`); the handlers wait for the end of the scanline with the
+`irq_scroll_bands`, `irq_line_wave`, `irq_parallax_bands`, `irq_nametable_bands`, `sub_1FF151`,
+`irq_story_chr`, `sub_1FF2BA`, `irq_animated_tiles`, `sub_1FF466`, `sub_1FF4C6`,
+`irq_font_below`); the handlers wait for the end of the scanline with the
 delay loop `delay_y` before writing.
 
 ### Audio
