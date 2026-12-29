@@ -253,7 +253,13 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ; tilemap rows, a run of dirty rows in one transfer
     rep #$20
     .a16
-    stz vb_nt
+    lda rt_rows             ; (none dirty: most frames)
+    ora rt_rows + 2
+    ora rt_rows + 4
+    ora rt_rows + 6
+    bne :+
+    jmp @nt_done
+:   stz vb_nt
 @nt:
     stz vb_row
 @row:

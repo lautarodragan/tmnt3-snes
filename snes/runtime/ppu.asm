@@ -26,10 +26,10 @@
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
-.import rt_view_table
+.import rt_view_table, rt_pair_view
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, np_frame
+.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, np_frame, rt_pair_bank
 .import rt_chr_bg
 
 .segment "BSS"
@@ -66,7 +66,8 @@ rt_cnt:         .res 2
 ; mid-frame writes (IRQ replay; docs/snes-port.md 3.6): split.asm builds the
 ; HDMA tables from the frame-start state and the records
 rt_split_on:    .res 1      ; set by rt_split_line: the writes now come from the splits
-band_rp:        .res 2      ; rt_bands: the next record's offset
+band_rp:        .res 2
+rt_pair_bank:   .res 32     ; the view of each pair as its bank (hw_map_pair, bank 31)      ; rt_bands: the next record's offset
 np_frame:       .res 1      ; the frame's picture is a known one (split.inc, rt_np_hud):
                             ; the status bar's writes keep no records
 rt_split_cur:   .res 1      ; the NES line they take effect at
@@ -115,6 +116,17 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
     sta rt_inc
     lda #$0400
     sta rt_ntmask
+    sep #$20
+    .a8
+    ldx #31
+:   lda f:rt_pair_view,x
+    and #$7F
+    ora #$80
+    sta rt_pair_bank,x
+    dex
+    bpl :-
+    rep #$20
+    .a16
     ldx #0
     lda #0
 :   sta f:RT_TILEMAP,x      ; tilemap and attributes
@@ -149,7 +161,7 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
 ; are set once, as the last band leaves them. Returns Y = the last band
 ; done, C set if the next was past the picture.
 .import irq_cur, irq_clk, irq_cnt, rt_irq_latch, rt_irq_reload
-.export rt_bands, rt_band_lines
+.export rt_bands, rt_band_lines, rt_set_chr
 .segment "BSS"
 rt_band_lines:  .res 2      ; (set by the caller: scroll_band_lines)
 band_x:         .res 2      ; the band's X scroll
@@ -158,6 +170,69 @@ band_coarse:    .res 2      ; the coarse X (* 8) the PPU has before it
 band_line:      .res 2
 band_last:      .res 1      ; C at the end
 .segment "CODE"
+; set_chr_banks / set_chr_banks_lag (bank 31) in one call: R0 = $30, R1 =
+; $32, R2-R5 = the 4 bytes at $34 (A = 0) or $38 (A = 1, the lagged NMI's),
+; as six MMC3 data writes would leave the CHR registers (a change kept,
+; recorded in a split, marked dirty); the bank select ends at $45
+.proc rt_set_chr
+    php
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    phy
+    phb
+    sep #$20
+    .a8
+    pea $8080
+    plb
+    plb
+    rep #$20
+    .a16
+    and #$0001
+    asl
+    asl
+    tay                     ; 0 or 4: where R2-R5 are
+    sep #$20
+    .a8
+    lda $30
+    ldx #0
+    jsr @reg
+    lda $32
+    inx
+    jsr @reg
+:   inx
+    lda $0034,y
+    jsr @reg
+    iny
+    cpx #5
+    bne :-
+    lda #$45
+    sta rt_bank_select
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    rtl
+@reg:                       ; register X = A
+    .a8
+    cmp rt_chr,x
+    beq @same
+    sta rt_chr,x
+    stx rt_split_val
+    sta rt_split_val + 1
+    lda #4
+    jsr split_rec
+    lda f:bits,x
+    ora rt_chr_dirty
+    sta rt_chr_dirty
+@same:
+    rts
+.endproc
+
 .proc rt_bands
     php
     rep #$30
