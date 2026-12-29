@@ -34,9 +34,7 @@ watched; the scan is the only source for them.
 import argparse
 import os
 import re
-import subprocess
 import sys
-import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
@@ -135,36 +133,6 @@ def render(sites, missed=None):
     return "\n".join(out) + "\n"
 
 
-def line_map(tmp):
-    """{PRG offset: (file, line)} of the source lines, from a debug build."""
-    obj, dbg, rom = (os.path.join(tmp, n) for n in ("m.o", "m.dbg", "m.nes"))
-    subprocess.check_call(["ca65", "-g", "-I", "src", "--bin-include-dir", "assets",
-                           "-o", obj, "src/main.asm"], cwd=ROOT)
-    subprocess.check_call(["ld65", "-C", "src/tmnt3.cfg", "--dbgfile", dbg, "-o", rom, obj], cwd=ROOT)
-    files, segs, spans, out = {}, {}, {}, {}
-    rec = re.compile(r"^(\w+)\t(.*)$")
-    lines = []
-    for text in open(dbg):
-        m = rec.match(text.rstrip("\n"))
-        if not m:
-            continue
-        kv = dict(p.split("=", 1) for p in m.group(2).split(","))
-        if m.group(1) == "file":
-            files[kv["id"]] = kv["name"].strip('"')
-        elif m.group(1) == "seg" and "ooffs" in kv:
-            segs[kv["id"]] = int(kv["ooffs"]) - 16
-        elif m.group(1) == "span":
-            spans[kv["id"]] = (kv["seg"], int(kv["start"]))
-        elif m.group(1) == "line" and "span" in kv and "type" not in kv:
-            lines.append(kv)
-    for kv in lines:
-        for sp in kv["span"].split("+"):
-            seg, start = spans[sp]
-            if seg in segs and segs[seg] >= 0:
-                out[segs[seg] + start] = (files[kv["file"]], int(kv["line"]))
-    return out
-
-
 def watch_writers(rom):
     from tools.emu import plays, retro
     writers = {}
@@ -204,8 +172,8 @@ def main(argv):
     missed = None
     if args.watch:
         from tools.emu.rom import rom_path
-        with tempfile.TemporaryDirectory() as tmp:
-            lm = line_map(tmp)
+        from tools.snes import nesdbg
+        lm = nesdbg.load().lines
         known = {(f, n) for f, n, *_ in sites}
         missed = []
         writers = watch_writers(rom_path(args.rom))
