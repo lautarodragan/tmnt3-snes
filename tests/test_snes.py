@@ -120,13 +120,22 @@ def test_attract_ram_matches_the_nes(sfc, rom, core):
     from tools.emu import retro
 
     def logic_frames(c, n):
-        out, last = [], None
+        # {logic frame: RAM after it}, the logic frames counted from the first
+        # sampled one: a logic frame that ends in the emulated frame the next
+        # one starts in is not sampled (tools/emu/sync.py: record)
+        out, last, seen, k = {}, None, c.peek(game.GAME_FRAME), 0
+        first = None
         while len(out) < n and c.frame_count < 3 * n:
             c.run(1)
             g = c.peek(game.GAME_FRAME)
+            step = (g - seen) & 0xFF
+            k += step if step <= 4 else 1
+            seen = g
             if g != last and not c.peek(game.NMI_BUSY):
                 last = g
-                out.append(c.ram(0, 0x800))
+                if first is None:
+                    first = k
+                out[k - first] = c.ram(0, 0x800)
         c.close()
         return out
 
@@ -136,7 +145,10 @@ def test_attract_ram_matches_the_nes(sfc, rom, core):
     sn = logic_frames(snes.Console(SFC), 300)
     assert len(sn) == 300
     m = compare.mask(compare.EXCLUDE + compare.RNG + compare.LAG)
-    for i, (x, y) in enumerate(zip(nes, sn)):
+    common = sorted(set(nes) & set(sn))
+    assert len(common) >= 280
+    for i in common:
+        x, y = nes[i], sn[i]
         diff = [(hex(j), x[j], y[j]) for j in range(0x800) if x[j] != y[j] and m[j]]
         assert not diff, (i, diff[:8])
 

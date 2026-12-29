@@ -41,6 +41,13 @@ RNG = [(0x0043, 2, "random_hi/random_lo"), (0x037F, 1, "the idle loop's RNG scra
 # bytes whose value depends on which frames lag (the SNES port's lag frames
 # fall elsewhere): left out of the SNES comparisons
 LAG = [(0x00F0, 1, "zp_F0: the $A000 bank kept around a sound call, also by update_sound_lagged")]
+# the sound driver's RAM: it runs once per vblank, lagged or not (the music
+# goes on while the logic freezes), so on a machine that lags in other
+# frames it is that many steps ahead or behind: left out of the SNES
+# comparisons with LAG (the driver's state at $0100-$0147 is in the stack
+# page, out already)
+SOUND = [(0x00D0, 16, "sound_stream ... sound_channel_flags (sound driver)"),
+         (0x07C0, 0x3C, "sound_ptr_lo ... sound_return_hi (sound driver)")]
 
 
 def mask(exclude):
@@ -60,19 +67,25 @@ def compare(ra, rb, exclude, limit=8, report=None):
     at that frame, frames that differ). report, a list, gets (frame,
     [(address, a, b)]) of every differing frame."""
     m = mask(exclude)
-    n = min(ra.logic, rb.logic)
+    # the same logic frames of both (a machine misses the sample of a logic
+    # frame that ends in the emulated frame the next one starts in)
+    # (counted from each machine's first sample: the counter's moves before
+    # the game clears the RAM at power-on differ between the machines)
+    ia = {i - ra.index[0]: r for i, r in zip(ra.index, ra.ram)} if ra.index else dict(enumerate(ra.ram))
+    ib = {i - rb.index[0]: r for i, r in zip(rb.index, rb.ram)} if rb.index else dict(enumerate(rb.ram))
+    frames = sorted(set(ia) & set(ib))
     first, diffs, count = None, [], 0
-    for f in range(n):
-        if ra.ram[f] == rb.ram[f]:
+    for f in frames:
+        if ia[f] == ib[f]:
             continue
-        d = first_difference(ra.ram[f], rb.ram[f], m)
+        d = first_difference(ia[f], ib[f], m)
         if d:
             count += 1
             if report is not None:
                 report.append((f, d))
             if first is None:
                 first, diffs = f, d[:limit]
-    return n, first, diffs, count
+    return len(frames), first, diffs, count
 
 
 def main(argv):
@@ -107,7 +120,13 @@ def main(argv):
         print("%-12s %6d logic frames in %6d emulated (%d without logic)" % (
             name, rec.logic, rec.emulated, rec.lagged))
         recs.append(rec)
-    exclude = EXCLUDE + ([] if args.rng or args.verify else RNG)
+    # the RNG: VERIFY builds feed both the same values (record.rng), but the
+    # NES's idle loop copies the next frame's into RAM before the sample,
+    # the SNES takes it at its NMI: its RAM bytes are not compared, unless
+    # --rng
+    exclude = EXCLUDE + ([] if args.rng else RNG)
+    if any(m.startswith("snes") for m in (args.a, args.b)):
+        exclude = exclude + LAG + SOUND
     report = [] if args.report else None
     n, first, diffs, count = compare(recs[0], recs[1], exclude, report=report)
     if args.report:
