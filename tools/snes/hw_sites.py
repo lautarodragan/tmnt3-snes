@@ -56,6 +56,9 @@ REPLACED = {"read_joypads", "push_bank_pair", "map_bank_pair", "pop_bank_pair",
             "flush_ppu_queue"}
 LABEL = re.compile(r"^([A-Za-z_@][\w@]*):")
 INSN = re.compile(r"^\s+([a-z]{3})\s+([A-Z][A-Z0-9_]*)\s*(,\s*[xyXY])?\s*(;.*)?$")
+# a site already through its src/hw.inc macro
+MACRO = re.compile(r"^\s+(ppu|oamdma|apu|joy|mmc3_bank|mmc3_mirroring|mmc3_irq)_([a-z]{3})\s+"
+                   r"([A-Z][A-Z0-9_]*)\s*(,\s*[xyXY])?\s*(;.*)?$")
 WATCH = [(0x2000, 8), (0x4000, 0x18), (0x8000, 0x8000)]
 
 
@@ -68,9 +71,13 @@ def reg_class(name):
     return None
 
 
+applied = set()     # sites already written as their macro
+
+
 def scan():
     """[(file, line, routine, mnemonic, register, index, class)]"""
     sites = []
+    applied.clear()
     for fn in sorted(os.listdir(SRC)):
         if not fn.endswith(".asm"):
             continue
@@ -82,6 +89,12 @@ def scan():
                     routine = m.group(1)
                 m = INSN.match(line)
                 if not m:
+                    mm = MACRO.match(line)
+                    if mm:
+                        index = mm.group(4).replace(" ", "").lstrip(",").lower() if mm.group(4) else ""
+                        sites.append(("src/" + fn, n, routine, mm.group(2), mm.group(3), index,
+                                      mm.group(1)))
+                        applied.add(("src/" + fn, n))
                     continue
                 cls = reg_class(m.group(2))
                 if cls is None or m.group(2) == "BANK_NUMBER_A000":
@@ -115,6 +128,9 @@ def render(sites, missed=None):
         len(sites), ", ".join("%s %d" % (c, len(v)) for c, v in sorted(by_cls.items())),
         ", ".join("%s %d" % (f, n) for f, n in sorted(files.items()))))
     rep = [s for s in sites if s[2] in REPLACED]
+    out.append("%d written as their macro (src/hw.inc), %d not yet." % (
+        sum(1 for x in sites if (x[0], x[1]) in applied),
+        sum(1 for x in sites if (x[0], x[1]) not in applied)))
     out.append("%d of them in replaced routines (%s)." % (
         len(rep), ", ".join(sorted({s[2] for s in rep}))))
     out.append("")
