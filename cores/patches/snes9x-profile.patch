@@ -1,0 +1,166 @@
+diff --git a/cpuexec.cpp b/cpuexec.cpp
+index 040df6f..159926b 100644
+--- a/cpuexec.cpp
++++ b/cpuexec.cpp
+@@ -15,6 +15,7 @@
+ #include "bsflash.h"
+ #include "snapshot.h"
+ #include "cdl.h"
++#include "profile.h"
+ #ifdef DEBUGGER
+ #include "debug.h"
+ #include "missing.h"
+@@ -144,6 +145,8 @@ void S9xMainLoop (void)
+ 
+ 		if (cdl_rom_base)
+ 			cdl_begin_instruction();
++		if (prof_on)
++			prof_begin();
+ 
+ 		if (CPU.PCBase)
+ 		{
+diff --git a/libretro/Makefile.common b/libretro/Makefile.common
+index 3f03ade..ea0f512 100644
+--- a/libretro/Makefile.common
++++ b/libretro/Makefile.common
+@@ -33,6 +33,7 @@ SOURCES_CXX := $(CORE_DIR)/apu/apu.cpp \
+ 	       $(CORE_DIR)/cpu.cpp \
+ 	       $(CORE_DIR)/cpuexec.cpp \
+ 	       $(CORE_DIR)/cdl.cpp \
++	       $(CORE_DIR)/profile.cpp \
+ 	       $(CORE_DIR)/cpuops.cpp \
+ 	       $(CORE_DIR)/crosshairs.cpp \
+ 	       $(CORE_DIR)/dma.cpp \
+diff --git a/profile.cpp b/profile.cpp
+new file mode 100644
+index 0000000..6c0c244
+--- /dev/null
++++ b/profile.cpp
+@@ -0,0 +1,98 @@
++/* See profile.h. */
++#include <stdlib.h>
++#include <string.h>
++#include "snes9x.h"
++#include "profile.h"
++
++int prof_on = 0;
++static uint32_t *cycles = NULL, *counts = NULL;
++static uint32_t last_pc = 0xffffffff;
++static int64_t last_t;
++#define TRACE 65536
++static uint32_t trace_pc[TRACE];
++static int64_t trace_t[TRACE];
++static uint16_t trace_s[TRACE];
++static uint32_t trace_pos = 0;
++static uint32_t freeze_pc = 0xffffffff;
++static int frozen = 0;
++
++static inline int64_t now(void)
++{
++	return (int64_t) CPU.V_Counter * Timings.H_Max + CPU.Cycles;
++}
++
++/* the time from one instruction's start to the next one's goes to the first
++   (with an interrupt's entry, a DMA, the wait of WAI) */
++void prof_begin(void)
++{
++	int64_t t = now();
++	if (last_pc != 0xffffffff)
++	{
++		int64_t d = t - last_t;
++		if (d < -(int64_t) Timings.H_Max * 100)	/* the frame's wrap */
++			d += (int64_t) Timings.V_Max * Timings.H_Max;
++		if (d < 0)		/* (snes9x moves its counters around line 240) */
++			d = 0;
++		cycles[last_pc] += (uint32_t) d;
++		counts[last_pc]++;
++	}
++	last_pc = Registers.PBPC & 0xffffff;
++	last_t = t;
++	if (last_pc == freeze_pc)
++		frozen = 1;
++	if (frozen)
++		return;
++	trace_pc[trace_pos & (TRACE - 1)] = last_pc | ((uint32_t) Registers.P.B.l << 24);
++	trace_t[trace_pos & (TRACE - 1)] = t;
++	trace_s[trace_pos & (TRACE - 1)] = Registers.S.W;
++	trace_pos++;
++}
++
++extern "C" {
++
++void retro_prof_clear(void)
++{
++	if (cycles)
++	{
++		memset(cycles, 0, sizeof(uint32_t) << 24);
++		memset(counts, 0, sizeof(uint32_t) << 24);
++	}
++}
++
++void retro_prof_enable(int on)
++{
++	if (on && !cycles)
++	{
++		cycles = (uint32_t *) calloc(1 << 24, sizeof(uint32_t));
++		counts = (uint32_t *) calloc(1 << 24, sizeof(uint32_t));
++	}
++	prof_on = on && cycles;
++	last_pc = 0xffffffff;
++	frozen = 0;
++}
++
++uint32_t *retro_prof_cycles(void) { return cycles; }
++
++/* the stack pointer at each traced instruction, in the order of retro_prof_trace */
++void retro_prof_trace_s(uint16_t *out)
++{
++	for (uint32_t i = 0; i < TRACE; i++)
++		out[i] = trace_s[(trace_pos + i) & (TRACE - 1)];
++}
++uint32_t *retro_prof_counts(void) { return counts; }
++
++/* the trace stops recording at the first instruction at pc (a crash
++   handler), until the profiler is enabled again */
++void retro_prof_freeze_at(uint32_t pc) { freeze_pc = pc; }
++
++uint32_t retro_prof_trace(uint32_t *pcs, int64_t *ts)
++{
++	for (uint32_t i = 0; i < TRACE; i++)
++	{
++		pcs[i] = trace_pc[(trace_pos + i) & (TRACE - 1)];
++		ts[i] = trace_t[(trace_pos + i) & (TRACE - 1)];
++	}
++	return trace_pos;
++}
++
++}
+diff --git a/profile.h b/profile.h
+new file mode 100644
+index 0000000..b92fa70
+--- /dev/null
++++ b/profile.h
+@@ -0,0 +1,23 @@
++/* A cycle profiler for the snes9x libretro core (the tmnt3 SNES port's
++   runtime costs): the master cycles from each instruction's start to the
++   next one's, summed per 24-bit address of its opcode, with the number of
++   times it ran, and the last instructions run.
++
++     void      retro_prof_enable(int on)   start (allocating) / stop
++     void      retro_prof_clear(void)
++     uint32_t *retro_prof_cycles(void)     16M entries, indexed by PB:PC
++     uint32_t *retro_prof_counts(void)
++     uint32_t  retro_prof_trace(uint32_t *pcs, int64_t *ts)   the last 65536
++               instructions (PB:PC | P << 24) and their starts (V * H_Max + H)
++     void      retro_prof_trace_s(uint16_t *s)   their stack pointers
++     void      retro_prof_freeze_at(uint32_t pc)   the trace stops at the
++               first instruction at pc (a crash handler)
++
++   An instruction's cycles include a DMA it starts and an interrupt's entry
++   taken after it. */
++#ifndef _PROFILE_H_
++#define _PROFILE_H_
++#include <stdint.h>
++extern int prof_on;
++void prof_begin(void);
++#endif

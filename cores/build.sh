@@ -11,7 +11,8 @@
 # bsnes-wram.patch come from the contra3 disassembly (same owner:
 # github.com/lautarodragan/contra3-disassembly, cores/), copied unchanged;
 # cores/patches/snes9x-mem.patch is this project's (VRAM, CGRAM, OAM and
-# register reads for the harness).
+# register reads for the harness), and so is snes9x-profile.patch (a cycle
+# profiler and instruction trace: tools/snes/profile.py).
 #
 # Mesen (the libretro port of Mesen 1, github.com/libretro/Mesen) is used for
 # its accuracy (cycle-accurate 6502 and PPU, accurate MMC3 IRQ timing, DMC
