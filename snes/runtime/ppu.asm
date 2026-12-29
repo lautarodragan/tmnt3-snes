@@ -66,6 +66,7 @@ rt_cnt:         .res 2
 ; mid-frame writes (IRQ replay; docs/snes-port.md 3.6): split.asm builds the
 ; HDMA tables from the frame-start state and the records
 rt_split_on:    .res 1      ; set by rt_split_line: the writes now come from the splits
+band_rp:        .res 2      ; rt_bands: the next record's offset
 np_frame:       .res 1      ; the frame's picture is a known one (split.inc, rt_np_hud):
                             ; the status bar's writes keep no records
 rt_split_cur:   .res 1      ; the NES line they take effect at
@@ -185,69 +186,74 @@ band_last:      .res 1      ; C at the end
     tya
     and #$00FF
     tay
+    lda rt_split_count      ; X: the next record's offset (rt_split_count at the end)
+    asl
+    asl
+    tax
 @band:
-    lda $039E,y
-    and #$00FF
-    sta band_x
     lda $03AC,y
     and #$0001
     xba
     sta band_nt
-    lda f:irq_cur
+    lda $039E,y
+    and #$00FF
+    sta band_x
+    lda a:irq_cur
     clc
     adc #2
     cmp #240
     bcc :+
     lda #240
 :   sta band_line
-    lda band_line
     cmp #230                ; (below the SNES picture: no records)
     bcs @recs_full
-    ldx rt_split_count
-    cpx #512 - 2
+    cpx #(512 - 2) * 4
     bcs @recs_full
-    txa
-    asl
-    asl
-    tax
-    lda band_line
     ora #$0100              ; kind 1
     sta f:RT_SPLITS,x
     inc a
     sta f:RT_SPLITS + 4,x
     lda band_x
+    ora band_nt
+    sta f:RT_SPLITS + 6,x
+    lda band_x
     and #$0007
     ora band_coarse
     ora band_nt
     sta f:RT_SPLITS + 2,x
-    lda band_x
-    ora band_nt
-    sta f:RT_SPLITS + 6,x
-    inc rt_split_count
-    inc rt_split_count
+    txa
+    clc
+    adc #8
+    tax
 @recs_full:
     lda band_x
     and #$00F8
     sta band_coarse
     cpy #$000D
     bcs @done               ; the last band: the next IRQ is the handler's own
+    stx band_rp
     tya                     ; the latch: the table (bank 31, in every view) + k
     clc
     adc rt_band_lines
     tax
     lda a:$0000,x
+    ldx band_rp
     and #$00FF
     sec
-    adc f:irq_cur
+    adc a:irq_cur
     cmp #240
     bcs @past
-    sta f:irq_cur
+    sta a:irq_cur
     iny
     jmp @band
 @past:
     lda #1
     sta band_last
 @done:
+    txa                     ; (the records kept)
+    lsr
+    lsr
+    sta rt_split_count
     ; the PPU as the last band leaves it
     sep #$20
     .a8

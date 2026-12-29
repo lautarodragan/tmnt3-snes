@@ -91,6 +91,9 @@ last_obj_cfg: .res 32
 np_v:       .res 2          ; rt_np_hud: the HUD's address, its record's line, key
 np_line:    .res 2
 np_key:     .res 2
+ao_n:       .res 2          ; assign_obj: the sets of its last full pass
+ao_cfg:     .res 32
+np_fast:    .res 2          ; tpl_compile, tpl_apply: the buffer's compiled list
 np_sig:     .res 2          ; the template rt_np_hud checked
 .segment "CODE"
 
@@ -953,6 +956,9 @@ TPL_PAT_B  = $A000
 TPL_OBJ_A  = $A400              ; per buffer: count, then offset and set per OBSEL entry
 TPL_OBJ_B  = $A600
 TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
+TPL_FAST_A = $A800              ; per buffer: its patch list compiled (tpl_compile):
+TPL_FAST_B = $AE00              ;   kind 1 sources (count, then HOFS and record value
+TPL_SLOW   = $400               ;   addresses), and at +TPL_SLOW the other entries
 SRC_START  = $FFFF
 SRC_FIXED  = $FFFE
 
@@ -1273,6 +1279,99 @@ SRC_FIXED  = $FFFE
 ; the patch: the horizontal scroll replayed through the records (kinds 1,
 ; 2, 6), then every scroll entry's HOFS from its source
 TPL_HX = $A800                  ; (bank $7E) the scroll after each record
+; the patch list of this build (tpl_patch) compiled for tpl_apply: its kind
+; 1 entries as (HOFS address, record value address) in bank $7E, the others
+; (the frame start's, kinds 2 and 6) as they are (A16)
+.proc tpl_compile
+    .a16
+    .i16
+    phb
+    sep #$20
+    .a8
+    lda #$7E
+    pha
+    plb
+    rep #$20
+    .a16
+    ldx #TPL_FAST_A
+    lda tpl_patch
+    cmp #TPL_PAT_A
+    beq :+
+    ldx #TPL_FAST_B
+:   stx np_fast
+    stz a:$0000,x               ; (counts)
+    stz a:TPL_SLOW,x
+    txa
+    inc a
+    inc a
+    sta np_key                  ; (scratch: the next fast entry, the next slow one)
+    clc
+    adc #TPL_SLOW
+    sta np_line
+    ldx tpl_patch
+    lda a:$0000,x
+    bne :+
+    jmp @done
+:   sta tpl_end
+@entry:
+    inx
+    inx
+    lda a:$0002,x               ; the source
+    cmp #SRC_START
+    beq @slow
+    asl
+    asl
+    tay
+    lda .loword(RT_SPLITS),y
+    and #$0700
+    cmp #$0100
+    bne @slow
+    phx
+    tya
+    clc
+    adc #.loword(RT_SPLITS) + 2
+    pha
+    lda a:$0000,x               ; the HOFS's offset in the buffer
+    clc
+    adc b_buf
+    ldx np_key
+    sta a:$0000,x
+    pla
+    sta a:$0002,x
+    txa
+    clc
+    adc #4
+    sta np_key
+    ldx np_fast
+    inc a:$0000,x
+    plx
+    bra @next
+@slow:
+    phx
+    lda a:$0000,x
+    pha
+    lda a:$0002,x
+    ldx np_line
+    sta a:$0002,x
+    pla
+    sta a:$0000,x
+    txa
+    clc
+    adc #4
+    sta np_line
+    ldx np_fast
+    inc a:TPL_SLOW,x
+    plx
+@next:
+    inx
+    inx
+    dec tpl_end
+    bne @entry
+@done:
+    plb
+    rts
+.endproc
+
 .proc tpl_apply
     .a16
     ; the frame-start horizontal scroll
@@ -1299,11 +1398,38 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     plb
     rep #$20
     .a16
-    ldx tpl_patch
+    ldx #TPL_FAST_A
+    lda tpl_patch
+    cmp #TPL_PAT_A
+    beq :+
+    ldx #TPL_FAST_B
+:   stx np_fast
+    ; the kind 1 entries: the record's value
     lda a:$0000,x
+    beq @slow_list
+    sta tpl_end
+:   lda a:$0004,x               ; the record's value
+    tay
+    lda a:$0000,y
+    and #$03FF
+    ldy a:$0002,x               ; the HOFS
+    sta a:$0000,y
+    inx
+    inx
+    inx
+    inx
+    dec tpl_end
+    bne :-
+@slow_list:
+    ldx np_fast
+    lda a:TPL_SLOW,x
     bne :+
     jmp @done
-:   sta tpl_end                 ; entries
+:   sta tpl_end
+    txa
+    clc
+    adc #TPL_SLOW
+    tax
 @entry:
     inx
     inx
@@ -1315,13 +1441,7 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
 :   asl
     asl
     tay                         ; its record
-    lda .loword(RT_SPLITS),y
-    and #$0700
-    cmp #$0100
-    bne :+
-    lda .loword(RT_SPLITS) + 2,y ; kind 1: its value (most)
-    bra @put
-:   jsr tpl_hx                  ; kinds 2, 6
+    jsr tpl_hx                  ; kinds 2, 6
 @put:
     and #$03FF
     pha
@@ -1339,6 +1459,7 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     plb
     rts
 .endproc
+
 
 ; A16 = the horizontal scroll after record Y (kind 2 or 6; data bank $7E,
 ; b_tmp the start's): kind 2 from its v and fine X; kind 6 its fine X over
@@ -1528,6 +1649,8 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     bra :++
 :   lda img_epoch
     sta f:$7E0002,x
+    jsr tpl_compile
+    ldx tpl_sig
     txa
     clc
     adc #TPL_OBJCFG
@@ -1710,6 +1833,60 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
 .proc assign_obj
     .a8
     .i16
+    ; the same sets as the last time, each in its image whole: nothing to do
+    rep #$20
+    .a16
+    lda n_obj
+    cmp ao_n
+    bne @full
+    ldx #0
+    ldy #0                      ; the set
+@same:
+    cpy n_obj
+    beq @fast
+    lda obj_cfg,x
+    cmp ao_cfg,x
+    bne @full
+    lda obj_cfg + 2,x
+    cmp ao_cfg + 2,x
+    bne @full
+    lda cfg_slot + 8,y
+    and #$0007
+    asl
+    asl
+    phx
+    tax
+    lda obj_slot,x
+    sta b_tmp
+    lda obj_slot + 2,x
+    plx
+    cmp obj_cfg + 2,x
+    bne @full
+    lda b_tmp
+    cmp obj_cfg,x
+    bne @full
+    inx
+    inx
+    inx
+    inx
+    iny
+    bra @same
+@fast:
+    sep #$20
+    .a8
+    rts
+@full:
+    .a16
+    lda n_obj
+    sta ao_n
+    ldx #30
+:   lda obj_cfg,x
+    sta ao_cfg,x
+    dex
+    dex
+    bpl :-
+    sep #$20
+    .a8
     ldx #7
 :   stz slot_used,x
     dex
