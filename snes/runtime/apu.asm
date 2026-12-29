@@ -47,6 +47,7 @@ apu_reg:        .res 1
 apu_ptr:        .res 3
 apu_left:       .res 2
 apu_blocks:     .res 1
+apu_busy:       .res 1
 
 .segment "CODE"
 
@@ -208,6 +209,10 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda #$80
     pha
     plb
+    lda apu_busy            ; an NMI in the middle of a send (a lagging frame):
+    beq :+                  ; this frame's writes go with the next packet
+    jmp @skip
+:   inc apu_busy
     lda rt_apu_mute
     sta rt_apu_packet + 25
     stz rt_apu_packet + 26
@@ -269,6 +274,10 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     rep #$20
     .a16
     inc rt_apu_frames
+    sep #$20
+    .a8
+    stz apu_busy
+@skip:
     rep #$30
     plb
     ply

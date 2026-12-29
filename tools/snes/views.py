@@ -138,7 +138,11 @@ def plan(cdl):
             idx, kind = views.index(pair), "exact"
         else:
             cands = [i for i, v in enumerate(views) if serves(v, k, used)]
-            cands.sort(key=lambda i: (not regular(views[i]), i))
+            # among them, one that also has the context's other banks: code
+            # that did not use a window in the traces may still read it
+            # (an NMI between two bank writes reads the bank number at $A000)
+            cands.sort(key=lambda i: (views[i][0] != k[1], views[i][1] != k[2],
+                                      not regular(views[i]), i))
             idx, kind = cands[0], "fallback"
         if k in INFERRED:
             kind += "*"

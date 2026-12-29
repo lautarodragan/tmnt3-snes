@@ -905,10 +905,19 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 @done:
     LEAVE
 @prg:
+    lda rt_views_on
+    bne @switch
     lda rt_val
     sta rt_prg - 6,x
-    lda rt_views_on
-    beq @done
+    LEAVE
+@switch:
+    ; the register, the view and the return bank change together: an NMI in
+    ; between would run the NES NMI handler (and its own bank switches) with
+    ; them out of step, so the SNES NMI is held off meanwhile (an NMI that
+    ; comes then is taken when NMIs are back on, the vblank flag being set)
+    stz NMITIMEN
+    lda rt_val
+    sta rt_prg - 6,x
     ; the view of R7 ($A000) and R6 ($C000): the code goes on at the same
     ; address in that view (the caller is in a fixed bank, the same in all
     ; views, or in the window that does not change), data bank with it
@@ -929,12 +938,16 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sep #$20
     .a8
     lda f:rt_view_table,x
+    sta rt_tmp              ; (for the log)
     and #$7F
     clc
     adc #$80
     cmp rt_view_bank
-    beq @done
-    sta rt_view_bank
+    bne :+
+    lda #$80
+    sta NMITIMEN
+    LEAVE
+:   sta rt_view_bank
     ; (a log of the last 64 switches for debugging: RT_VIEW_LOG)
     pha
     lda rt_vlog
@@ -944,13 +957,13 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     tax
     sep #$20
     .a8
-    lda 9,s                 ; (A pushed: the frame is one byte deeper)
-    sta f:RT_VIEW_LOG,x
-    lda 10,s
+    lda 12,s                ; (A pushed: the frame is one byte deeper) the stub's
+    sta f:RT_VIEW_LOG,x     ; caller: its JSR's return address, beyond the JSL's
+    lda 13,s
     sta f:RT_VIEW_LOG + 1,x
     lda 11,s
     sta f:RT_VIEW_LOG + 2,x
-    lda 1,s
+    lda rt_tmp              ; the view table's byte: bit 7 for an unseen pair
     sta f:RT_VIEW_LOG + 3,x
     lda rt_vlog
     clc
@@ -960,6 +973,8 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sta 10,s                ; the return bank
     pha
     plb                     ; the data bank
+    lda #$80
+    sta NMITIMEN
     LEAVE
 .endproc
 
