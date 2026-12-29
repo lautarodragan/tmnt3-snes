@@ -270,7 +270,7 @@ disassemblies) runs once per vblank, lagged or not. Stage 2 in 2 players,
 | `$4002/3`, `$4006/7` | period every frame or so; `$4003` rewritten in 18% of the frames (phase reset) |
 | `$4008` | linear counter, both control values |
 | `$400E` | long noise only |
-| `$4010-$4013` | 8 sample table entries, 4 samples in bank 31 (`dpcm_1FE000` …, 1.8 KB), rates 12-14, no loop, no IRQ; `$4011` set before each |
+| `$4010-$4013` | 8 sample table entries, 4 samples in bank 31 (`dpcm_sample_b3` …, 1.8 KB), rates 12-14, no loop, no IRQ; `$4011` set before each |
 | writes per frame | almost always one per register |
 
 ### Input
