@@ -654,7 +654,13 @@ tools/snes/mkrom.py     ---------------->  build/tmnt3.sfc: views, converted CHR
   source lines in banks 9, 12, 21, 26, 30 and 31. Banks 0-25 and 27-29,
   which hold the game, are untouched. This waits until the naming of those
   routines settles (developer E's pass), and is coordinated with it: macros
-  change instructions, not names.
+  change instructions, not names. The site list is ready:
+  `docs/snes-hw-sites.md` (`python3 -m tools.snes.hw_sites --watch`): 543
+  sites (ppu 201, mmc3_bank 205, mmc3_irq 97, apu 29, joy 5,
+  mmc3_mirroring 5, oamdma 1), 455 of them in bank 31, 24 inside routines
+  replaced whole; every one of the 338 writing instructions the write watch
+  saw in the attract mode and four plays is one of them (no store through
+  a pointer). The proposed macro is `<class>_<mnemonic> REGISTER[, index]`.
 * **What is shared**: all the game logic, the sound driver, the data, the
   CHR (converted by the build), the labels, the RAM map, the CDL, the plays.
 * **What is SNES-only**: `snes/` (runtime: start-up, NMI entry, PPU
