@@ -52,8 +52,8 @@ RDMPYL  = $4216
 SITES   = $80E000           ; snes/irq_sites.inc, at $E000 of bank 31 (every view)
 NONE    = $7FFF             ; irq_line: no IRQ due in the frame
 CHAIN_GAP = 48              ; an IRQ this close below the last runs right after it
-MAX_IRQS = 8                ; the IRQs run in a frame at most: the title's line wave
-                            ; (89, one every 2 lines) would take several frames
+MAX_IRQS = 32               ; the IRQs run in a frame at most (a guard: the handlers
+                            ; with long chains are batched in the SNES build)
 LAST_V  = 208               ; the latest SNES line an IRQ comes at: a handler is done
                             ; before the vblank (its writes carry their own lines)
 

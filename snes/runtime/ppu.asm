@@ -326,6 +326,115 @@ band_last:      .res 1      ; C at the end
 .endproc
 .endif
 
+.ifndef RT_TEST
+; irq_line_wave's lines (the title logo's wave; bank_1F.asm's SNES batch), in
+; its IRQ handler: the IRQs of irq_count Y to $58 at once, one every 2 lines
+; (latch 1). Each writes PPUSCROLL once (after PPUSTATUS: the first write)
+; with $0390 + (k & 15): kind 1 at its line + 2 (snes/irq_sites.inc). The
+; PPU state and the counter are set once, as the last leaves them. Returns
+; Y = the last one done.
+.export rt_wave
+.proc rt_wave
+    php
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    sep #$20
+    .a8
+    lda f:irq_cur
+    clc
+    adc #2
+    ldx rt_split_on - 1     ; (high byte)
+    cpx #$0100
+    bcs :+
+    jsl rt_split_line       ; the frame's first record: keeps the frame-start state
+:   rep #$20
+    .a16
+    lda rt_t                ; the nametable: + 256
+    and #$0400
+    beq :+
+    lda #$0100
+:   sta band_nt
+    tya
+    and #$00FF
+    tay
+@line:
+    tya
+    and #$000F
+    tax
+    lda $0390,x
+    and #$00FF
+    sta band_x
+    lda f:irq_cur
+    clc
+    adc #2
+    sta band_line
+    ldx rt_split_count
+    cpx #512
+    bcs :+
+    txa
+    asl
+    asl
+    tax
+    lda band_line
+    ora #$0100              ; kind 1
+    sta f:RT_SPLITS,x
+    lda band_x
+    ora band_nt
+    sta f:RT_SPLITS + 2,x
+    inc rt_split_count
+:   cpy #$0058
+    bcs @done
+    lda f:irq_cur
+    clc
+    adc #2                  ; latch 1: the next IRQ 2 lines on
+    cmp #240
+    bcs @done
+    sta f:irq_cur
+    iny
+    bra @line
+@done:
+    sep #$20
+    .a8
+    lda band_x              ; the PPU: coarse X, fine X; w = 1
+    and #$07
+    sta rt_fine_x
+    lda #1
+    sta rt_w
+    stz rt_vbl
+    stz rt_split_late
+    lda band_line
+    sta rt_split_cur
+    rep #$20
+    .a16
+    lda band_x
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    lda rt_t
+    and #$FFE0
+    ora rt_tmp
+    sta rt_t
+    lda f:irq_cur
+    sta f:irq_clk
+    sep #$20
+    .a8
+    lda #1
+    sta f:rt_irq_latch
+    lda #0
+    sta f:irq_cnt
+    sta f:rt_irq_reload
+    rep #$30
+    plx
+    pla
+    plp
+    rtl
+.endproc
+.endif
+
 .proc rt_ppu_write_2000
     ENTER
     sta rt_ctrl
