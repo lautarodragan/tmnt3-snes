@@ -10,6 +10,8 @@
 ;   $09 + 256   OAM DMA of these 256 bytes (copied to page 2 first)
 ;   $0A/$0B/$0C v   MMC3 $8000 / $8001 / $A000
 ;   $0D n + n   n writes to PPUDATA
+;   $0E L       the writes that follow take effect at NES line L (mid-frame)
+;   $0F L       the same, written after cycle 257 (rt_split_line_late)
 ;   $10+r v     a write of v to $4000+r
 ;   $00         end of the frame
 ;
@@ -25,7 +27,7 @@
 .import rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
 .import rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .import rt_ppu_read_2002, rt_ppu_read_2007, rt_oam_dma
-.import rt_mmc3_select, rt_mmc3_data, rt_mmc3_mirror
+.import rt_mmc3_select, rt_mmc3_data, rt_mmc3_mirror, rt_split_line, rt_split_line_late
 .import rt_apu_w00, rt_apu_w01, rt_apu_w02, rt_apu_w03, rt_apu_w04, rt_apu_w05
 .import rt_apu_w06, rt_apu_w07, rt_apu_w08, rt_apu_w09, rt_apu_w0a, rt_apu_w0b
 .import rt_apu_w0c, rt_apu_w0d, rt_apu_w0e, rt_apu_w0f, rt_apu_w10, rt_apu_w11
@@ -178,7 +180,7 @@ event:
 
 events:
     .addr ev_none, ev_2000, ev_2001, ev_r2002, ev_2003, ev_2005, ev_2006, ev_2007
-    .addr ev_r2007, ev_oam, ev_8000, ev_8001, ev_a000, ev_run, ev_none, ev_none
+    .addr ev_r2007, ev_oam, ev_8000, ev_8001, ev_a000, ev_run, ev_split, ev_split_late
 
 ev_none:  rts
 ev_2000:  jsr get
@@ -220,6 +222,12 @@ ev_8001:  jsr get
           rts
 ev_a000:  jsr get
           jsl rt_mmc3_mirror
+          rts
+ev_split: jsr get
+          jsl rt_split_line
+          rts
+ev_split_late: jsr get
+          jsl rt_split_line_late
           rts
 ev_run:   jsr get
           rep #$20

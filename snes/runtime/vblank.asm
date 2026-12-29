@@ -31,7 +31,9 @@
 
 .export rt_frame_end, rt_vblank, rt_vblank_init
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
+.export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
+.import rt_split_on, rt_split_count, rt_split_start
 .import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
@@ -47,16 +49,12 @@ queue:      .res Q_SIZE * Q_MAX + 1
 q_end:      .res 2
 q_src:      .res 3
 budget:     .res 2
-reg_bg1sc:  .res 1
-reg_hofs:   .res 2
-reg_vofs:   .res 2
-reg_tm:     .res 1
+reg_tmw:    .res 1
 reg_inidisp: .res 1
 vb_tmp:     .res 2
 vb_row:     .res 2
 vb_nt:      .res 2
 vb_run:     .res 2
-chr_vram:   .res 6          ; the CHR bank each block of VRAM holds
 cg_stage:   .res 160        ; BG colours 0-15 (32 bytes), OBJ colours 128-191 (128)
 rt_vblank_deferred: .res 2  ; frames that left something for the next one (tests)
 rt_vblank_overruns: .res 2  ; flushes that ended after the vblank (tests)
@@ -85,11 +83,16 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     cpx #6
     bne :-
     stz queue
-    lda #$FF
-    ldx #5
-:   sta chr_vram,x
-    dex
-    bpl :-
+    stz WH0                 ; window 1: X 0-7 (the left column)
+    lda #7
+    sta WH1
+    lda #$02
+    sta W12SEL              ; window 1 on BG1
+    sta WOBJSEL             ; and on OBJ
+    stz WBGLOG
+    stz WOBJLOG
+    stz TMW
+    jsr split_init
     plp
     rtl
 .endproc
@@ -212,41 +215,11 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     jsr q_add
 @no_pal:
 
-    ; CHR banks: R0, R1 -> the BG image; R2-R5 -> the OBJ image
-    ldy #0
-@chr:
-    tyx
-    lda f:bits,x
-    and rt_chr_dirty
-    beq @chr_next
-    lda rt_chr,x            ; back to what VRAM holds (switched and switched
-    cmp chr_vram,x          ; back within the frame): nothing to do
-    beq @chr_done
-    rep #$20
-    .a16
-    lda budget
-    cmp #2048
+    ; the picture: HDMA tables from the frame-start state and the splits,
+    ; and the CHR images they need (split.inc)
     sep #$20
     .a8
-    bcc @chr_deferred
-    phy
-    jsr chr_bank
-    ply
-    tyx
-    lda rt_chr,x
-    sta chr_vram,x
-@chr_done:
-    lda f:bits,x
-    eor #$FF
-    and rt_chr_dirty
-    sta rt_chr_dirty
-    bra @chr_next
-@chr_deferred:
-    jsr defer
-@chr_next:
-    iny
-    cpy #6
-    bne @chr
+    jsr build_picture
 
     ; tilemap rows, a run of dirty rows in one transfer
     rep #$20
@@ -310,68 +283,24 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     bra @nt
 @nt_done:
 
-    ; register values
+    ; the left-column mask: window 1 (X 0-7) on BG1 / OBJ where PPUMASK
+    ; bits 1 / 2 hide them (as the frame starts)
     sep #$20
     .a8
-    lda rt_mirror
-    beq :+
-    lda #(VRAM_MAP >> 9) | 2 ; horizontal mirroring: 32x64
-    bra :++
-:   lda #(VRAM_MAP >> 9) | 1 ; vertical: 64x32
-:   sta reg_bg1sc
-    rep #$20
-    .a16
-    lda rt_t                ; X: coarse X * 8 + fine X, + 256 for nametable bit 0
-    and #$001F
+    lda b_mask
+    eor #$FF
+    and #$06
+    sta vb_tmp
+    and #$02
+    lsr                     ; bit 1 (BG left hidden) -> BG1, bit 0
+    sta reg_tmw
+    lda vb_tmp
+    and #$04
     asl
-    asl
-    asl
-    sta vb_tmp
-    lda rt_t
-    and #$0400
-    beq :+
-    lda #$0100
-:   ora vb_tmp
-    sta vb_tmp
-    lda rt_fine_x
-    and #$0007
-    ora vb_tmp
-    sta reg_hofs
-    lda rt_t                ; Y: coarse Y * 8 + fine Y, + 256 for nametable bit 1, + 5
-    and #$03E0
-    lsr
-    lsr
-    sta vb_tmp
-    lda rt_t
-    xba
-    lsr
-    lsr
-    lsr
-    lsr
-    and #$0007
-    ora vb_tmp
-    sta vb_tmp
-    lda rt_t
-    and #$0800
-    beq :+
-    lda #$0100
-:   clc
-    adc vb_tmp
-    clc
-    adc #5
-    sta reg_vofs
-    sep #$20
-    .a8
-    lda rt_mask             ; layers: BG1 for PPUMASK bit 3, OBJ for bit 4
-    and #MASK_BG
-    lsr
-    lsr
-    lsr
-    sta vb_tmp
-    lda rt_mask
-    and #MASK_SPR
-    ora vb_tmp
-    sta reg_tm
+    asl                     ; bit 2 (sprites left hidden) -> OBJ, bit 4
+    ora reg_tmw
+    sta reg_tmw
+    stz rt_split_on
 
     rep #$30
     plb
@@ -662,18 +591,54 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     bra @next
 @done:
     stz queue
-    lda reg_bg1sc
-    sta BG1SC
-    lda reg_hofs
-    sta BG1HOFS
-    lda reg_hofs + 1
-    sta BG1HOFS
-    lda reg_vofs
-    sta BG1VOFS
-    lda reg_vofs + 1
-    sta BG1VOFS
-    lda reg_tm
-    sta TM
+    ; the frame's HDMA tables (split.inc): channels 3-7
+    ldx b_buf
+    stx hdma_front
+    lda #$03                ; BG1HOFS, BG1VOFS: 2 x 2 bytes
+    sta DMAP0 + $30
+    lda #<BG1HOFS
+    sta BBAD0 + $30
+    stz DMAP0 + $40
+    lda #<BG1SC
+    sta BBAD0 + $40
+    stz DMAP0 + $50
+    lda #<BG12NBA
+    sta BBAD0 + $50
+    stz DMAP0 + $60
+    lda #<OBSEL
+    sta BBAD0 + $60
+    stz DMAP0 + $70
+    lda #<TM
+    sta BBAD0 + $70
+    ldy #0
+:   tyx
+    rep #$20
+    .a16
+    lda f:ch_base,x
+    clc
+    adc b_buf
+    pha
+    tya
+    asl
+    asl
+    asl                     ; channel (3 + y/2) * $10
+    clc
+    adc #$30
+    tax
+    pla
+    sta A1T0L,x
+    sep #$20
+    .a8
+    lda #$7E
+    sta A1B0,x
+    iny
+    iny
+    cpy #10
+    bne :-
+    lda #$F8
+    sta HDMAEN
+    lda reg_tmw
+    sta TMW
     lda reg_inidisp
     sta INIDISP
     lda #$80
@@ -709,3 +674,5 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 .endproc
 
 bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
+
+.include "split.inc"

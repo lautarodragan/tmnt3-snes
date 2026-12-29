@@ -25,7 +25,7 @@
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_mirror
-.export rt_ppu_init
+.export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val
 .import rt_chr_bg
@@ -56,6 +56,15 @@ rt_phys:        .res 2      ; 0 or $0400: the physical nametable, in tilemap wor
 rt_off:         .res 2
 rt_tmp:         .res 2
 rt_cnt:         .res 2
+; mid-frame writes (IRQ replay; docs/snes-port.md 3.6): split.asm builds the
+; HDMA tables from the frame-start state and the records
+rt_split_on:    .res 1      ; set by rt_split_line: the writes now come from the splits
+rt_split_cur:   .res 1      ; the NES line they take effect at
+rt_split_late:  .res 1      ; set by rt_split_line_late: the writes come after cycle 257
+rt_split_count: .res 2      ; records in RT_SPLITS
+rt_split_kind:  .res 1
+rt_split_val:   .res 2
+rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror, R0-R5, spare
 
 .segment "CODE"
 
@@ -142,12 +151,16 @@ rt_cnt:         .res 2
 :   lda #1
 :   sta rt_inc
     stz rt_inc + 1
+    jsr split_hscroll
     LEAVE
 .endproc
 
 .proc rt_ppu_write_2001
     ENTER
     sta rt_mask
+    sta rt_split_val
+    lda #3
+    jsr split_rec
     LEAVE
 .endproc
 
@@ -183,6 +196,22 @@ rt_cnt:         .res 2
     .a8
     lda #1
     sta rt_w
+    ; in a split: fine X takes effect at once, coarse X when the PPU copies
+    ; t at cycle 257: a write after that (rt_split_line_late) moves the
+    ; coarse part a line later than the fine part
+    lda rt_split_late
+    beq :+
+    lda rt_split_on
+    beq :+
+    lda rt_fine_x
+    sta rt_split_val
+    lda #6
+    jsr split_rec
+    inc rt_split_cur
+    jsr split_hscroll
+    dec rt_split_cur
+    LEAVE
+:   jsr split_hscroll
     LEAVE
 @second:                    ; second: fine Y (bits 12-14), coarse Y (5-9)
     rep #$20
@@ -229,9 +258,21 @@ rt_cnt:         .res 2
     .a16
     lda rt_t
     sta rt_v
+    sta rt_split_val
     sep #$20
     .a8
     stz rt_w
+    lda rt_fine_x           ; kind 2 (v restarts the line's scroll), fine X in bits 4-6,
+    asl                     ; bit 3: written before the line's Y increment (not
+    asl                     ; rt_split_line_late), so the line shows v's row + 1
+    asl
+    asl
+    ora #2
+    ldx rt_split_late - 1   ; (high byte: rt_split_late)
+    cpx #$0100
+    bcs :+
+    ora #8
+:   jsr split_rec
     LEAVE
 .endproc
 
@@ -685,6 +726,128 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     rts
 .endproc
 
+; --- mid-frame writes ---------------------------------------------------------------
+
+; The writes that follow come from the splits and take effect at NES line A
+; (the IRQ replay, or the test player, says which). The first call of a
+; frame keeps the frame-start state for split.asm; rt_frame_end ends it.
+.proc rt_split_line_late
+    php
+    sep #$20
+    pha
+    lda #1
+    bra split_line_common
+.endproc
+
+.proc rt_split_line
+    php
+    sep #$20
+    pha
+    lda #0
+.endproc
+.proc split_line_common
+    sta f:rt_split_late
+    pla
+    rep #$10
+    .a8
+    .i16
+    sta rt_split_cur
+    lda rt_split_on
+    bne @done
+    lda #1
+    sta rt_split_on
+    phx
+    ldx #0
+    stx rt_split_count
+    lda rt_t
+    sta rt_split_start
+    lda rt_t + 1
+    sta rt_split_start + 1
+    lda rt_fine_x
+    sta rt_split_start + 2
+    lda rt_mask
+    sta rt_split_start + 3
+    lda rt_mirror
+    sta rt_split_start + 4
+:   lda rt_chr,x
+    sta rt_split_start + 5,x
+    inx
+    cpx #6
+    bne :-
+    plx
+@done:
+    plp
+    rtl
+.endproc
+
+; kind 1: the horizontal scroll from t and fine X, if in a split
+.proc split_hscroll
+    .a8
+    .i16
+    lda rt_split_on
+    beq @done
+    rep #$20
+    .a16
+    lda rt_t                ; coarse X * 8 + fine X, + 256 for nametable bit 0
+    and #$001F
+    asl
+    asl
+    asl
+    sta rt_split_val
+    lda rt_t
+    and #$0400
+    beq :+
+    lda #$0100
+:   ora rt_split_val
+    sta rt_split_val
+    sep #$20
+    .a8
+    lda rt_fine_x
+    ora rt_split_val
+    sta rt_split_val
+    lda #1
+    jsr split_rec
+@done:
+    rts
+.endproc
+
+; appends a record (line, kind A, rt_split_val) if in a split
+.proc split_rec
+    .a8
+    .i16
+    pha
+    lda rt_split_on
+    bne :+
+    pla
+    rts
+:   phx
+    rep #$20
+    .a16
+    lda rt_split_count
+    cmp #512
+    bcs @full
+    asl
+    asl
+    tax
+    inc rt_split_count
+    sep #$20
+    .a8
+    lda rt_split_cur
+    sta f:RT_SPLITS,x
+    lda 3,s                 ; the kind
+    sta f:RT_SPLITS + 1,x
+    lda rt_split_val
+    sta f:RT_SPLITS + 2,x
+    lda rt_split_val + 1
+    sta f:RT_SPLITS + 3,x
+@full:
+    sep #$20
+    .a8
+    plx
+    pla
+    rts
+.endproc
+
 ; --- MMC3 ---------------------------------------------------------------------------
 .proc rt_mmc3_select
     php
@@ -711,6 +874,11 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     cmp rt_chr,x
     beq @done
     sta rt_chr,x
+    stx rt_split_val        ; kind 4: register, value
+    sta rt_split_val + 1
+    lda #4
+    jsr split_rec
+    lda rt_val
     lda f:bits,x
     ora rt_chr_dirty
     sta rt_chr_dirty
@@ -726,6 +894,9 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     ENTER
     and #$01
     sta rt_mirror
+    sta rt_split_val
+    lda #5
+    jsr split_rec
     ldy #$0400
     lda rt_mirror
     beq :+

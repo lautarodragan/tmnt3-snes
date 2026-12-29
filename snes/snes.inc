@@ -54,3 +54,10 @@ DAS0L    = $4305   ; byte count (0 = 65536)
 SLHV     = $2137   ; read: latch the beam position
 OPVCT    = $213D   ; latched V position (two reads: low, then bit 8)
 STAT78   = $213F   ; read: resets the OPVCT read toggle
+W12SEL   = $2123
+WOBJSEL  = $2125
+WH0      = $2126
+WH1      = $2127
+WBGLOG   = $212A
+WOBJLOG  = $212B
+TMW      = $212E

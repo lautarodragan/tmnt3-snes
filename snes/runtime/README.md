@@ -11,7 +11,8 @@ frame.
 | `rt.inc` | calling convention, RAM and VRAM layout |
 | `ppu.asm` | PPUCTRL ... PPUDATA writes, PPUSTATUS / PPUDATA reads, MMC3 CHR registers and mirroring: the 2C02's loopy registers, the nametables as SNES tilemap words (with their attribute bytes), palette RAM, CHR registers |
 | `oam.asm` | OAM DMA: the 64 NES sprites as 128 SNES 8x8 objects, same order |
-| `vblank.asm` | `rt_frame_end` (after the frame: a queue of DMA transfers within the budget, the palette converted, the PPU register values) and `rt_vblank` (in the NMI: the queue and the registers) |
+| `vblank.asm` | `rt_frame_end` (after the frame: a queue of DMA transfers within the budget, the palette converted, the HDMA tables) and `rt_vblank` (in the NMI: the queue, the HDMA channels) |
+| `split.inc` | the picture as HDMA tables: the frame-start state plus the mid-frame records, line by line; the CHR images in VRAM |
 | `apu.asm` | the APU shadow and the per-frame packet to the sound program (`tools/snes/apu_packets.py` in 65816), the IPL upload of `build/snes/apu.bin` |
 | `verify.asm` | the VERIFY builds' RNG mailbox |
 | `init.asm`, `data.asm` | `rt_init`; the tables `tools/snes/layout.py` generates |
@@ -68,6 +69,42 @@ SNES NMI, `rt_apu_frame` after the sound driver. At start-up: `rt_init`,
   `tools/emu/sync.py` (`record(..., verify=True)`) feeds the same sequence to
   both machines; `python3 -m tools.compare --verify` compares the RNG too.
 
+## Mid-frame effects (the IRQ replay's side)
+
+The writes the MMC3 IRQ handlers make in the picture are recorded with the
+NES line they take effect at: `rt_split_line` (A = line) before them, or
+`rt_split_line_late` when they come after cycle 257 of the line before.
+The first call of a frame keeps the frame-start state. `rt_frame_end`
+replays the records over it into five HDMA tables (double-buffered in WRAM
+`$7E:6000` / `$7E:7000`): BG1HOFS/BG1VOFS, BG1SC (mirroring), BG12NBA and
+OBSEL (CHR images), TM (rendering off bands). The rules, each checked
+against Mesen's pictures:
+
+* SNES line s shows NES line s + 6; BG1VOFS = row - NES line + 5; OBJ
+  y = NES Y - 5.
+* PPUSCROLL in a split: fine X from the record's line, coarse X the same
+  line, or a line later for a late write (t reaches v at cycle 257).
+* PPUADDR in a split restarts the scroll at the record's line; written
+  before cycle 256 (not late), the line shows v's row + 1 (the line's Y
+  increment comes after the write).
+* The vertical wrap: after row 29 the NES goes to row 0 of the other
+  nametable, after row 31 to row 0 of the same one; the SNES tilemaps are
+  32 rows high, so the scroll table jumps there (also without splits: the
+  240-line wrap).
+* CHR: each set of R0/R1 used in the frame gets a BG image (5 kept in VRAM:
+  `$2000`, `$6000`, `$A000`, `$C000`, `$E000`), each set of R2-R5 an OBJ
+  image (3: `$0000`, `$4000`, `$8000`); a set takes the image holding most
+  of it and only the missing 2 KB blocks are loaded, so the status bar's
+  banks stay loaded and a frame costs nothing unless the playfield changes.
+* The left column: window 1 over X 0-7 masks BG1/OBJ where PPUMASK bits
+  1/2 hide them.
+
+Where the IRQs fall: `tools/snes/runtime_test.py predict_irqs` clocks an
+MMC3 counter once per rendered line from the latch, reload, disable and
+enable writes alone; it gives exactly the lines Mesen took in 98% of the
+frames (stages 1, 2, 3), which is what the replay needs to tag the
+handlers' writes without a PPU.
+
 ## Test (`make snes-runtime-test`, `tests/test_snes_runtime.py`)
 
 `tools/snes/runtime_test.py` records from Mesen, from power-on through the
@@ -85,7 +122,17 @@ same frame become under the rules above, and the packet the 65816 sent with
 | stage 1, 1P (3000) | 2904 | all but one |
 | stage 2 (1P), stage 3 (2P), stage 8 (4000 each) | 3909 each | all but one |
 
-The one: frame 4, where the NES shows the palette RAM's power-on contents
+Pictures (`--shots 25`, 157 per play, NES lines 6-229 at 15-bit colour,
+the lines where the NES dropped sprites left out): identical in 154-156 of
+157 for stages 1, 2, 4-8, the rest being frames where an OBJ image did not
+fit in the vblank and arrived a frame late (the intro story); stage 3 in 2
+players: 80 identical, 70 differing only right of X = 192 on one or two
+lines (the water band's PPUADDR writes land in the visible part of a line,
+HDMA applies them from the next), 7 with a late transfer. Nothing else
+differs. Stage 2's 13-17 water bands, the status bar, the title's line wave
+and stage 3's bands are pixel-exact.
+
+The one memory difference: frame 4, where the NES shows the palette RAM's power-on contents
 before the game has written it. Frames with the NES picture off (91 or 96: screen
 loads) are not compared. No transfer was deferred, no vblank overran (the
 latest flush ended on line 253 of 261), and the 2500 packets of a stage 2
@@ -93,8 +140,8 @@ run equal the reference; the sound program received them.
 
 ## Not yet
 
-Everything mid-frame (IRQ replay into HDMA: the status bar's CHR and
-scroll, stage effects), the 240-line nametable wrap, the left-column mask,
-the views' bank switching (`rt_prg` only records R6/R7), the joypads, the
+Running the IRQ handlers in the replay (the records come from the trace's
+real scanlines for now; `predict_irqs` is the counter the replay needs),
+mid-frame PPUDATA writes (they reach VRAM at the next vblank), the views' bank switching (`rt_prg` only records R6/R7), the joypads, the
 SNES NMI that calls the game's `nmi_handler` — milestones 1, 2 and 4, with
 `src/hw.inc`.

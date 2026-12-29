@@ -9,9 +9,10 @@
 ; order alternation (draw_objects, by frame parity) is in oam_buffer and is
 ; kept as it is: the runtime changes no order.
 ;
-;   Y       NES Y + 1 is the first line; SNES y + 1 likewise; the SNES picture
-;           starts at NES line 6, so y = Y - 6. Y >= $EF: not drawn (y = $F0,
-;           below the 224 lines)
+;   Y       NES Y + 1 is the first line, the SNES draws an object from line
+;           y; the SNES picture starts at NES line 6, so y = Y + 1 - 6 = Y - 5
+;           (checked against Mesen's pictures, tools/snes/runtime_test.py).
+;           Y >= $EF: not drawn (y = $F0, below the 224 lines)
 ;   tiles   8x16 (PPUCTRL bit 5): T & $FE on top, T | 1 below (swapped when
 ;           flipped vertically), from the OBJ image, which holds the pattern
 ;           table at $1000 in NES tile order. 8x8: T on top, no bottom object
@@ -64,7 +65,7 @@ oam_top:        .res 1
     bcc :+
     jmp @hidden
 :   sec
-    sbc #6
+    sbc #5
     sta f:RT_OAM + 1,x
     clc
     adc #8

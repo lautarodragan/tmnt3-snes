@@ -19,6 +19,9 @@ RT_TILEMAP   = $7E2000      ; 2 x 32 x 32 tilemap words: NES nametables 0, 1
 RT_ATTR      = $7E3000      ; 2 x 64 attribute bytes, as the NES holds them
 RT_OAM       = $7E3100      ; 544 bytes: the SNES OAM to DMA (512 + high table)
 RT_APU_LOG   = $7E3400      ; test builds: packets sent (tests/test_snes_runtime.py)
+RT_SPLITS    = $7E5000      ; 512 records of the frame's mid-frame writes (4 bytes)
+RT_HDMA_A    = $7E6000      ; HDMA tables, double-buffered (split.asm)
+RT_HDMA_B    = $7E7000
 
 ; --- VRAM (byte addresses; docs/snes-port.md 3.4) ----------------------------
 VRAM_OBJ     = $0000        ; OBJ image: 256 4bpp tiles, R2-R5 in 4 blocks of 2 KB

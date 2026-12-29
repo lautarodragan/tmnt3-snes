@@ -1,0 +1,1233 @@
+; split.inc -- the picture of a frame as HDMA tables (docs/snes-port.md 3.4,
+; 3.6), included by vblank.asm. Called from rt_frame_end.
+;
+; The state at the start of the frame (rt_split_start, kept by the first
+; rt_split_line of the frame; the current state if there was none) and the
+; frame's mid-frame records (RT_SPLITS: NES line, kind, value; ppu.asm) are
+; replayed line by line into five HDMA channels:
+;
+;   3  BG1HOFS, BG1VOFS (mode 3)   horizontal: t's coarse X, fine X and
+;                                  nametable bit; vertical: the line's row of
+;                                  the nametables, from where v was set
+;                                  (pre-render line, or a $2006 write) and
+;                                  the lines since, with the NES's wrap after
+;                                  row 29 (240 lines: the SNES tilemaps are
+;                                  256 high, so the scroll jumps 16 there) and
+;                                  after row 31 (no nametable switch)
+;   4  BG1SC                       the mirroring: 64x32 or 32x64
+;   5  BG12NBA                     the BG CHR image of the line's R0, R1
+;   6  OBSEL                       the OBJ CHR image of the line's R2-R5
+;   7  TM                          PPUMASK bits 3, 4 (rendering off: backdrop)
+;
+; SNES line s shows NES line s + 6 (the 224-line crop). A record's line is
+; the NES line it takes effect at; before line 6 it sets the first value.
+;
+; CHR images: every set of R0, R1 (BG) or R2-R5 (OBJ) the frame uses needs
+; its own image in VRAM: 5 BG images ($2000, $6000, $A000, $C000, $E000) and
+; 3 OBJ images ($0000, $4000, $8000) are kept with what they hold; a set
+; takes the image that holds most of it, and only its missing 2 KB blocks
+; are loaded (within the budget). The status bar's banks stay in their
+; image, so a frame with the HUD costs no CHR transfer unless the
+; playfield's banks change.
+
+SPLIT_VADJ = 5              ; VOFS = row - NES line + 6 - 1 (the SNES BG starts a line late)
+SNES_LINES = 224
+
+CH_SCROLL  = 0              ; channel table offsets in an HDMA buffer
+CH_BG1SC   = $500
+CH_NBA     = $700
+CH_OBSEL   = $900
+CH_TM      = $B00
+
+.segment "BSS"
+b_hx:       .res 2
+b_y0:       .res 2
+b_lbase:    .res 2
+b_wrap:     .res 2
+b_mask:     .res 1
+b_mirror:   .res 1
+b_chr:      .res 6
+b_rec:      .res 2          ; offset of the next record
+b_left:     .res 2          ; records left
+b_line:     .res 2          ; NES line of the record
+b_buf:      .res 2          ; .loword of the HDMA buffer being built
+hdma_front: .res 2          ; .loword of the buffer HDMA reads
+ch_start:   .res 10         ; per channel: SNES line its pending entry starts at
+ch_ptr:     .res 10         ; per channel: offset of the next table byte
+ch_data:    .res 20         ; per channel: pending data (4 bytes)
+ch_new:     .res 4          ; the data being set
+n_bg:       .res 2
+n_obj:      .res 2
+bg_cfg:     .res 16         ; up to 8 BG sets: R0 & $FE, R1 & $FE
+obj_cfg:    .res 32         ; up to 8 OBJ sets: R2-R5
+cfg_slot:   .res 16         ; BG sets' images (0-4), then OBJ sets' (8-15)
+bg_slot:    .res 10         ; what each BG image holds (2 blocks)
+obj_slot:   .res 12         ; what each OBJ image holds (4 blocks)
+slot_used:  .res 8
+b_tmp:      .res 4
+sp_x:       .res 2
+we_lines:   .res 2
+we_ch:      .res 2
+best:       .res 2
+chr_pend:   .res 1          ; bit 0: BG set changed, bit 1: OBJ set changed (emitted at the next line)
+pend_line:  .res 2
+sc_line:    .res 2
+.segment "CODE"
+
+ch_size: .byte 4, 1, 1, 1, 1
+ch_base: .word CH_SCROLL, CH_BG1SC, CH_NBA, CH_OBSEL, CH_TM
+bg_nba:  .byte VRAM_BG >> 13, $6000 >> 13, $A000 >> 13, $C000 >> 13, $E000 >> 13
+bg_vram: .word VRAM_BG >> 1, $6000 >> 1, $A000 >> 1, $C000 >> 1, $E000 >> 1
+obj_obsel: .byte 0, 1, 2
+obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
+
+.proc split_init                ; (from rt_vblank_init)
+    .a8
+    .i16
+    lda #$FF
+    ldx #21
+:   sta bg_slot,x               ; bg_slot and obj_slot: nothing held
+    dex
+    bpl :-
+    ldx #.loword(RT_HDMA_A)
+    stx hdma_front
+    rts
+.endproc
+
+.proc build_picture
+    .a8
+    .i16
+    ; the buffer HDMA does not read
+    ldx #.loword(RT_HDMA_A)
+    cpx hdma_front
+    bne :+
+    ldx #.loword(RT_HDMA_B)
+:   stx b_buf
+    ; the frame-start state
+    lda rt_split_on
+    beq @current
+    ldx #0
+:   lda rt_split_start,x
+    sta b_tmp,x
+    inx
+    cpx #2
+    bne :-
+    lda rt_split_start + 2
+    pha
+    lda rt_split_start + 3
+    sta b_mask
+    lda rt_split_start + 4
+    sta b_mirror
+    ldx #0
+:   lda rt_split_start + 5,x
+    sta b_chr,x
+    inx
+    cpx #6
+    bne :-
+    bra @state
+@current:
+    lda rt_t
+    sta b_tmp
+    lda rt_t + 1
+    sta b_tmp + 1
+    lda rt_fine_x
+    pha
+    lda rt_mask
+    sta b_mask
+    lda rt_mirror
+    sta b_mirror
+    ldx #0
+:   lda rt_chr,x
+    sta b_chr,x
+    inx
+    cpx #6
+    bne :-
+@state:
+    ; scroll from t (b_tmp) and fine X (on the stack)
+    rep #$20
+    .a16
+    lda b_tmp
+    jsr v_to_y
+    stz b_lbase
+    jsr compute_wrap
+    lda b_tmp
+    jsr v_to_x                  ; coarse X, nametable bit
+    sta b_hx
+    sep #$20
+    .a8
+    pla
+    ora b_hx
+    sta b_hx
+    ; the sets
+    rep #$20
+    .a16
+    stz n_bg
+    stz n_obj
+    ; the channels at line 0
+    ldx #0
+:   stz ch_start,x
+    lda f:ch_base,x             ; (ch_base: 5 words)
+    sta ch_ptr,x
+    inx
+    inx
+    cpx #10
+    bne :-
+    sep #$20
+    .a8
+    lda #$FF                    ; "no pending data" for the first set_channel
+    ldx #19
+:   sta ch_data,x
+    dex
+    bpl :-
+    stz b_line
+    stz b_line + 1
+    stz chr_pend
+    jsr emit_scroll
+    jsr emit_bg1sc
+    jsr emit_nba
+    jsr emit_obsel
+    jsr emit_tm
+
+    ; the records
+    ldx #0
+    stx b_rec
+    ldx rt_split_count
+    lda rt_split_on
+    bne :+
+    ldx #0
+:   stx b_left
+@record:
+    ldx b_left
+    bne :+
+    jmp @records_done
+:   ldx b_rec
+    lda f:RT_SPLITS,x
+    sta b_line
+    stz b_line + 1
+    jsr flush_chr               ; a register set at an earlier line: its set now
+    rep #$20
+    .a16
+@wraps:                         ; the vertical wraps before this line
+    lda b_wrap
+    cmp b_line
+    beq :+
+    bcs @no_wrap
+:   jsr apply_wrap
+    bra @wraps
+@no_wrap:
+    sep #$20
+    .a8
+    ldx b_rec
+    lda f:RT_SPLITS + 1,x
+    and #$07                    ; (bits 3-6: kind 2's flags and fine X)
+    cmp #1
+    bne @not_h
+    rep #$20                    ; horizontal scroll
+    .a16
+    lda f:RT_SPLITS + 2,x
+    sta b_hx
+    sep #$20
+    .a8
+    jsr emit_scroll
+    jmp @next
+@not_h:
+    cmp #2
+    bne @not_v
+    rep #$20                    ; v: both scrolls start again here
+    .a16
+    lda f:RT_SPLITS + 2,x
+    sta b_tmp
+    jsr v_to_y
+    lda b_line
+    sta b_lbase
+    sep #$20
+    .a8
+    lda f:RT_SPLITS + 1,x       ; bit 3: v set before the line's Y increment:
+    and #$08                    ; this line shows the next row
+    rep #$20
+    .a16
+    beq :+
+    dec b_lbase
+:   jsr compute_wrap
+    lda b_tmp
+    jsr v_to_x
+    sta b_hx
+    sep #$20
+    .a8
+    ldx b_rec
+    lda f:RT_SPLITS + 1,x
+    lsr
+    lsr
+    lsr
+    lsr
+    ora b_hx
+    sta b_hx
+    jsr emit_scroll
+    jmp @next
+@not_v:
+    cmp #3
+    bne @not_mask
+    lda f:RT_SPLITS + 2,x
+    sta b_mask
+    jsr emit_tm
+    jmp @next
+@not_mask:
+    cmp #4
+    bne @not_chr
+    lda f:RT_SPLITS + 3,x       ; value
+    pha
+    lda f:RT_SPLITS + 2,x       ; register
+    rep #$20
+    .a16
+    and #$0007
+    tay
+    sep #$20
+    .a8
+    pla
+    sta b_chr,y
+    lda #1
+    cpy #2
+    bcc :+
+    lda #2
+:   ora chr_pend
+    sta chr_pend
+    rep #$20
+    .a16
+    lda b_line
+    sta pend_line
+    sep #$20
+    .a8
+    jmp @next
+@not_chr:
+    cmp #6
+    bne @not_fine
+    lda b_hx                    ; fine X only
+    and #$F8
+    ora f:RT_SPLITS + 2,x
+    sta b_hx
+    jsr emit_scroll
+    jmp @next
+@not_fine:
+    cmp #5
+    bne @next
+    lda f:RT_SPLITS + 2,x
+    sta b_mirror
+    jsr emit_bg1sc
+@next:
+    rep #$20
+    .a16
+    lda b_rec
+    clc
+    adc #4
+    sta b_rec
+    dec b_left
+    sep #$20
+    .a8
+    jmp @record
+@records_done:
+    lda #$FF
+    sta b_line                  ; (any line differs)
+    jsr flush_chr
+    rep #$20                    ; the wraps below the last record
+    .a16
+:   lda b_wrap
+    cmp #240
+    bcs :+
+    sta b_line
+    jsr apply_wrap
+    bra :-
+:   sep #$20
+    .a8
+    ; the tables' ends
+    ldy #0
+:   jsr finish_channel
+    iny
+    cpy #5
+    bne :-
+    jsr assign_images
+    rts
+.endproc
+
+; the CHR sets changed by the records of the line pend_line, when the
+; records reach another line (one set per line, not one per register write)
+.proc flush_chr
+    .a8
+    lda chr_pend
+    beq @done
+    lda b_line
+    cmp pend_line
+    beq @done
+    rep #$20
+    .a16
+    lda b_line
+    pha
+    lda pend_line
+    sta b_line
+    sep #$20
+    .a8
+    lda chr_pend
+    and #1
+    beq :+
+    jsr emit_nba
+:   lda chr_pend
+    and #2
+    beq :+
+    jsr emit_obsel
+:   stz chr_pend
+    rep #$20
+    .a16
+    pla
+    sta b_line
+    sep #$20
+    .a8
+@done:
+    rts
+.endproc
+
+; A16 = v (or t): b_y0 = the line's row of the SNES tilemaps (coarse Y * 8 +
+; fine Y + 256 for nametable bit 1)
+.proc v_to_y
+    .a16
+    pha
+    and #$03E0
+    lsr
+    lsr
+    sta b_y0
+    pla
+    pha
+    xba
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0007
+    ora b_y0
+    sta b_y0
+    pla
+    and #$0800
+    beq :+
+    lda #$0100
+    ora b_y0
+    sta b_y0
+:   rts
+.endproc
+
+; A16 = v: coarse X * 8 + 256 for nametable bit 0
+.proc v_to_x
+    .a16
+    pha
+    and #$001F
+    asl
+    asl
+    asl
+    sta b_tmp + 2
+    pla
+    and #$0400
+    beq :+
+    lda #$0100
+:   ora b_tmp + 2
+    rts
+.endproc
+
+; b_wrap = the NES line where the row wraps: after row 29 (240 lines into a
+; nametable) to row 0 of the other nametable, after row 31 to row 0 of the same
+.proc compute_wrap
+    .a16
+    lda b_y0
+    and #$00FF
+    cmp #240
+    bcs @attr
+    eor #$FFFF
+    sec
+    adc #240                    ; 240 - y
+    bra @add
+@attr:
+    eor #$FFFF
+    sec
+    adc #256
+@add:
+    clc
+    adc b_lbase
+    sta b_wrap
+    rts
+.endproc
+
+.proc apply_wrap
+    .a16
+    lda b_line                  ; (keep the record's line)
+    pha
+    lda b_y0
+    and #$00FF
+    cmp #240
+    lda b_y0
+    bcs :+
+    eor #$0100                  ; row 29 -> row 0 of the other nametable
+:   and #$0100
+    sta b_y0
+    lda b_wrap
+    sta b_lbase
+    sta b_line
+    jsr compute_wrap
+    sep #$20
+    .a8
+    jsr emit_scroll
+    rep #$20
+    .a16
+    pla
+    sta b_line
+    rts
+.endproc
+
+; --- the channels -----------------------------------------------------------------
+
+.proc emit_scroll
+    .a8
+    rep #$20
+    .a16
+    lda b_hx
+    and #$03FF
+    sta ch_new
+    lda b_y0
+    sec
+    sbc b_lbase
+    clc
+    adc #6 - 1
+    and #$03FF
+    sta ch_new + 2
+    sep #$20
+    .a8
+    ldy #0
+    jmp set_channel
+.endproc
+
+.proc emit_bg1sc
+    .a8
+    lda b_mirror
+    beq :+
+    lda #(VRAM_MAP >> 9) | 2
+    bra :++
+:   lda #(VRAM_MAP >> 9) | 1
+:   sta ch_new
+    ldy #1
+    jmp set_channel
+.endproc
+
+.proc emit_nba                  ; data: the set's index (assign_images puts the image in)
+    .a8
+    lda b_chr
+    and #$FE
+    sta b_tmp
+    lda b_chr + 1
+    and #$FE
+    sta b_tmp + 1
+    ldx #0
+@find:
+    cpx n_bg
+    beq @add
+    rep #$20
+    .a16
+    txa
+    asl
+    tay
+    lda bg_cfg,y
+    cmp b_tmp
+    sep #$20
+    .a8
+    beq @found
+    inx
+    bra @find
+@add:
+    cpx #8
+    bcc :+
+    dex                         ; (more than 8 sets: the last one again)
+    bra @found
+:   rep #$20
+    .a16
+    txa
+    asl
+    tay
+    lda b_tmp
+    sta bg_cfg,y
+    inc n_bg
+    sep #$20
+    .a8
+@found:
+    txa
+    sta ch_new
+    ldy #2
+    jmp set_channel
+.endproc
+
+.proc emit_obsel
+    .a8
+    ldx #0
+@find:
+    cpx n_obj
+    beq @add
+    rep #$20
+    .a16
+    txa
+    asl
+    asl
+    tay
+    lda obj_cfg,y
+    cmp b_chr + 2
+    bne @no
+    lda obj_cfg + 2,y
+    cmp b_chr + 4
+    beq @found16
+@no:
+    sep #$20
+    .a8
+    inx
+    bra @find
+@add:
+    cpx #8
+    bcc :+
+    dex
+    bra @found
+:   rep #$20
+    .a16
+    txa
+    asl
+    asl
+    tay
+    lda b_chr + 2
+    sta obj_cfg,y
+    lda b_chr + 4
+    sta obj_cfg + 2,y
+    inc n_obj
+@found16:
+    sep #$20
+    .a8
+@found:
+    txa
+    sta ch_new
+    ldy #3
+    jmp set_channel
+.endproc
+
+.proc emit_tm
+    .a8
+    lda b_mask
+    and #MASK_BG
+    lsr
+    lsr
+    lsr
+    sta ch_new
+    lda b_mask
+    and #MASK_SPR
+    ora ch_new
+    sta ch_new
+    ldy #4
+    jmp set_channel
+.endproc
+
+; channel Y gets ch_new from NES line b_line on
+.proc set_channel
+    .a8
+    .i16
+    phx
+    phy
+    rep #$20
+    .a16
+    lda b_line                  ; SNES line: NES line - 6, at least 0
+    sec
+    sbc #6
+    bpl :+
+    lda #0
+:   cmp #SNES_LINES
+    bcs @done                   ; below the picture
+    sta sc_line
+    tya
+    asl
+    tay                         ; word index
+    lda sc_line
+    cmp ch_start,y
+    beq @replace
+    bcc @replace
+    ; the pending entry lasts until this line: write it, then start the new one
+    lda ch_new                  ; same data: nothing changes
+    jsr same_as_pending
+    beq @done
+    lda sc_line
+    sec
+    sbc ch_start,y
+    jsr write_entries
+    lda sc_line
+    sta ch_start,y
+@replace:
+    jsr copy_new
+@done:
+    sep #$20
+    .a8
+    ply
+    plx
+    rts
+.endproc
+
+; Y = 2 * channel: Z = ch_new equals the pending data
+.proc same_as_pending          ; Y = 2 * channel: Z = ch_new equals the pending data
+    .a16
+    stx sp_x
+    tya
+    asl
+    tax                         ; 4 * channel
+    cpy #0
+    bne @one
+    lda ch_new
+    cmp ch_data,x
+    bne @out
+    lda ch_new + 2
+    cmp ch_data + 2,x
+    bra @out
+@one:
+    sep #$20
+    .a8
+    lda ch_new
+    cmp ch_data,x
+    rep #$20
+    .a16
+@out:
+    php                         ; keep Z over the restore of X
+    ldx sp_x
+    plp
+    rts
+.endproc
+
+.proc copy_new
+    .a16
+    phx
+    tya
+    asl
+    tax
+    lda ch_new
+    sta ch_data,x
+    lda ch_new + 2
+    sta ch_data + 2,x
+    plx
+    rts
+.endproc
+
+; A16 = lines, Y = 2 * channel: entries of the pending data for that many lines
+.proc write_entries            ; A16 = lines, Y = 2 * channel: entries of the pending data
+    .a16
+    stx sp_x
+    sta we_lines
+    sty we_ch
+@more:
+    lda we_lines
+    beq @done
+    cmp #127
+    bcc :+
+    lda #127
+:   sta b_tmp + 2               ; this entry's lines
+    ldy we_ch
+    lda ch_ptr,y
+    clc
+    adc b_buf
+    tax                         ; (bank $7E)
+    sep #$20
+    .a8
+    lda b_tmp + 2
+    sta f:$7E0000,x             ; line count
+    inx
+    rep #$20
+    .a16
+    lda we_ch
+    asl
+    tay                         ; 4 * channel: the pending data
+    lda we_ch
+    lsr
+    phx
+    tax
+    sep #$20
+    .a8
+    lda f:ch_size,x
+    plx
+    sta b_tmp + 3               ; bytes of data
+:   lda ch_data,y
+    sta f:$7E0000,x
+    inx
+    iny
+    dec b_tmp + 3
+    bne :-
+    rep #$20
+    .a16
+    txa
+    sec
+    sbc b_buf
+    ldy we_ch
+    sta ch_ptr,y
+    lda b_tmp + 2
+    and #$00FF
+    eor #$FFFF
+    sec
+    adc we_lines
+    sta we_lines
+    bra @more
+@done:
+    ldy we_ch
+    ldx sp_x
+    rts
+.endproc
+
+; Y = channel: the last entry, to the end of the picture, and the end mark
+.proc finish_channel           ; Y = channel: the last entry to the end of the picture, the end mark
+    .a8
+    phy
+    rep #$20
+    .a16
+    tya
+    asl
+    tay
+    lda #SNES_LINES
+    sec
+    sbc ch_start,y
+    beq :+
+    jsr write_entries
+:   lda ch_ptr,y
+    clc
+    adc b_buf
+    tax
+    sep #$20
+    .a8
+    lda #0
+    sta f:$7E0000,x
+    ply
+    rts
+.endproc
+
+; --- the CHR images -----------------------------------------------------------------
+; Each set gets an image: the one (not taken by another set this frame) that
+; holds most of its blocks; the missing blocks are queued within the budget.
+; Then the BG12NBA / OBSEL tables get the images' values instead of the sets'
+; indexes.
+.proc assign_images
+    .a8
+    .i16
+    ldx #7
+:   stz slot_used,x
+    dex
+    bpl :-
+    ldx #0                      ; BG sets
+@bg:
+    cpx n_bg
+    beq @bg_done
+    phx
+    jsr bg_set
+    plx
+    inx
+    bra @bg
+@bg_done:
+    ldx #7
+:   stz slot_used,x
+    dex
+    bpl :-
+    ldx #0
+@obj:
+    cpx n_obj
+    beq @obj_done
+    phx
+    jsr obj_set
+    plx
+    inx
+    bra @obj
+@obj_done:
+    ; the tables: index -> image value
+    ldy #2
+    jsr fix_table
+    ldy #3
+    jsr fix_table
+    rts
+.endproc
+
+; X = BG set: its image (cfg_slot,x), loading what is missing
+.proc bg_set                   ; X = BG set: its image (cfg_slot,x), loading what is missing
+    .a8
+    .i16
+    stx b_tmp + 3               ; (the set, < 8)
+    rep #$20
+    .a16
+    txa
+    asl
+    tax
+    lda bg_cfg,x                ; the set's two blocks
+    sta b_tmp
+    sep #$20
+    .a8
+    ; the free image holding most of it (score = 1 + blocks held)
+    stz b_tmp + 2
+    lda #$FF
+    sta best
+    ldy #0
+@try:
+    lda slot_used,y
+    bne @skip
+    rep #$20
+    .a16
+    tya
+    asl
+    tax
+    sep #$20
+    .a8
+    lda #1
+    sta best + 1
+    lda bg_slot,x
+    cmp b_tmp
+    bne :+
+    inc best + 1
+:   lda bg_slot + 1,x
+    cmp b_tmp + 1
+    bne :+
+    inc best + 1
+:   lda best + 1
+    cmp b_tmp + 2
+    bcc @skip
+    beq @skip
+    sta b_tmp + 2
+    tya
+    sta best
+@skip:
+    iny
+    cpy #5
+    bne @try
+    lda best
+    rep #$20
+    .a16
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    lda #1
+    sta slot_used,x
+    txa
+    pha
+    lda b_tmp + 3
+    rep #$20
+    .a16
+    and #$0007
+    tay
+    sep #$20
+    .a8
+    pla
+    sta cfg_slot,y
+    ; the blocks
+    stz b_tmp + 2
+    jsr bg_block
+    lda #1
+    sta b_tmp + 2
+    jsr bg_block
+    rts
+.endproc
+
+; block A (0, 1) of the BG image Y/2 from the set in b_tmp
+.proc bg_block                 ; block b_tmp + 2 (0, 1) of BG image best from the set in b_tmp
+    .a8
+    .i16
+    lda best
+    asl
+    clc
+    adc b_tmp + 2
+    rep #$20
+    .a16
+    and #$00FF
+    tax                         ; bg_slot index
+    sep #$20
+    .a8
+    lda b_tmp + 2
+    beq :+
+    lda b_tmp + 1
+    bra :++
+:   lda b_tmp
+:   cmp bg_slot,x
+    beq @done
+    pha
+    rep #$20
+    .a16
+    lda budget
+    cmp #2048
+    sep #$20
+    .a8
+    pla
+    bcc @defer
+    sta bg_slot,x
+    rep #$20                    ; the bank pair's 2bpp data
+    .a16
+    and #$00FF
+    sta vb_tmp
+    asl
+    adc vb_tmp
+    tax
+    lda f:rt_chr_bg,x
+    sta q_src
+    sep #$20
+    .a8
+    lda f:rt_chr_bg + 2,x
+    sta q_src + 2
+    lda best                    ; to the image's VRAM + block * $400 words
+    asl
+    rep #$20
+    .a16
+    and #$00FF
+    tax
+    lda f:bg_vram,x
+    sta vb_tmp
+    lda b_tmp + 2
+    and #$00FF
+    beq :+
+    lda #$0400
+:   clc
+    adc vb_tmp
+    sta vb_tmp
+    sep #$20
+    .a8
+    ldx #2048
+    lda #Q_VRAM
+    jsr q_add
+    bra @done
+@defer:
+    lda #$FF
+    sta bg_slot,x               ; (loaded later: the image holds neither)
+    jsr defer
+@done:
+    rts
+.endproc
+
+; X = OBJ set
+.proc obj_set                  ; X = OBJ set
+    .a8
+    .i16
+    stx b_tmp + 3
+    rep #$20
+    .a16
+    txa
+    asl
+    asl
+    tax
+    lda obj_cfg,x
+    sta b_tmp                   ; blocks 0, 1 in b_tmp, 2, 3 in ch_new (free now)
+    lda obj_cfg + 2,x
+    sta ch_new
+    sep #$20
+    .a8
+    stz b_tmp + 2
+    lda #$FF
+    sta best
+    ldy #0
+@try:
+    lda slot_used,y
+    bne @skip
+    jsr obj_score               ; A = 1 + blocks image Y holds
+    cmp b_tmp + 2
+    bcc @skip
+    beq @skip
+    sta b_tmp + 2
+    tya
+    sta best
+@skip:
+    iny
+    cpy #3
+    bne @try
+    lda best
+    rep #$20
+    .a16
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    lda #1
+    sta slot_used,x
+    txa
+    pha
+    lda b_tmp + 3
+    rep #$20
+    .a16
+    and #$0007
+    tay
+    sep #$20
+    .a8
+    pla
+    sta cfg_slot + 8,y
+    rep #$20
+    .a16
+    lda best
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    ldy #0
+:   phy
+    phx
+    jsr obj_block
+    plx
+    ply
+    iny
+    cpy #4
+    bne :-
+    rts
+.endproc
+
+; A = how many of the set's blocks (b_tmp, b_tmp + 1, ch_new, ch_new + 1) image Y holds
+.proc obj_score                ; A = 1 + how many of the set's blocks image Y holds
+    .a8
+    phx
+    rep #$20
+    .a16
+    tya
+    and #$00FF
+    asl
+    asl
+    tax
+    sep #$20
+    .a8
+    lda #1
+    sta best + 1
+    lda obj_slot,x
+    cmp b_tmp
+    bne :+
+    inc best + 1
+:   lda obj_slot + 1,x
+    cmp b_tmp + 1
+    bne :+
+    inc best + 1
+:   lda obj_slot + 2,x
+    cmp ch_new
+    bne :+
+    inc best + 1
+:   lda obj_slot + 3,x
+    cmp ch_new + 1
+    bne :+
+    inc best + 1
+:   plx
+    lda best + 1
+    rts
+.endproc
+
+; block Y (0-3) of OBJ image X
+.proc obj_block
+    .a8
+    .i16
+    stx vb_row                  ; (scratch)
+    sty vb_nt
+    cpy #2
+    bcs :+
+    lda b_tmp,y
+    bra :++
+:   lda ch_new - 2,y
+:   sta vb_run                  ; the bank
+    rep #$20
+    .a16
+    lda vb_row
+    asl
+    asl
+    clc
+    adc vb_nt
+    tax                         ; obj_slot index
+    sep #$20
+    .a8
+    lda vb_run
+    cmp obj_slot,x
+    beq @done
+    rep #$20
+    .a16
+    lda budget
+    cmp #2048
+    sep #$20
+    .a8
+    bcc @defer
+    lda vb_run
+    sta obj_slot,x
+    rep #$20
+    .a16
+    and #$00FF
+    sta vb_tmp
+    asl
+    adc vb_tmp
+    tax
+    lda f:rt_chr_obj,x
+    sta q_src
+    sep #$20
+    .a8
+    lda f:rt_chr_obj + 2,x
+    sta q_src + 2
+    rep #$20
+    .a16
+    lda vb_row
+    asl
+    tax
+    lda f:obj_vram,x
+    sta vb_tmp
+    lda vb_nt
+    xba
+    asl
+    asl                         ; block * $400 words
+    clc
+    adc vb_tmp
+    sta vb_tmp
+    sep #$20
+    .a8
+    ldx #2048
+    lda #Q_VRAM
+    jsr q_add
+    bra @done
+@defer:
+    lda #$FF
+    sta obj_slot,x
+    jsr defer
+@done:
+    rts
+.endproc
+
+; channel Y (2: BG12NBA, 3: OBSEL): each entry's set index -> its image's register value
+.proc fix_table
+    .a8
+    .i16
+    phy
+    rep #$20
+    .a16
+    tya
+    asl
+    tay
+    tyx
+    lda f:ch_base,x
+    clc
+    adc b_buf
+    tax
+    sep #$20
+    .a8
+    ply
+@entry:
+    lda f:$7E0000,x
+    beq @done
+    phx
+    lda f:$7E0001,x
+    rep #$20
+    .a16
+    and #$0007
+    cpy #3
+    bne :+
+    ora #$0008                  ; OBJ sets' images at cfg_slot + 8
+:   tax
+    sep #$20
+    .a8
+    lda cfg_slot,x
+    rep #$20
+    .a16
+    and #$00FF
+    tax
+    sep #$20
+    .a8
+    cpy #3
+    beq :+
+    lda f:bg_nba,x
+    bra :++
+:   lda f:obj_obsel,x
+:   plx
+    sta f:$7E0001,x
+    inx
+    inx
+    bra @entry
+@done:
+    rts
+.endproc
