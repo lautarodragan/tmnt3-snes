@@ -1,0 +1,149 @@
+"""The SNES port's milestone-0 tooling (docs/snes-port.md): the view set from
+the CDL, the ROM layout of build/tmnt3-snes.sfc, the start-up stub in both
+SNES cores, and the lag-free NES reference.
+
+The layout and boot tests need `make snes` (build/tmnt3-snes.sfc, built
+from src/ without the original ROM) and the SNES cores (`make snes-cores`);
+they are skipped without them."""
+import os
+
+import pytest
+
+from tools.emu import game, plays, snes, sync
+from tools.emu.cdl import Cdl
+from tools.snes import chr as snes_chr
+from tools.snes import mkrom, views
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
+NES = os.path.join(ROOT, "build", "tmnt3.nes")
+CHR0 = os.path.join(ROOT, "assets", "chr", "chr_00.bin")
+
+
+def test_views_file_is_fresh():
+    assert views.main(["--check"]) == 0, "rerun python3 -m tools.snes.views --write"
+
+
+def test_views_serve_every_context():
+    cdl = Cdl.load(os.path.join(ROOT, "cdl", "tmnt3.cdl"))
+    p = views.plan(cdl)
+    assert len(p.views) <= 64
+    vs, seen = views.read_views()
+    assert vs == p.views
+    table = views.table(vs, seen)
+    for k, n, used, idx, kind in p.contexts:
+        assert views.serves(p.views[idx], k, used), (k, idx)
+        if k[0] == 30 and k[3] == 31:
+            assert table[k[1] * 32 + k[2]] == idx
+    # every regular pair that runs code has its own view
+    for a in range(0, 26, 2):
+        assert (a, a + 1) in vs
+
+
+def test_context_use_roundtrip(tmp_path):
+    c = Cdl(0x40000, 0x40000)
+    c.add_context((30, 12, 13, 31), 5)
+    c.add_context_use((30, 12, 13, 31), Cdl.use_mask("code", [0x8000, 0xA000])
+                      | Cdl.use_mask("data", [0xC000]) | Cdl.use_mask("dmc", [0xE000]))
+    c.save(str(tmp_path / "x.cdl"))
+    d = Cdl.load(str(tmp_path / "x.cdl"))
+    assert d.context_use == c.context_use
+    assert views.used_windows(d.context_use[(30, 12, 13, 31)]) == {0x8000, 0xA000, 0xC000}
+
+
+def test_chr_conversion():
+    nes = bytes(range(16))
+    assert snes_chr.to_snes_2bpp(nes) == bytes([0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
+
+
+@pytest.fixture(scope="module")
+def sfc():
+    if not (os.path.exists(SFC) and os.path.exists(NES)):
+        pytest.skip("no build/tmnt3-snes.sfc (make snes)")
+    return open(SFC, "rb").read()
+
+
+def test_rom_layout(sfc):
+    banks = mkrom.load_prg(NES)
+    vs, _ = views.read_views()
+    assert len(sfc) & (len(sfc) - 1) == 0 and len(sfc) >= len(vs) * 0x10000
+    for i, (a, c) in enumerate(vs):
+        base = i * 0x10000 + 0x8000
+        assert sfc[base:base + 0x2000] == banks[30]
+        assert sfc[base + 0x2000:base + 0x4000] == banks[a]
+        assert sfc[base + 0x4000:base + 0x6000] == banks[c]
+        b31 = sfc[base + 0x6000:base + 0x8000]
+        # bank 31: identical to the NES's where the game has code or data
+        changed = [0xE000 + j for j in range(0x2000) if b31[j] != banks[31][j]]
+        assert all(banks[31][x - 0xE000] == 0xFF or x in mkrom.RESET_VECTOR for x in changed)
+        assert b31 == sfc[0xE000:0x10000]
+    hdr = sfc[0xFFC0:0xFFE0]
+    assert hdr[0x15] == 0x31                       # HiROM, FastROM
+    assert 1 << hdr[0x17] == len(sfc) // 1024
+    checksum = hdr[0x1E] | hdr[0x1F] << 8
+    assert checksum ^ (hdr[0x1C] | hdr[0x1D] << 8) == 0xFFFF
+    assert sum(sfc) & 0xFFFF == checksum
+
+
+def boot(core):
+    if not os.path.exists(core):
+        pytest.skip("no core at %s (make snes-cores)" % core)
+    c = snes.Console(SFC, core=core)
+    c.run(70)
+    return c
+
+
+@pytest.mark.parametrize("core", [snes.SNES9X, snes.BSNES], ids=["snes9x", "bsnes"])
+def test_boot_stub(sfc, core):
+    c = boot(core)
+    try:
+        assert c.ram(0x804, 4) == b"SNES"
+        frames = c.peek16(0x800)
+        c.run(30)
+        assert c.peek16(0x800) - frames == 30       # one NMI per frame
+        img = c.image()
+        assert img.size == (256, 224)
+        assert len(img.getcolors()) == 4             # the grid in four colours
+        if c.has_mem_api:
+            tiles = snes_chr.to_snes_2bpp(open(CHR0, "rb").read()[:0x1000])
+            assert c.vram()[:0x1000] == tiles
+            assert c.cgram()[:4] == [0x2800, 0x294A, 0x56B5, 0x7FFF]
+            assert c.oam()[1] == 0xF0
+            r = c.regs()
+            assert r["emulation"] == 0 and r["db"] == 0x80
+    finally:
+        c.close()
+
+
+def test_cores_agree(sfc):
+    shots = []
+    for core in (snes.SNES9X, snes.BSNES):
+        c = boot(core)
+        shots.append(bytes(v >> 3 for v in c.image().tobytes()))
+        c.close()
+    assert shots[0] == shots[1]
+
+
+def test_lag_free_reference(rom, core):
+    """Mesen's overclock after NMI: stage 2 in 2 players, which lags about
+    5% of its frames, runs without a lagged frame."""
+    c = sync.machine("nes-lagfree", rom)
+    lagged, playing, last = 0, 0, [None]
+
+    def on_frame(c):
+        nonlocal lagged, playing
+        now = c.peek(game.GAME_FRAME)
+        if c.peek(game.GAME_MODE) == 6 and c.peek(game.PLAY_STATE) == game.PLAY_STATE_PLAYING:
+            playing += 1
+            lagged += now == last[0]
+        last[0] = now
+
+    p = plays.PLAYS["stage2_2p"]
+    p = plays.Play(p.name, p.stage, 2000, p.seed, players=2)
+    try:
+        for _ in plays.run(c, p, every=10 ** 9, on_frame=on_frame,
+                           start=lambda c, **kw: sync.start_game(c, **kw)):
+            pass
+    finally:
+        c.close()
+    assert playing >= 2000 and lagged == 0

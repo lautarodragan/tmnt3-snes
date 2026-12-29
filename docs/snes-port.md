@@ -27,8 +27,10 @@ measured section 2.
 * **MMC3 PRG banking** becomes *views*: 32 KB SNES banks that each hold one
   `$A000`/`$C000` combination with copies of the fixed banks 30 and 31; a
   bank switch is a long jump to the same address in another view. The CDL
-  shows every code bank runs only in its home window, so a few dozen views
-  cover the game (HiROM FastROM, 2-4 MB).
+  shows every code bank runs only in its home window, and its per-context
+  window column (M0) gives the exact set: **17 views** (the 14 regular
+  pairs and bank 26 with banks 15, 28 and 29) cover all 157 mappings; the
+  ROM is 2 MB (HiROM FastROM).
 * **CHR banking** becomes *CHR images*: VRAM areas that mirror what the NES
   PPU sees through the MMC3 (one 8 KB OBJ name table for the sprite half,
   one 4 KB BG character area for the background half), refreshed by DMA when
@@ -318,7 +320,7 @@ finds its RAM and the port's registers whatever the program bank.
   driver's `$C000` switch and the interrupt epilogues do the same.
 * The game reads `BANK_NUMBER_A000` to learn which bank is mapped: in a view
   it reads the real bank's first byte, so this works unchanged.
-* **Which views.** Because code only runs in its home window and only the
+* **Which views (measured in M0: 17, below).** Because code only runs in its home window and only the
   reads listed in section 2 cross banks, a view is needed for each
   combination in which code *or data of both windows* is used: the 13
   code/data pairs, bank 26 with each of 27, 28, 29 and 15, the bank-15
@@ -327,9 +329,34 @@ finds its RAM and the port's registers whatever the program bank.
   is never touched (the leftovers after the sound driver) fall back to the
   pair of the window in use. The exact list comes from one more column in
   the CDL: per mapping context, which windows were fetched as code and
-  read as data (a few lines in `cores/patches/mesen-cdl.patch`). Expected:
+  read as data (`cores/patches/mesen-windows.patch`). Expected:
   20-40 views, 0.6-1.3 MB. A debug build traps on a combination without a
   view.
+* **The view set, measured (M0).** `tools/snes/views.py` computes it from
+  the CDL's per-context window use into `snes/views.txt` (a full trace of
+  all 16 scenarios, merged with the earlier CDL: 157 contexts, 9.98·10⁹
+  instructions):
+
+  | Views | Combinations ($A000/$C000) | Instructions run in them |
+  |---|---|---|
+  | 14 regular pairs | 0/1, 2/3 … 24/25, 26/27 | 95.84% |
+  | 3 sound driver | 26/28, 26/29, 26/15 | 4.16% |
+
+  96.76% of the instructions run in a context that has its own view; the
+  other 3.24% (140 contexts) run in a context that used only one switchable
+  window, served by the view with that bank there: the sound driver's
+  leftover `$C000` bank under the next `$A000` bank (12/27, 12/15,
+  26/17 …), `map_bank_a000` combinations, and fixed-bank code between the
+  two bank writes of a switch (neither window used, e.g. 0/3, 2/1). No
+  combination where fixed code reads `$C000` data under a foreign `$A000`
+  bank needed a view of its own, nor did `sub_1E8763`'s bank-15 mappings.
+  One context of the earlier CDL (16/8, 275 instructions) was not seen
+  again; its windows are inferred from plane B (bank 8 was never seen
+  through `$C000`), so the 16/17 view serves it. The runtime gets the
+  32×32 table (`--table`): the CDL's view for every seen combination, a
+  fallback with bit 7 set (a debug trap) for the unseen ones. 17 views
+  fill 17 of the 64 FastROM banks; the ROM is padded to 2 MB, leaving the
+  lower halves of 32 banks (1 MB) for the runtime's data.
 * **Room.** HiROM gives 64 views in the FastROM banks `$80-$BF` (the upper
   32 KB of each 64 KB bank); the lower halves, readable in `$C0-$FF`, hold
   the SNES runtime's data (converted CHR, BRR samples, tables). If more
@@ -346,7 +373,15 @@ finds its RAM and the port's registers whatever the program bank.
   copy carries the SNES header at `$FFC0` and the native vectors at
   `$FFE4-$FFEF`, which fall in the unused end of bank 31 (`$FF` bytes from
   `$FE9D`, then a zero at `$FFEF`); the emulation-mode reset vector `$FFFC` points to the
-  SNES start-up code.
+  SNES start-up code. M0 found that `$FFEF-$FFF9` (`"\0MSTR911008"`) is
+  read by bank 12 (`$A02B`, `$A03B`, `$A329`), so it stays: the native IRQ
+  vector `$FFEE-$FFEF` keeps the game's `$00` as its high byte and takes
+  `$E3` as its low byte, which makes it `$00E3`, the game's own IRQ
+  trampoline in RAM, as on the NES. The interrupt entries (`sei/clc/xce/jml`
+  for reset, a `jml` for the native NMI and for BRK/COP/ABORT) sit in
+  `$FF00-$FF0F`, also unused. All views carry the same bank 31 copy, so the
+  header, the vectors and the checksum are the same in every view (the
+  checksum is unaffected by its own copies: each contributes `$1FE`).
 
 ### 3.3 Background: tilemaps, attributes, mirroring
 
@@ -634,6 +669,21 @@ tools/snes/mkrom.py     ---------------->  build/tmnt3.sfc: views, converted CHR
 * **Why not a second ld65 config only**: ld65 cannot place the fixed banks
   in 20-40 views; the view copies are made by the ROM assembler from the
   NES-shaped bank images.
+* **What M0 built.** `make snes` assembles `snes/boot.asm` (`ca65 --cpu
+  65816`) and links it with `snes/snes.cfg` into two areas: `RUNTIME`
+  (`$C0:0000-$7FFF`, the lower half of SNES bank `$C0`) and `VIEWTAIL`
+  (`$FF00-$FFFF` of bank 31: interrupt entries, header, vectors).
+  `tools/snes/mkrom.py` lays out the views of `snes/views.txt` from the
+  NES-shaped program (for now `build/tmnt3.nes` itself, unchanged) with
+  `VIEWTAIL` laid over each bank 31 copy, and refuses any overlay byte
+  that would change a byte the game uses; it sets the ROM size and
+  checksum. The runtime is a start-up stub: native mode, FastROM, every
+  register, WRAM, VRAM, CGRAM and OAM cleared, the first 256 tiles of CHR
+  bank 0 (converted by `tools/snes/chr.py`) on BG1, an NMI that counts
+  frames and reads pad 1; it already includes the view table. snes9x and
+  bsnes show the same picture. `make` is unchanged (byte-identical); the
+  `-D SNES` program replaces `build/tmnt3.nes` as mkrom's input once
+  `src/hw.inc` exists.
 
 ### 4.2 Harness
 
@@ -643,6 +693,16 @@ and bsnes as a second opinion for accuracy), wrapped behind the same
 `Console` interface: `peek`, `ram`, `hold`, `run`, `image`, save states.
 The SNES build's RAM `$0000-$07FF` is the NES RAM, at the same addresses,
 so `tools/emu/game.py` works on both.
+
+Built in M0: `tools/emu/snes.py` (`snes.Console`, a `retro.Console` with
+WRAM, VRAM, CGRAM, OAM and 65816 registers, NES button names mapped as in
+3.8; VRAM/CGRAM/OAM/registers through `cores/patches/snes9x-mem.patch`),
+`tools/emu/sync.py` (logic-frame driving: `run_logic`, `press_logic`, a
+`start_game` that waits for the title by game state rather than a fixed
+emulated frame, `record`, and the machines `nes`, `nes-lagfree`, `snes`,
+`snes-bsnes`), `tools/compare.py` (RAM per logic frame of a play on two
+machines, first difference), `tests/test_snes.py` and the CI workflow
+`snes.yml`.
 
 ---
 
@@ -676,7 +736,16 @@ so `tools/emu/game.py` works on both.
   lags, so its vblank-rate state (music, stage 2's water accumulators)
   lines up with the SNES's frame for frame and the comparison is per
   vblank, not only per logic frame. The original timing is still used to
-  check that lagged frames behave as described.
+  check that lagged frames behave as described. Measured in M0
+  (`sync.machine("nes-lagfree")`): 4000 frames of stage 2 in 2 players,
+  219 lagged at the original timing, none with it; against the original
+  timing the RAM is identical for the first 1205 logic frames of stage 2
+  (RNG left out), then the RNG's different stirring shows, as expected
+  without `VERIFY`.
+* **When a logic frame is sampled**: at the end of the first emulated
+  frame in which the frame counter has moved and `nmi_busy` is clear (the
+  frame's work is done); a lagged frame is sampled at the end of the frame
+  its work finishes in.
 
 ### 5.3 Lag-free on the SNES
 
@@ -692,7 +761,7 @@ cycle profile of the SNES build gives the remaining margin per stage
 
 | # | Milestone | Exit criterion |
 |---|---|---|
-| M0 | **Tooling.** `make snes` skeleton (runtime stub, ROM assembler, HiROM FastROM header), the CDL column for windows per mapping context and the view table, the snes9x/bsnes cores in `cores/`, the SNES `Console`, `src/hw.inc` with the NES build still byte-identical | an SNES ROM that boots into the NES reset handler and runs the game blind (no picture), RAM identical to the NES for the first 300 frames of the attract mode |
+| M0 | **Tooling.** `make snes` skeleton (runtime stub, ROM assembler, HiROM FastROM header), the CDL column for windows per mapping context and the view table, the snes9x/bsnes cores in `cores/`, the SNES `Console`, `src/hw.inc` with the NES build still byte-identical | an SNES ROM that boots into the NES reset handler and runs the game blind (no picture), RAM identical to the NES for the first 300 frames of the attract mode. **Done** (first half, without `src/`): CDL column, 17 views, `make snes` with the stub on snes9x and bsnes, SNES `Console`, logic-frame sync, lag-free reference, compare stub. **Left**: `src/hw.inc` and the boot into the NES reset handler, after the naming pass |
 | M1 | **Boot to title.** Views and bank switching, NMI entry, nametable shadow and `flush_ppu_queue` translation, BG images, palettes, scroll, left column | title screen and story screens pixel-identical to the NES goldens |
 | M2 | **Sprites and splits.** OAM conversion, OBJ images and bank DMA, IRQ replay with the status bar split, input | stages 4-7 playable, pictures identical except the NES's dropped sprites |
 | M3 | **Sound.** APU shadow and transfer, SPC700 2A03 program, BRR samples | music and effects of the attract mode and stages 1-8 indistinguishable by ear; shadow identical per frame |

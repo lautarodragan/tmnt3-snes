@@ -1,0 +1,65 @@
+# SNES port (docs/snes-port.md): build build/tmnt3-snes.sfc from src/ and
+# snes/ (no original ROM needed), build the two SNES cores (cached by the
+# hash of cores/), and run tests/test_snes.py: view set, ROM layout, the
+# start-up stub on snes9x and bsnes. The ROM it builds holds the game's
+# code: it is never uploaded.
+name: snes
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CC65_TAG: V2.19
+
+jobs:
+  snes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Cache cc65
+        id: cache-cc65
+        uses: actions/cache@v4
+        with:
+          path: ~/cc65
+          key: cc65-${{ env.CC65_TAG }}-${{ runner.os }}
+
+      - name: Build cc65
+        if: steps.cache-cc65.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$CC65_TAG" https://github.com/cc65/cc65 /tmp/cc65-src
+          make -C /tmp/cc65-src -j"$(nproc)" bin
+          mkdir -p "$HOME/cc65/bin"
+          cp /tmp/cc65-src/bin/ca65 /tmp/cc65-src/bin/ld65 "$HOME/cc65/bin/"
+
+      - name: Build the NES ROM and the SNES ROM
+        run: |
+          export PATH="$HOME/cc65/bin:$PATH"
+          make compare
+          make snes
+          make snes-check
+
+      - name: Cache the SNES cores
+        id: core-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/cores/snes9x_libretro.so
+            build/cores/bsnes_libretro.so
+          key: snes-cores-${{ runner.os }}-${{ hashFiles('cores/build.sh', 'cores/patches/snes9x-*', 'cores/patches/bsnes-*') }}
+
+      - name: Build the SNES cores
+        if: steps.core-cache.outputs.cache-hit != 'true'
+        run: make snes-cores
+
+      - name: SNES tests
+        run: python3 -m pytest -ra tests/test_snes.py

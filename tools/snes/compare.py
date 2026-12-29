@@ -1,0 +1,107 @@
+"""Compare two machines logic frame by logic frame (docs/snes-port.md, 5.1):
+the RAM ($0000-$07FF) after every logic frame of the same play, from
+power-on, with logic-frame inputs (tools/emu/sync.py).
+
+    python3 -m tools.compare stage2 --a nes --b nes-lagfree --frames 2000
+    python3 -m tools.compare stage1 --a nes --b snes --frames 300
+    python3 -m tools.compare --list
+
+Machines: nes, nes-lagfree, snes, snes-bsnes (tools/emu/sync.py). Each run
+is recorded in turn (the cores are process-wide singletons) and then
+compared. Left out of the comparison (EXCLUDE): the stack page, the OAM
+buffer, the IRQ machinery, and the random number generator unless --rng
+(two machines with different CPU timing stir it differently, section 3.9;
+the VERIFY builds of milestone 5 take it from a mailbox).
+
+This is the milestone-0 skeleton: until the SNES build runs the game
+(milestone 0's src/hw.inc pass), only nes against nes-lagfree compares
+anything, and it diverges where the RNG does (the lag-free NES idles
+longer, so its idle loop stirs the RNG more).
+"""
+import argparse
+import sys
+
+from tools.emu import plays, sync
+
+# (start, length, what): RAM bytes not compared (src/ram.inc names)
+EXCLUDE = [
+    (0x0100, 0x100, "stack page"),
+    (0x0200, 0x100, "oam_buffer"),
+    (0x00E3, 3, "irq_trampoline"),
+    (0x00E6, 1, "irq_count"),
+]
+RNG = [(0x0043, 2, "random_hi/random_lo"), (0x037F, 1, "the idle loop's RNG scratch")]
+
+
+def mask(exclude):
+    m = bytearray(b"\x01" * 0x800)
+    for start, length, _ in exclude:
+        m[start:start + length] = bytes(length)
+    return m
+
+
+def first_difference(a, b, m):
+    """[(address, a, b)] of the compared bytes that differ."""
+    return [(i, x, y) for i, (x, y) in enumerate(zip(a, b)) if x != y and m[i]]
+
+
+def compare(ra, rb, exclude, limit=8):
+    """Returns (frames compared, first differing frame or None, differences
+    at that frame, frames that differ)."""
+    m = mask(exclude)
+    n = min(ra.logic, rb.logic)
+    first, diffs, count = None, [], 0
+    for f in range(n):
+        if ra.ram[f] == rb.ram[f]:
+            continue
+        d = first_difference(ra.ram[f], rb.ram[f], m)
+        if d:
+            count += 1
+            if first is None:
+                first, diffs = f, d[:limit]
+    return n, first, diffs, count
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("play", nargs="?", default="stage1")
+    ap.add_argument("--a", default="nes", choices=sync.MACHINES)
+    ap.add_argument("--b", default="nes-lagfree", choices=sync.MACHINES)
+    ap.add_argument("--rom-a")
+    ap.add_argument("--rom-b")
+    ap.add_argument("--frames", type=int, default=1000, help="game frames of play (after the start)")
+    ap.add_argument("--rng", action="store_true", help="compare the RNG bytes too")
+    ap.add_argument("--list", action="store_true")
+    args = ap.parse_args(argv)
+    if args.list:
+        print(" ".join(plays.PLAYS))
+        return 0
+    play = plays.PLAYS[args.play]
+    recs = []
+    for name, rom in ((args.a, args.rom_a), (args.b, args.rom_b)):
+        c = sync.machine(name, rom)
+        try:
+            rec = sync.record(c, play, args.frames, name=name)
+        except sync.Stall as e:
+            print("%s: %s" % (name, e))
+            return 2
+        finally:
+            c.close()
+        print("%-12s %6d logic frames in %6d emulated (%d without logic)" % (
+            name, rec.logic, rec.emulated, rec.lagged))
+        recs.append(rec)
+    exclude = EXCLUDE + ([] if args.rng else RNG)
+    n, first, diffs, count = compare(recs[0], recs[1], exclude)
+    if first is None:
+        print("RAM identical for %d logic frames (%s left out)" % (
+            n, ", ".join(w for _, _, w in exclude)))
+        return 0
+    print("RAM differs from logic frame %d (%d of %d frames differ):" % (first, count, n))
+    for addr, x, y in diffs:
+        print("  $%04X  %s $%02X  %s $%02X" % (addr, args.a, x, args.b, y))
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
