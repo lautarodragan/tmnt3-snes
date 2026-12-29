@@ -1283,7 +1283,6 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
 :   and #$0007
     ora b_tmp
     sta b_tmp                   ; (the start's)
-    sta b_hx
     phb
     sep #$20
     .a8
@@ -1292,57 +1291,11 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     plb
     rep #$20
     .a16
-    lda tpl_n
-    asl
-    asl
-    sta tpl_end                 ; (v_to_x keeps its own in b_tmp + 2)
-    ldx #0
-    ldy #0
-@rec:
-    cpx tpl_end
-    beq @entries
-    lda .loword(RT_SPLITS),x
-    and #$0700
-    cmp #$0100
-    bne :+
-    lda .loword(RT_SPLITS) + 2,x
-    bra @set
-:   cmp #$0600
-    bne :+
-    lda b_hx
-    and #$FFF8
-    ora .loword(RT_SPLITS) + 2,x
-    bra @set
-:   cmp #$0200
-    bne @keep
-    lda .loword(RT_SPLITS),x    ; fine X in the kind's bits 4-6
-    and #$7000
-    xba
-    lsr
-    lsr
-    lsr
-    lsr
-    sta we_ptr
-    lda .loword(RT_SPLITS) + 2,x
-    jsr v_to_x
-    ora we_ptr
-@set:
-    sta b_hx
-@keep:
-    lda b_hx
-    sta TPL_HX,y
-    inx
-    inx
-    inx
-    inx
-    iny
-    iny
-    bra @rec
-@entries:
     ldx tpl_patch
     lda a:$0000,x
-    beq @done
-    sta b_tmp + 2               ; entries
+    bne :+
+    jmp @done
+:   sta tpl_end                 ; entries
 @entry:
     inx
     inx
@@ -1352,8 +1305,15 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda b_tmp
     bra @put
 :   asl
-    tay
-    lda TPL_HX,y
+    asl
+    tay                         ; its record
+    lda .loword(RT_SPLITS),y
+    and #$0700
+    cmp #$0100
+    bne :+
+    lda .loword(RT_SPLITS) + 2,y ; kind 1: its value (most)
+    bra @put
+:   jsr tpl_hx                  ; kinds 2, 6
 @put:
     and #$03FF
     pha
@@ -1365,12 +1325,65 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     sta a:$0000,y
     inx
     inx
-    dec b_tmp + 2
+    dec tpl_end
     bne @entry
 @done:
     plb
     rts
 .endproc
+
+; A16 = the horizontal scroll after record Y (kind 2 or 6; data bank $7E,
+; b_tmp the start's): kind 2 from its v and fine X; kind 6 its fine X over
+; the coarse X of the nearest kind 1 or 2 before it (or the start)
+.proc tpl_hx
+    .a16
+    lda .loword(RT_SPLITS),y
+    and #$0700
+    cmp #$0200
+    bne @six
+@two:
+    lda .loword(RT_SPLITS),y    ; fine X in the kind's bits 4-6
+    and #$7000
+    xba
+    lsr
+    lsr
+    lsr
+    lsr
+    sta we_ptr
+    lda .loword(RT_SPLITS) + 2,y
+    phx
+    jsr v_to_x
+    plx
+    ora we_ptr
+    rts
+@six:
+    lda .loword(RT_SPLITS) + 2,y
+    sta sc_line                 ; (scratch: the fine X)
+@back:
+    dey
+    dey
+    dey
+    dey
+    bmi @start
+    lda .loword(RT_SPLITS),y
+    and #$0700
+    cmp #$0100
+    beq @one
+    cmp #$0200
+    bne @back
+    jsr @two
+    bra @fine
+@one:
+    lda .loword(RT_SPLITS) + 2,y
+    bra @fine
+@start:
+    lda b_tmp
+@fine:
+    and #$FFF8
+    ora sc_line
+    rts
+.endproc
+
 
 ; A16 = the offset in the buffer (absolute in bank $7E) of an OBSEL entry's
 ; value: recorded with its set (ch_data, the pending entry's)
