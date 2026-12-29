@@ -88,6 +88,10 @@ last_n_bg:  .res 2          ; assign_images: the last frame's sets
 last_n_obj: .res 2
 last_bg_cfg: .res 16
 last_obj_cfg: .res 32
+np_v:       .res 2          ; rt_np_hud: the HUD's address, its record's line, key
+np_line:    .res 2
+np_key:     .res 2
+np_sig:     .res 2          ; the template rt_np_hud checked
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -119,7 +123,11 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bne :+
     ldx #.loword(RT_HDMA_B)
 :   stx b_buf
-    jsr tpl_check               ; the same shape as this buffer's last picture:
+    lda np_frame                ; the known picture (rt_np_hud): this buffer's
+    beq :+                      ; shape, its scroll values patched in
+    stz np_frame
+    jmp np_build
+:   jsr tpl_check               ; the same shape as this buffer's last picture:
     bcc :+                      ; its scroll values patched in, done
     rts
 :
@@ -2106,5 +2114,257 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     inx
     bra @entry
 @done:
+    rts
+.endproc
+
+
+; --- the known picture of a frame (docs/snes-native.md 7) ----------------------
+; The status bar's three splits are the same in every frame: when the frame
+; so far matches the shape of the HDMA buffer it is to be built into (its
+; template: the records before the status bar, the frame-start state, the
+; images), the status bar keeps no records but the two its scroll comes from,
+; and the frame's picture is that buffer with the scroll values patched in
+; (np_build), without comparing the records again.
+
+; the buffer the frame's picture goes into: tpl_sig, tpl_patch, tpl_obj
+; for it (b_buf, A16)
+.proc np_select
+    .a16
+    .i16
+    ldx #.loword(RT_HDMA_A)
+    cpx hdma_front
+    bne :+
+    ldx #.loword(RT_HDMA_B)
+:   stx b_buf
+    ldx #TPL_SIG_A
+    ldy #TPL_PAT_A
+    lda #TPL_OBJ_A
+    sta tpl_obj
+    lda b_buf
+    cmp #.loword(RT_HDMA_A)
+    beq :+
+    ldx #TPL_SIG_B
+    ldy #TPL_PAT_B
+    lda #TPL_OBJ_B
+    sta tpl_obj
+:   stx tpl_sig
+    sty tpl_patch
+    rts
+.endproc
+
+; status_bar_batch's first split (bank 31), A16 (B:A) = the HUD's VRAM
+; address: C set when the frame's picture is the known one: the split's
+; scroll records are kept (kind 2 at the IRQ's line + 2, kind 1 at + 3, as
+; rt_ppu_write_2006/2005 keep them), the other seven only counted, and the
+; PPU is left as the split leaves it
+.proc rt_np_hud
+    php
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    phy
+    phb
+    pea $8080
+    plb
+    plb
+    and #$3FFF
+    sta np_v
+.ifdef RT_TEST
+    jmp @no
+.endif
+    lda rt_split_on - 1
+    and #$FF00
+    bne :+
+    jmp @no
+:   jsr np_select
+    ; the template's shape: the records up to here, then this split's 9 and
+    ; the second split's 2 (the third's are below the picture)
+    lda rt_split_count
+    clc
+    adc #11
+    ldx tpl_sig
+    cmp f:$7E0000,x
+    beq :+
+    jmp @no
+:   lda img_epoch
+    cmp f:$7E0002,x
+    beq :+
+    jmp @no
+:   jsr tpl_start_bytes
+    beq :+
+    jmp @no
+:   ; the kind 2 record
+    lda rt_split_count
+    clc
+    adc #3
+    asl
+    asl
+    tax
+    lda f:irq_cur
+    clc
+    adc #2
+    cmp #240
+    bcc :+
+    lda #240
+:   sta np_line
+    sep #$20
+    .a8
+    sta f:RT_SPLITS,x
+    lda rt_fine_x
+    asl
+    asl
+    asl
+    asl
+    ora #2
+    sta f:RT_SPLITS + 1,x
+    rep #$20
+    .a16
+    lda np_v
+    sta f:RT_SPLITS + 2,x
+    ; against the template's (its key: fine X left out; its value)
+    phb
+    pea $7E7E
+    plb
+    plb
+    jsr tpl_rec_key_b
+    sta np_key
+    txa
+    clc
+    adc tpl_sig
+    adc #14
+    tay
+    lda np_key
+    eor a:$0000,y
+    sta np_key
+    lda np_v
+    eor a:$0002,y
+    ora np_key              ; (0: the same)
+    plb
+    tay
+    beq :+
+    jmp @no
+:   ; the kind 1 record (the PPUSCROLL write of 0: coarse X 0, the
+    ; nametable bit from the address, fine X 0)
+    txa
+    clc
+    adc #5 * 4
+    tax
+    lda np_line
+    inc a
+    sep #$20
+    .a8
+    sta f:RT_SPLITS,x
+    lda #1
+    sta f:RT_SPLITS + 1,x
+    rep #$20
+    .a16
+    lda np_v
+    and #$0400
+    beq :+
+    lda #$0100
+:   sta f:RT_SPLITS + 2,x
+    lda rt_split_count
+    clc
+    adc #9
+    sta rt_split_count
+    ; the PPU as the split leaves it
+    lda np_v
+    sta rt_v
+    and #$FFE0
+    sta rt_t
+    sep #$20
+    .a8
+    stz rt_fine_x
+    lda #1
+    sta rt_w
+    sta rt_mirror
+    sta np_frame
+    lda #$FE
+    ldx #5
+:   sta rt_chr,x
+    dex
+    bpl :-
+    ldx tpl_sig
+    stx np_sig
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    sec
+    rtl
+@no:
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    clc
+    rtl
+.endproc
+
+; the second split, in the known picture: its two records counted
+.proc rt_np_split2
+    php
+    rep #$20
+    .a16
+    pha
+    lda f:rt_split_count
+    inc a
+    inc a
+    sta f:rt_split_count
+    sep #$20
+    .a8
+    lda #$F0
+    sta f:rt_chr
+    lda #$F2
+    sta f:rt_chr + 1
+    rep #$20
+    pla
+    plp
+    rtl
+.endproc
+
+; build_picture for the known picture: the buffer's scroll values patched
+; in (and its sprites' images reassigned), as tpl_check does when the shape
+; matches; a frame whose records did not end as the template's keeps the
+; last picture
+.proc np_build
+    .a8
+    .i16
+    rep #$20
+    .a16
+    jsr np_select
+    ldx tpl_sig
+    cpx np_sig
+    bne :+
+    lda rt_split_count
+    sta tpl_n
+    cmp f:$7E0000,x
+    beq :++
+:
+    ldx hdma_front              ; (not the shape after all: the last picture again)
+    stx b_buf
+    sep #$20
+    .a8
+    sec
+    rts
+    .a16
+:   ldx #2                      ; (b_mask: the start's, for the left-column window)
+    jsr tpl_start_value
+    sep #$20
+    .a8
+    sta b_mask
+    rep #$20
+    .a16
+    jsr tpl_apply
+    jsr tpl_apply_obj
+    sep #$20
+    .a8
+    sec
     rts
 .endproc

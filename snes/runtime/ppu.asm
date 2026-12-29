@@ -29,7 +29,7 @@
 .import rt_view_table
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val
+.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, np_frame
 .import rt_chr_bg
 
 .segment "BSS"
@@ -66,6 +66,8 @@ rt_cnt:         .res 2
 ; mid-frame writes (IRQ replay; docs/snes-port.md 3.6): split.asm builds the
 ; HDMA tables from the frame-start state and the records
 rt_split_on:    .res 1      ; set by rt_split_line: the writes now come from the splits
+np_frame:       .res 1      ; the frame's picture is a known one (split.inc, rt_np_hud):
+                            ; the status bar's writes keep no records
 rt_split_cur:   .res 1      ; the NES line they take effect at
 rt_split_late:  .res 1      ; set by rt_split_line_late: the writes come after cycle 257
 rt_split_count: .res 2      ; records in RT_SPLITS
@@ -198,6 +200,9 @@ band_last:      .res 1      ; C at the end
     bcc :+
     lda #240
 :   sta band_line
+    lda band_line
+    cmp #230                ; (below the SNES picture: no records)
+    bcs @recs_full
     ldx rt_split_count
     cpx #512 - 2
     bcs @recs_full
@@ -1126,8 +1131,18 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     .i16
     pha
     lda rt_split_on
+    beq :+
+    lda np_frame
     bne :+
-    pla
+    lda rt_split_cur        ; below the SNES picture (NES line 230 on): no scroll
+    cmp #230                ; or CHR record (nothing to draw; the mask and the
+    bcc :++                 ; mirroring are kept)
+    lda 1,s
+    cmp #3
+    beq :++
+    cmp #5
+    beq :++
+:   pla
     rts
 :   phx
     rep #$20

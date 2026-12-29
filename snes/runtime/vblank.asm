@@ -32,8 +32,14 @@
 .export rt_frame_end, rt_vblank, rt_vblank_init
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
+.export rt_np_hud, rt_np_split2
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.import rt_split_on, rt_split_count, rt_split_start
+.import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, np_frame
+.ifdef RT_TEST
+irq_cur = 0                 ; (no IRQ model in the tests: rt_np_hud says no there)
+.else
+.import irq_cur
+.endif
 .import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
@@ -166,6 +172,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ; one; only its mid-frame records are dropped)
     TLOG 12
     stz rt_split_on
+    stz np_frame
     ldx #0
     stx rt_split_count
     rep #$30
@@ -323,6 +330,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ora reg_tmw
     sta reg_tmw
     stz rt_split_on
+    stz np_frame
     lda #1
     sta frame_ready
 
