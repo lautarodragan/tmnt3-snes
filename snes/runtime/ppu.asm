@@ -1234,6 +1234,7 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     ; the view of R7 ($A000) and R6 ($C000): the code goes on at the same
     ; address in that view (the caller is in a fixed bank, the same in all
     ; views, or in the window that does not change), data bank with it
+view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     rep #$20
     .a16
     lda rt_prg + 1          ; R7 * 32 + R6
@@ -1294,6 +1295,42 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda rt_nmitimen
     sta NMITIMEN
     LEAVE
+.endproc
+
+; the game's map_bank_pair / pop_bank_pair in one call (src/bank_1F.asm,
+; hw_map_pair): A = the bank for R7 ($A000), A + 1 for R6 ($C000), the bank
+; select left on R6; one view switch, never through a pair the views lack
+.export rt_map_pair
+.proc rt_map_pair
+    ENTER
+    sta rt_val
+    lda #$46
+    sta rt_bank_select
+    lda rt_views_on
+    bne :+
+    lda rt_val
+    sta rt_prg + 1
+    inc a
+    sta rt_prg
+    LEAVE
+:   .a8
+    lda rt_val
+    cmp rt_prg + 1
+    bne :+
+    inc a
+    cmp rt_prg
+    bne :+
+    LEAVE                   ; (the pair mapped already)
+:   .a8
+    .i16
+    lda rt_nmitimen
+    and #$7F
+    sta NMITIMEN
+    lda rt_val
+    sta rt_prg + 1
+    inc a
+    sta rt_prg
+    jmp mmc3_data::view_tail
 .endproc
 
 .proc rt_mmc3_mirror

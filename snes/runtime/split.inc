@@ -81,6 +81,8 @@ tpl_sig:    .res 2          ;   this buffer's signature, patch list (bank $7E of
 tpl_patch:  .res 2
 tpl_n:      .res 2
 tpl_end:    .res 2
+tpl_obj:    .res 2          ;   this buffer's OBSEL list (bank $7E offset)
+bg_before:  .res 20         ; assign_images: bg_slot, cfg_slot before
 img_epoch:  .res 2          ; changes when assign_images assigns anew
 last_n_bg:  .res 2          ; assign_images: the last frame's sets
 last_n_obj: .res 2
@@ -751,7 +753,12 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     lda #5
     bra @adv
 @one_w:
-    lda #2
+    cpy #6                      ; (Y: 2 * channel; 6: OBSEL)
+    bne :+
+    lda we_ptr
+    inc a
+    jsr tpl_obj_entry           ; (template: where this OBSEL entry's set is)
+:   lda #2
 @adv:
     clc
     adc ch_ptr,y
@@ -853,6 +860,11 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     txa
     jsr tpl_entry               ; (template: where this entry's HOFS is)
 :   lda we_ch
+    cmp #6
+    bne :+
+    txa
+    jsr tpl_obj_entry
+:   lda we_ch
     asl
     tay                         ; 4 * channel: the pending data
     lda we_ch
@@ -930,6 +942,9 @@ TPL_SIG_A  = $9000
 TPL_SIG_B  = $9400
 TPL_PAT_A  = $9800
 TPL_PAT_B  = $A000
+TPL_OBJ_A  = $A400              ; per buffer: count, then offset and set per OBSEL entry
+TPL_OBJ_B  = $A600
+TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
 SRC_START  = $FFFF
 SRC_FIXED  = $FFFE
 
@@ -944,11 +959,15 @@ SRC_FIXED  = $FFFE
     .a16
     ldx #TPL_SIG_A
     ldy #TPL_PAT_A
+    lda #TPL_OBJ_A
+    sta tpl_obj
     lda b_buf
     cmp #.loword(RT_HDMA_A)
     beq :+
     ldx #TPL_SIG_B
     ldy #TPL_PAT_B
+    lda #TPL_OBJ_B
+    sta tpl_obj
 :   stx tpl_sig
     sty tpl_patch
     ; this frame's shape against the buffer's
@@ -1027,6 +1046,7 @@ SRC_FIXED  = $FFFE
     rep #$20
     .a16
     jsr tpl_apply
+    jsr tpl_apply_obj
     sep #$20
     .a8
     sec
@@ -1073,6 +1093,8 @@ SRC_FIXED  = $FFFE
 :   plb
     lda #0
     ldx tpl_patch
+    sta f:$7E0000,x
+    ldx tpl_obj
     sta f:$7E0000,x
     sep #$20
     .a8
@@ -1141,7 +1163,7 @@ SRC_FIXED  = $FFFE
     bne @out
     iny
     iny
-    cpy #10
+    cpy #6                      ; (R2-R5, the sprites' banks: assigned anew at a patch)
     bne :-
     lda #0
 @out:
@@ -1346,6 +1368,122 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     rts
 .endproc
 
+; A16 = the offset in the buffer (absolute in bank $7E) of an OBSEL entry's
+; value: recorded with its set (ch_data, the pending entry's)
+.proc tpl_obj_entry
+    .a16
+    pha
+    lda tpl_rec
+    and #$00FF
+    beq @no
+    phx
+    ldx tpl_obj
+    lda f:$7E0000,x
+    cmp #63
+    bcs @full
+    inc a
+    sta f:$7E0000,x
+    asl
+    asl
+    clc
+    adc tpl_obj
+    tax
+    lda 3,s
+    sec
+    sbc b_buf
+    sta f:$7E0000 - 2,x
+    lda ch_data + 12            ; (channel 3's pending data: its set)
+    and #$00FF
+    sta f:$7E0000,x
+    plx
+@no:
+    pla
+    rts
+@full:
+    lda #1
+    sta tpl_abort
+    plx
+    pla
+    rts
+.endproc
+
+; at a patch: the sprites' sets as the template's, the first (the frame
+; start's) with this frame's R2-R5, their images assigned anew, and every
+; OBSEL entry given its set's image
+.proc tpl_apply_obj
+    .a16
+    ldx tpl_sig
+    txa
+    clc
+    adc #TPL_OBJCFG
+    tax
+    lda f:$7E0000,x
+    sta n_obj
+    ldy #0
+:   lda f:$7E0002,x
+    sta obj_cfg,y
+    inx
+    inx
+    iny
+    iny
+    cpy #32
+    bne :-
+    lda rt_split_on - 1
+    and #$FF00
+    beq :+
+    lda rt_split_start + 7      ; R2, R3; R4, R5
+    sta obj_cfg
+    lda rt_split_start + 9
+    sta obj_cfg + 2
+    bra :++
+:   lda rt_chr + 2
+    sta obj_cfg
+    lda rt_chr + 4
+    sta obj_cfg + 2
+:   sep #$20
+    .a8
+    jsr assign_obj
+    rep #$20
+    .a16
+    ldx tpl_obj
+    lda f:$7E0000,x
+    beq @done
+    sta b_tmp + 2
+@entry:
+    inx
+    inx
+    lda f:$7E0002,x             ; the set
+    clc
+    adc #8
+    tay
+    lda cfg_slot,y              ; its image
+    and #$0007
+    tay
+    phx
+    tyx
+    lda f:obj_obsel,x
+    sta b_tmp                   ; its OBSEL value
+    plx
+    lda f:$7E0000,x             ; the entry's offset
+    clc
+    adc b_buf
+    phx
+    tax
+    sep #$20
+    .a8
+    lda b_tmp
+    sta f:$7E0000,x
+    rep #$20
+    .a16
+    plx
+    inx
+    inx
+    dec b_tmp + 2
+    bne @entry
+@done:
+    rts
+.endproc
+
 ; after a full build: the template stands (the CHR images as now) unless it
 ; could not be one
 .proc tpl_done
@@ -1365,6 +1503,22 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     bra :++
 :   lda img_epoch
     sta f:$7E0002,x
+    txa
+    clc
+    adc #TPL_OBJCFG
+    tax
+    lda n_obj
+    sta f:$7E0000,x
+    ldy #0
+@cfg:
+    lda obj_cfg,y
+    sta f:$7E0002,x
+    inx
+    inx
+    iny
+    iny
+    cpy #32
+    bne @cfg
 :   sep #$20
     .a8
 @out:
@@ -1458,7 +1612,16 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     rts
 @full:
     .a16
-    inc img_epoch               ; (templates made before are stale)
+    ; (the BG images as they were: templates made before stay right if
+    ; they still are after this, img_epoch)
+    ldx #8
+:   lda bg_slot,x
+    sta bg_before,x
+    lda cfg_slot,x
+    sta bg_before + 10,x
+    dex
+    dex
+    bpl :-
     ; (kept for the next frame's test)
     lda n_bg
     sta last_n_bg
@@ -1492,6 +1655,36 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     inx
     bra @bg
 @bg_done:
+    rep #$20
+    .a16
+    ldx #8
+:   lda bg_slot,x
+    cmp bg_before,x
+    bne @bg_changed
+    lda cfg_slot,x
+    cmp bg_before + 10,x
+    bne @bg_changed
+    dex
+    dex
+    bpl :-
+    bra :+
+@bg_changed:
+    inc img_epoch               ; (templates made before are stale)
+:   sep #$20
+    .a8
+    jsr assign_obj
+    ; the tables: index -> image value
+    ldy #2
+    jsr fix_table
+    ldy #3
+    jsr fix_table
+    rts
+.endproc
+
+; the OBJ sets' images (n_obj, obj_cfg), loading what is missing
+.proc assign_obj
+    .a8
+    .i16
     ldx #7
 :   stz slot_used,x
     dex
@@ -1506,11 +1699,6 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     inx
     bra @obj
 @obj_done:
-    ; the tables: index -> image value
-    ldy #2
-    jsr fix_table
-    ldy #3
-    jsr fix_table
     rts
 .endproc
 
