@@ -128,6 +128,7 @@ dsp_init_done:
 ; --- receive a packet: 9 x 3 bytes, each announced by a new token on port 0
 ; and acknowledged by echoing it ---------------------------------------------
 main:
+	mov $F5, #$52           ; "R": waiting for a packet (the 65816 sends only then)
 	mov x, #0
 recv:
 	mov a, $F4
@@ -147,6 +148,7 @@ recv:
 	mov $F4, a
 	cmp x, #27
 	bne recv
+	mov $F5, #0             ; busy with it
 
 	mov kon, #0
 	mov kof, #0

@@ -1010,9 +1010,13 @@ SRC_FIXED  = $FFFE
 @rec:
     cpx b_tmp
     beq @same_b
-    jsr tpl_rec_key_b
+    lda .loword(RT_SPLITS),x
+    cmp a:$0000,y
+    beq @key_ok
+    jsr tpl_rec_key_b           ; (kind 2: its fine X left out)
     cmp a:$0000,y
     bne @new_b
+@key_ok:
     and #$0700
     cmp #$0100
     beq @next                   ; kinds 1, 6: the value patched

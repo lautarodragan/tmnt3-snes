@@ -212,6 +212,10 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda apu_busy            ; an NMI in the middle of a send (a lagging frame):
     beq :+                  ; this frame's writes go with the next packet
     jmp @skip
+:   lda APUIO1              ; the sound program still busy with the last packet:
+    cmp #$52                ; this frame's writes go with the next one (no wait)
+    beq :+
+    jmp @skip
 :   inc apu_busy
     lda rt_apu_mute
     sta rt_apu_packet + 25

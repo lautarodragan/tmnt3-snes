@@ -1222,13 +1222,8 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     LEAVE
 :   .a8
     .i16
-    ; the register, the view and the return bank change together: an NMI in
-    ; between would run the NES NMI handler (and its own bank switches) with
-    ; them out of step, so the SNES NMI is held off meanwhile (an NMI that
-    ; comes then is taken when NMIs are back on, the vblank flag being set)
-    lda rt_nmitimen
-    and #$7F
-    sta NMITIMEN
+    ; (the register, the view and the return bank change together: an NMI
+    ; meanwhile, in the runtime, leaves the NES NMI handler for after, nmi.asm)
     lda rt_val
     sta rt_prg - 6,x
     ; the view of R7 ($A000) and R6 ($C000): the code goes on at the same
@@ -1239,11 +1234,10 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     .a16
     lda rt_prg + 1          ; R7 * 32 + R6
     and #$001F
-    asl
-    asl
-    asl
-    asl
-    asl
+    xba
+    lsr
+    lsr
+    lsr
     sta rt_tmp
     lda rt_prg
     and #$001F
@@ -1254,12 +1248,9 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     lda f:rt_view_table,x
     sta rt_tmp              ; (for the log)
     and #$7F
-    clc
-    adc #$80
+    ora #$80
     cmp rt_view_bank
     bne :+
-    lda rt_nmitimen
-    sta NMITIMEN
     LEAVE
 :   .a8
     .i16
@@ -1292,8 +1283,6 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     sta 10,s                ; the return bank
     pha
     plb                     ; the data bank
-    lda rt_nmitimen
-    sta NMITIMEN
     LEAVE
 .endproc
 
@@ -1323,9 +1312,6 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     LEAVE                   ; (the pair mapped already)
 :   .a8
     .i16
-    lda rt_nmitimen
-    and #$7F
-    sta NMITIMEN
     lda rt_val
     sta rt_prg + 1
     inc a

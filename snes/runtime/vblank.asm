@@ -34,7 +34,7 @@
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start
-.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty
+.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4608
@@ -198,7 +198,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda rt_oam_dirty
     beq @no_oam
     stz rt_oam_dirty
-    ldx #.loword(RT_OAM)
+    ldx rt_oam_src          ; (oam.asm's buffer of the last DMA)
     stx q_src
     lda #^RT_OAM
     sta q_src + 2

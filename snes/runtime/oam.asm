@@ -25,17 +25,30 @@
 
 .include "rt.inc"
 
-.export rt_oam_dma, rt_oam_init, rt_oam_dirty
+.export rt_oam_dma, rt_oam_init, rt_oam_dirty, rt_oam_src
 .import rt_ctrl
 
 .segment "BSS"
 rt_oam_dirty:   .res 1
 oam_attr:       .res 1
 oam_top:        .res 1
+oam_page:       .res 2
+oam_size:       .res 1      ; PPUCTRL's sprite size at the last DMA
+oam_all:        .res 1      ; every sprite to convert (bit 0; bit 1: the next DMA too)
+oam_par:        .res 1      ; the buffer of the last DMA
+oam_obase:      .res 2
+rt_oam_src:     .res 2      ; .loword of the objects for the vblank (bank $7E)
+oam_last:       .res 512    ; the page of each buffer's last DMA (direct page)
 
 .segment "CODE"
 
-; A = the page (the game: 2)
+; A = the page (the game DMAs page 2: that page is the one read). The
+; sprites alternate between two orders frame by frame (draw_objects), so the
+; objects are built in two buffers in turn (RT_OAM, RT_OAM2; rt_oam_src for
+; the vblank), each against the page of two DMAs before (oam_last): only the
+; sprites that changed since then are converted (all of them when PPUCTRL's
+; sprite size changed); the attributes through a table.
+RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
 .proc rt_oam_dma
     php
     rep #$30
@@ -43,101 +56,138 @@ oam_top:        .res 1
     phx
     phy
     phb
+    phd
     sep #$20
     .a8
     .i16
-    xba
-    lda #0
-    xba                     ; A16 = page
-    rep #$20
+    lda #$7E                ; (data bank $7E: the NES page in the low WRAM and the
+    pha                     ; objects absolute)
+    plb
+    lda oam_par
+    eor #1
+    sta oam_par
+    lda rt_ctrl
+    and #CTRL_SPR16
+    cmp oam_size
+    beq :+
+    sta oam_size
+    lda #3                  ; (the size changed: every sprite again, in both buffers)
+    sta oam_all
+:   rep #$30
     .a16
-    xba                     ; page * 256
+    lda #.loword(oam_last)  ; (direct page: the page of two DMAs before)
+    ldx #.loword(RT_OAM)
+    ldy oam_par - 1
+    cpy #$0100
+    bcc :+
+    lda #.loword(oam_last) + 256
+    ldx #.loword(RT_OAM2)
+:   stx oam_obase
+    stx rt_oam_src
+    tcd
+    ldx #0
+@sprite:
+    lda oam_all
+    and #$00FF
+    bne @convert
+    lda a:$0201,x           ; tile, attributes as they were
+    cmp z:$01,x
+    bne @convert
+    lda a:$0200,x           ; and Y (and the tile)
+    cmp z:$00,x
+    bne @move
+    lda a:$0202,x           ; and X (and the attributes)
+    cmp z:$02,x
+    bne @move
+    jmp @next
+@move:                      ; only Y or X: the positions
+    lda a:$0200,x
+    sta z:$00,x
+    lda a:$0202,x
+    sta z:$02,x
+    txa
+    asl
+    clc
+    adc oam_obase
     tay
     sep #$20
     .a8
-    lda #$80                ; the NES RAM through bank $80 (WRAM $0000-$1FFF)
-    pha
-    plb
-    ldx #0
-@sprite:
-    lda a:$0000,y           ; Y
-    cmp #$EF
-    bcc :+
-    jmp @hidden
-:   sec
-    sbc #5
-    sta f:RT_OAM + 1,x
-    clc
-    adc #8
-    sta f:RT_OAM + 5,x
-    lda a:$0003,y           ; X
-    sta f:RT_OAM + 0,x
-    sta f:RT_OAM + 4,x
-    lda a:$0002,y           ; attributes
-    and #$03
-    asl
-    sta oam_attr
-    lda a:$0002,y
-    and #$C0
-    ora oam_attr
-    sta oam_attr
-    lda a:$0002,y
-    and #$20
-    beq :+
-    lda #$10                ; behind the background: priority 1
-    bra :++
-:   lda #$20                ; priority 2
-:   ora oam_attr
-    sta f:RT_OAM + 3,x
-    sta f:RT_OAM + 7,x
-    lda rt_ctrl
-    and #CTRL_SPR16
-    beq @small
-    lda a:$0001,y
-    and #$FE
-    sta oam_top
-    lda a:$0002,y
-    bmi @vflip
-    lda oam_top
-    sta f:RT_OAM + 2,x
-    inc a
-    sta f:RT_OAM + 6,x
-    bra @next
-@vflip:
-    lda oam_top
-    sta f:RT_OAM + 6,x
-    inc a
-    sta f:RT_OAM + 2,x
-    bra @next
-@small:
-    lda a:$0001,y
-    sta f:RT_OAM + 2,x
-    lda #$F0
-    sta f:RT_OAM + 5,x
-    bra @next
-@hidden:
-    lda #$F0
-    sta f:RT_OAM + 1,x
-    sta f:RT_OAM + 5,x
-@next:
-    iny
-    iny
-    iny
-    iny
+    lda a:$0203,x           ; X
+    sta a:$0000,y
+    sta a:$0004,y
+    jsr oam_y
     rep #$20
     .a16
+    jmp @next
+@convert:
+    lda a:$0200,x
+    sta z:$00,x
+    lda a:$0202,x
+    sta z:$02,x
     txa
+    asl
     clc
-    adc #8
+    adc oam_obase
+    tay                     ; Y = the two SNES objects (8 bytes)
+    sep #$20
+    .a8
+    lda a:$0203,x           ; X
+    sta a:$0000,y
+    sta a:$0004,y
+    rep #$20
+    .a16
+    lda a:$0202,x           ; attributes
+    and #$00FF
+    phx
     tax
     sep #$20
     .a8
-    cpx #512
+    lda f:oam_attr_tab,x
+    plx
+    sta a:$0003,y
+    sta a:$0007,y
+    lda oam_size
+    beq @small
+    lda a:$0201,x
+    and #$FE
+    sta oam_top
+    lda a:$0202,x
+    bmi @vflip
+    lda oam_top
+    sta a:$0002,y
+    inc a
+    sta a:$0006,y
+    bra @done
+@vflip:
+    lda oam_top
+    sta a:$0006,y
+    inc a
+    sta a:$0002,y
+    bra @done
+@small:
+    lda a:$0201,x
+    sta a:$0002,y
+@done:
+    jsr oam_y
+    rep #$20
+    .a16
+@next:
+    inx
+    inx
+    inx
+    inx
+    cpx #256
     beq :+
     jmp @sprite
-:   lda #1
+:   sep #$20
+    .a8
+    lda oam_all             ; (3, 2, 0: the other buffer too)
+    lsr
+    sta oam_all
+    lda #1
     sta rt_oam_dirty
     rep #$30
+    pld
     plb
     ply
     plx
@@ -146,6 +196,42 @@ oam_top:        .res 1
     rtl
 .endproc
 
+; the objects' Y (X = the sprite, Y = its objects, data bank $7E): NES Y - 5,
+; the bottom object 8 lines below in 8x16, else none; Y >= $EF: not drawn
+.proc oam_y
+    .a8
+    .i16
+    lda a:$0200,x
+    cmp #$EF
+    bcs @hidden
+    sbc #4                  ; (C clear: - 5)
+    sta a:$0001,y
+    xba
+    lda oam_size
+    beq @small
+    xba
+    clc
+    adc #8
+    sta a:$0005,y
+    rts
+@small:
+    lda #$F0
+    sta a:$0005,y
+    rts
+@hidden:
+    lda #$F0
+    sta a:$0001,y
+    sta a:$0005,y
+    rts
+.endproc
+
+; NES sprite attributes -> SNES object attributes: flips as they are,
+; palette p -> OBJ palette p, behind the background -> priority 1, else 2
+oam_attr_tab:
+.repeat 256, i
+    .byte (i & $C0) | ((i & 3) << 1) | ($20 - ((i & $20) >> 1))
+.endrepeat
+
 ; every object off screen, the high table 0
 .proc rt_oam_init
     php
@@ -153,14 +239,20 @@ oam_top:        .res 1
     rep #$10
     .a8
     .i16
+    lda #3
+    sta oam_all             ; (the first DMAs convert every sprite)
+    ldx #.loword(RT_OAM)
+    stx rt_oam_src
     ldx #0
 :   lda #$F0
     sta f:RT_OAM,x
+    sta f:RT_OAM2,x
     inx
     cpx #512
     bne :-
 :   lda #0
     sta f:RT_OAM,x
+    sta f:RT_OAM2,x
     inx
     cpx #544
     bne :-
