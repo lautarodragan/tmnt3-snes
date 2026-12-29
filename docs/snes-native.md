@@ -250,3 +250,54 @@ on the NES, while the logic runs; the replay already moves that to the NMI
 and the RAM tests pass, and the native code keeps the replay's timing. The
 handlers of 1.2 have not been seen; they keep the replay until a run shows
 them.
+
+## 9. Progress (phase B)
+
+Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
+
+| Step | Commit | intro | attract | stage 2 | stage 2 2P |
+|---|---|---:|---:|---:|---:|
+| before phase B | a87f972 | 125 | 100 | 126 | 128 |
+| native sprites | ca388e0 | 128 | 100 | 123 | 136 (*) |
+| status bar without records | b728c98 | 128 | 96 | 113 | 122 |
+| template patches, sprite images, bands | 4d61089 | 127 | 93 | 108 | 118 |
+| CHR registers, remaps, rows | 9ee8066 | 125 | 92 | 104 | 116 |
+| joypads | 342150b | 124 | 91 | 105 | 116 |
+
+(*) The sprite drawing and conversion went from 27% to 20% of a frame,
+but that run lagged more (49% of its frames against 31%), and the IRQ
+replay, which runs in every SNES frame, cost more with it. The lag-free
+figure moves with the lag of the normal run by a few points.
+
+What was done differently from sections 4 and 7:
+
+* **Sprites**: the game's drawing routines write the SNES objects directly
+  (oam.asm: a fast loop per facing and player-2 variant, the general one
+  for clipped or 8x8 drawing), without build-time metasprite records: the
+  attribute conversion is one table lookup per piece and the records would
+  only save that. The flicker order is kept for now: the pictures stay
+  comparable frame by frame with the previous builds and with Mesen; the
+  stable order is a separate change.
+* **Status bar**: not a layer of its own yet. Its splits are the same in
+  every frame, so a frame whose records so far match the template of the
+  buffer it goes into skips the status bar's records and the template
+  comparison (the known picture, split.inc: rt_np_hud, np_build). The
+  water's bands still go through rt_bands' records and the template patch,
+  now compiled per buffer.
+
+Where stage 2 2P's 116% goes now (lag-free profile): game code 37%;
+sprite drawing 21%; bank-pair remaps 9.5%; the water and the template
+patch 10%; the IRQ glue (timer IRQs, the chain, the sites, the MMC3 IRQ
+registers) about 6%; the NMI's PPU writes (scroll, the PPU queue) about
+6%; the vblank 3.4%; sound 4%.
+
+What is left to reach 100%, with estimates: the water's HOFS written
+straight into the HDMA buffer by a native band routine, no records and no
+patch (about 6); the sprite loop with the objects on the direct page and
+the attribute lookup indexed by X (about 2.5) and a cheaper call setup
+(about 1); the remap without the second shadow write and the boot check
+(about 1.5); the first split's PPU writes and set_scroll as runtime calls
+without stubs (about 1.5); the NMI's PPU queue flush (about 2). Together
+about 15 points: just under 100%, with no margin. Flat far calls
+(section 5) do not save more than the remap itself costs, because an NMI
+in the called code must still return into the right view.
