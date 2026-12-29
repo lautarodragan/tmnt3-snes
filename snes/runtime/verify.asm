@@ -14,8 +14,10 @@
 ;   NES build:  $6000-$6001, the MMC3's PRG RAM (the game has none and never
 ;               touches $6000-$7FFF; Mesen maps it)
 ;
-; rt_verify_take_rng is what the SNES VERIFY build calls: it copies the
-; mailbox to the two bytes at $43, $44 (random_hi, random_lo).
+; rt_verify_take_rng copies the mailbox to the two bytes at $43, $44
+; (random_hi, random_lo); nmi.asm calls it before every NES NMI handler (the
+; idle loop that copies it in the VERIFY build does not run between lagging
+; frames), and it does nothing while the mailbox is 0 (not a VERIFY run).
 
 .p816
 .smart
@@ -31,14 +33,19 @@ RANDOM_LO = $44
 .segment "CODE"
 .proc rt_verify_take_rng
     php
+    rep #$20
+    .a16
+    pha
+    lda f:rt_verify_rng     ; (0: not a VERIFY run, the harness never writes 0)
+    beq :+
     sep #$20
     .a8
-    pha
-    lda f:rt_verify_rng
     sta f:RANDOM_HI
     lda f:rt_verify_rng + 1
     sta f:RANDOM_LO
-    pla
+    rep #$20
+    .a16
+:   pla
     plp
     rtl
 .endproc

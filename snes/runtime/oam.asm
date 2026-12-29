@@ -86,20 +86,29 @@ RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
     stx rt_oam_src
     tcd
     ldx #0
-@sprite:
     lda oam_all
     and #$00FF
-    bne @convert
-    lda a:$0201,x           ; tile, attributes as they were
+    beq @sprite
+    jmp @all
+@sprite:
+    lda a:$0200,x           ; Y, tile as they were
+    cmp z:$00,x
+    bne @changed
+    lda a:$0202,x           ; attributes, X
+    cmp z:$02,x
+    bne @changed
+@skip:
+    inx
+    inx
+    inx
+    inx
+    cpx #256
+    bne @sprite
+    jmp @end
+@changed:
+    lda a:$0201,x           ; tile, attributes as they were: only moved
     cmp z:$01,x
     bne @convert
-    lda a:$0200,x           ; and Y (and the tile)
-    cmp z:$00,x
-    bne @move
-    lda a:$0202,x           ; and X (and the attributes)
-    cmp z:$02,x
-    bne @move
-    jmp @next
 @move:                      ; only Y or X: the positions
     lda a:$0200,x
     sta z:$00,x
@@ -172,14 +181,20 @@ RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
     rep #$20
     .a16
 @next:
-    inx
+    lda oam_all
+    and #$00FF
+    bne :+
+    jmp @skip
+:   inx
     inx
     inx
     inx
     cpx #256
-    beq :+
-    jmp @sprite
-:   sep #$20
+    beq @end
+@all:
+    jmp @convert
+@end:
+    sep #$20
     .a8
     lda oam_all             ; (3, 2, 0: the other buffer too)
     lsr

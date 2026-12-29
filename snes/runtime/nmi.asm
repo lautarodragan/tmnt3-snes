@@ -23,7 +23,7 @@
 
 .export rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_frame
-.import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count
+.import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng
 .import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
 
 .segment "BSS"
@@ -205,6 +205,7 @@ nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi
     plb                     ; the data bank on the view, as the game expects
     lda #$80                ; (its vblank part: irq.asm, rt_nmi_writes)
     sta rt_nmi_writes
+    jsl rt_verify_take_rng  ; (VERIFY builds: the harness's RNG for this frame)
     CALL_NES rt_nmi_vec, nmi_back
     sep #$20
     .a8
