@@ -160,8 +160,11 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
 ; the next band's (the latch + 1 lines on). The PPU state and the counter
 ; are set once, as the last band leaves them. Returns Y = the last band
 ; done, C set if the next was past the picture.
-.import irq_cur, irq_clk, irq_cnt, rt_irq_latch, rt_irq_reload
-.export rt_bands, rt_band_lines, rt_set_chr
+.import irq_cur, irq_clk, irq_cnt, rt_irq_latch, rt_irq_reload, rt_nmi_writes, rt_irq_vblank_done
+
+JOYSER0 = $4016
+JOYSER1 = $4017
+.export rt_bands, rt_band_lines, rt_set_chr, rt_read_pads
 .segment "BSS"
 rt_band_lines:  .res 2      ; (set by the caller: scroll_band_lines)
 band_x:         .res 2      ; the band's X scroll
@@ -231,6 +234,50 @@ band_last:      .res 1      ; C at the end
     sta rt_chr_dirty
 @same:
     rts
+.endproc
+
+; read_joypad_bits (bank 31) for X = 0 or 2: the pads as the NES loop reads
+; them, through the same serial ports at the same moment (the 8 bits of
+; each: B, Y, Select, Start, Up, Down, Left, Right, the NES's A = B and B =
+; Y); zp_08,x pad 1, zp_09,x pad 2, zp_0C and zp_0D the last reads as the
+; joypad stubs return them (bits 0-1, $40). The first read of the NMI
+; handler ends its vblank part (hw_joy1_read)
+.proc rt_read_pads
+    php
+    sep #$30                ; (8-bit index: X is the game's)
+    .a8
+    .i8
+    lda f:rt_nmi_writes
+    bpl :+
+    sei
+    jsl rt_irq_vblank_done
+:   phy
+    lda #1
+    sta f:JOYSER0
+    lda #0
+    sta f:JOYSER0
+    ldy #8
+:   lda f:JOYSER0
+    and #$03
+    ora #$40
+    sta $0C
+    lsr
+    ora $0C
+    lsr
+    rol $08,x
+    lda f:JOYSER1
+    and #$03
+    ora #$40
+    sta $0D
+    lsr
+    ora $0D
+    lsr
+    rol $09,x
+    dey
+    bne :-
+    ply
+    plp
+    rtl
 .endproc
 
 .proc rt_bands
