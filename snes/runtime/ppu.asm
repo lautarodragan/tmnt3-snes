@@ -25,7 +25,7 @@
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
-.export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen
+.export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
@@ -61,6 +61,7 @@ rt_ntmask:      .res 2      ; the address bit that selects the physical nametabl
 rt_phys:        .res 2      ; 0 or $0400: the physical nametable, in tilemap words
 rt_off:         .res 2
 rt_tmp:         .res 2
+rt_tmp2:        .res 2
 rt_cnt:         .res 2
 ; mid-frame writes (IRQ replay; docs/snes-port.md 3.6): split.asm builds the
 ; HDMA tables from the frame-start state and the records
@@ -134,40 +135,118 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
 
 ; --- register writes ------------------------------------------------------------
 .ifndef RT_TEST
-; one band of irq_scroll_bands (stage 2's water; bank_1F.asm's SNES batch),
-; in an IRQ handler: A = X scroll, X = PPUCTRL, Y = the latch for the next
-; IRQ. What PPUCTRL, PPUSTATUS, the two PPUSCROLL writes and the latch write
-; do, with their records (at the IRQ's line + 2: the deltas of
-; snes/irq_sites.inc, PPUCTRL early, PPUSCROLL late) written here; then,
-; unless C is set at the call (the last band), the IRQ's line moves on to
-; the next band's (the latch + 1 lines on: the counter as if that IRQ had
-; been taken). Returns C set if that is past the picture.
+; irq_scroll_bands' bands (stage 2's water; bank_1F.asm's SNES batch), in
+; its IRQ handler: bands Y (1-13) to 13 at once. Each band k writes PPUCTRL
+; ($03AC + k), reads PPUSTATUS, writes PPUSCROLL twice ($039E + k) and the
+; latch for the next IRQ (the table rt_band_lines points to, + k); the
+; records are written here directly: at the band's line + 2 (the deltas of
+; snes/irq_sites.inc) kind 1 with the old coarse X and the new nametable
+; and fine X, at the next line kind 1 all new; the IRQ's line moves on to
+; the next band's (the latch + 1 lines on). The PPU state and the counter
+; are set once, as the last band leaves them. Returns Y = the last band
+; done, C set if the next was past the picture.
 .import irq_cur, irq_clk, irq_cnt, rt_irq_latch, rt_irq_reload
-.export rt_band
-.proc rt_band
-    ENTER
-    sta rt_val
-    tya
-    sta f:rt_irq_latch
-    rep #$20
+.export rt_bands, rt_band_lines
+.segment "BSS"
+rt_band_lines:  .res 2      ; (set by the caller: scroll_band_lines)
+band_x:         .res 2      ; the band's X scroll
+band_nt:        .res 2      ; its nametable: 0 or 256
+band_coarse:    .res 2      ; the coarse X (* 8) the PPU has before it
+band_line:      .res 2
+band_last:      .res 1      ; C at the end
+.segment "CODE"
+.proc rt_bands
+    php
+    rep #$30
     .a16
+    .i16
+    pha
+    phx
+    sep #$20
+    .a8
+    stz band_last
+    lda f:irq_cur
+    clc
+    adc #2
+    ldx rt_split_on - 1     ; (high byte)
+    cpx #$0100
+    bcs :+
+    jsl rt_split_line       ; the frame's first record: keeps the frame-start state
+:   rep #$20
+    .a16
+    lda rt_t
+    and #$001F
+    asl
+    asl
+    asl
+    sta band_coarse
+    tya
+    and #$00FF
+    tay
+@band:
+    lda $039E,y
+    and #$00FF
+    sta band_x
+    lda $03AC,y
+    and #$0001
+    xba
+    sta band_nt
     lda f:irq_cur
     clc
     adc #2
     cmp #240
     bcc :+
     lda #240
-:   sep #$20
-    .a8
-    ldy rt_split_on - 1     ; (high byte)
-    cpy #$0100
-    bcs :+
-    jsl rt_split_line       ; the frame's first record: keeps the frame-start state
-:   sta rt_split_cur
-    lda #1
-    sta f:rt_split_late
-    ; PPUCTRL
+:   sta band_line
+    ldx rt_split_count
+    cpx #512 - 2
+    bcs @recs_full
     txa
+    asl
+    asl
+    tax
+    lda band_line
+    ora #$0100              ; kind 1
+    sta f:RT_SPLITS,x
+    inc a
+    sta f:RT_SPLITS + 4,x
+    lda band_x
+    and #$0007
+    ora band_coarse
+    ora band_nt
+    sta f:RT_SPLITS + 2,x
+    lda band_x
+    ora band_nt
+    sta f:RT_SPLITS + 6,x
+    inc rt_split_count
+    inc rt_split_count
+@recs_full:
+    lda band_x
+    and #$00F8
+    sta band_coarse
+    cpy #$000D
+    bcs @done               ; the last band: the next IRQ is the handler's own
+    tya                     ; the latch: the table (bank 31, in every view) + k
+    clc
+    adc rt_band_lines
+    tax
+    lda a:$0000,x
+    and #$00FF
+    sec
+    adc f:irq_cur
+    cmp #240
+    bcs @past
+    sta f:irq_cur
+    iny
+    jmp @band
+@past:
+    lda #1
+    sta band_last
+@done:
+    ; the PPU as the last band leaves it
+    sep #$20
+    .a8
+    lda $03AC,y
     sta rt_ctrl
     and #CTRL_INC32
     beq :+
@@ -176,83 +255,30 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
 :   lda #1
 :   sta rt_inc
     stz rt_inc + 1
-    rep #$20
-    .a16
-    txa
-    and #$0003
-    xba
-    asl
-    asl
-    sta rt_tmp
-    lda rt_t
-    and #$F3FF
-    ora rt_tmp
-    sta rt_t
-    ; the records: kind 1 (the old X, the new nametable) and kind 6 (the
-    ; new fine X) at the line, kind 1 (all new) at the next
-    and #$0400              ; nametable bit 0 -> + 256
-    beq :+
-    lda #$0100
-:   sta rt_tmp
-    lda rt_split_count
-    cmp #512 - 3
-    bcs @state
-    asl
-    asl
-    tax
-    lda rt_t
-    and #$001F
-    asl
-    asl
-    asl
-    ora rt_tmp
-    sep #$20
-    .a8
-    ora rt_fine_x
-    rep #$20
-    .a16
-    sta f:RT_SPLITS + 2,x
-    lda rt_split_cur - 1    ; (the line in the high byte)
-    and #$FF00
-    xba
-    ora #$0100              ; kind 1
-    sta f:RT_SPLITS,x
-    ora #$0500              ; kind 6 (1 | 6 = 7: set it whole)
-    and #$F8FF
-    ora #$0600
-    sta f:RT_SPLITS + 4,x
-    lda rt_val
-    and #$0007
-    sta f:RT_SPLITS + 6,x
-    lda rt_split_cur
-    and #$00FF
-    inc a
-    ora #$0100
-    sta f:RT_SPLITS + 8,x
-    lda rt_val
-    and #$00FF
-    ora rt_tmp
-    sta f:RT_SPLITS + 10,x
-    lda rt_split_count
-    clc
-    adc #3
-    sta rt_split_count
-@state:
-    ; PPUSCROLL 1: coarse X, fine X; PPUSCROLL 2: fine Y, coarse Y
-    lda rt_val
-    and #$0007
-    sep #$20
-    .a8
+    lda band_x
+    and #$07
     sta rt_fine_x
+    stz rt_w
+    stz rt_vbl
+    lda #1
+    sta f:rt_split_late
+    lda band_line
+    sta rt_split_cur
     rep #$20
     .a16
-    lda rt_val
-    and #$00F8
-    lsr
-    lsr
-    lsr
+    lda $03AC,y             ; t: nametable bits, coarse X, fine Y and coarse Y (the
+    and #$0003              ; second PPUSCROLL write: the same value)
+    xba
+    asl
+    asl
     sta rt_tmp
-    lda rt_val
+    lda band_x
+    lsr
+    lsr
+    lsr
+    ora rt_tmp
+    sta rt_tmp
+    lda band_x
     and #$0007
     xba
     asl
@@ -261,61 +287,40 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
     asl
     ora rt_tmp
     sta rt_tmp
-    lda rt_val
+    lda band_x
     and #$00F8
     asl
     asl
     ora rt_tmp
     sta rt_tmp
     lda rt_t
-    and #$8C00
+    and #$8000
     ora rt_tmp
     sta rt_t
-    sep #$20
-    .a8
-    stz rt_w
-    stz rt_vbl              ; (PPUSTATUS: the vblank flag read and cleared)
-    ; the next band's IRQ: the latch + 1 lines on (not after the last band,
-    ; C set at the call: the next IRQ, the status bar's, is the handler's)
-    lda 7,s                 ; (the caller's P, ENTER's PHP)
-    lsr
-    bcc :+
-    rep #$30
-    ply
-    plx
-    pla
-    plp
-    clc
-    rtl
-    .a8
-:   lda f:rt_irq_latch
-    rep #$20
-    .a16
-    and #$00FF
-    sec
-    adc f:irq_cur
-    cmp #240
-    bcs @past
-    sta f:irq_cur
+    ; the counter: at the last band's line (0 there), its latch
+    lda f:irq_cur
     sta f:irq_clk
+    tya
+    clc
+    adc rt_band_lines
+    tax
     sep #$20
     .a8
+    lda a:$0000,x
+    sta f:rt_irq_latch
     lda #0
     sta f:irq_cnt
     sta f:rt_irq_reload
+    lda band_last
+    lsr                     ; C
     rep #$30
-    ply
     plx
     pla
+    bcs :+
     plp
     clc
     rtl
-@past:
-    rep #$30
-    ply
-    plx
-    pla
-    plp
+:   plp
     sec
     rtl
 .endproc

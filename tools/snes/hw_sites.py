@@ -145,7 +145,7 @@ def entry_name(site):
 
 
 def stubs_text(sites):
-    names = sorted({n for n in map(entry_name, sites) if n})
+    names = sorted({n for n in map(entry_name, sites) if n and not n.startswith("mmc3_select")})
     out = ["; hw_stubs.inc -- the SNES build's stubs of src/hw.inc (in bank 31, so in every",
            "; view): one per runtime entry point the game calls. Generated from the",
            "; sites (python3 -m tools.snes.hw_sites --stubs); included by bank_1F.asm",

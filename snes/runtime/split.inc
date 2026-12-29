@@ -73,6 +73,10 @@ chr_pend:   .res 1          ; bit 0: BG set changed, bit 1: OBJ set changed (emi
 pend_line:  .res 2
 sc_line:    .res 2
 we_ptr:     .res 2
+last_n_bg:  .res 2          ; assign_images: the last frame's sets
+last_n_obj: .res 2
+last_bg_cfg: .res 16
+last_obj_cfg: .res 32
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -870,6 +874,104 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
 .proc assign_images
     .a8
     .i16
+    ; the same sets as the last frame, each in its image whole: the same
+    ; images, nothing to load (most frames)
+    rep #$20
+    .a16
+    bra @begin
+@tofull:
+    jmp @full
+@begin:
+    lda n_bg
+    cmp last_n_bg
+    bne @tofull
+    lda n_obj
+    cmp last_n_obj
+    bne @tofull
+    ldx #0
+    ldy #0                      ; the set
+@same_bg:
+    cpy n_bg
+    beq @bg_ok
+    lda bg_cfg,x
+    cmp last_bg_cfg,x
+    bne @tofull
+    sta b_tmp
+    lda cfg_slot,y
+    and #$0007
+    asl
+    phx
+    tax
+    lda bg_slot,x
+    plx
+    cmp b_tmp
+    bne @tofull
+    inx
+    inx
+    iny
+    bra @same_bg
+@bg_ok:
+    ldx #0
+    ldy #0
+@same_obj:
+    cpy n_obj
+    beq @fast
+    lda obj_cfg,x
+    cmp last_obj_cfg,x
+    bne @tofull
+    lda obj_cfg + 2,x
+    cmp last_obj_cfg + 2,x
+    bne @tofull
+    lda cfg_slot + 8,y
+    and #$0007
+    asl
+    asl
+    phx
+    tax
+    lda obj_slot,x
+    sta b_tmp
+    lda obj_slot + 2,x
+    plx
+    cmp obj_cfg + 2,x
+    bne @tofull
+    lda b_tmp
+    cmp obj_cfg,x
+    bne @tofull
+    inx
+    inx
+    inx
+    inx
+    iny
+    bra @same_obj
+@fast:
+    sep #$20
+    .a8
+    ldy #2
+    jsr fix_table
+    ldy #3
+    jsr fix_table
+    rts
+@full:
+    .a16
+    ; (kept for the next frame's test)
+    lda n_bg
+    sta last_n_bg
+    lda n_obj
+    sta last_n_obj
+    ldx #14
+:   lda bg_cfg,x
+    sta last_bg_cfg,x
+    dex
+    dex
+    bpl :-
+    ldx #30
+:   lda obj_cfg,x
+    sta last_obj_cfg,x
+    dex
+    dex
+    bpl :-
+    sep #$20
+    .a8
     ldx #7
 :   stz slot_used,x
     dex

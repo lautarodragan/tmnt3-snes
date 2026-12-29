@@ -90,21 +90,21 @@ hw_joy2_read:
 
 .macro mmc3_bank_sta reg
     .if reg = MMC3_BANK_SELECT
-        jsr hw_mmc3_select
+        sta a:rt_bank_select     ; (the runtime only keeps it: a store to its RAM, the same size)
     .else
         jsr hw_mmc3_data
     .endif
 .endmacro
 .macro mmc3_bank_stx reg
     .if reg = MMC3_BANK_SELECT
-        jsr hw_mmc3_select_x
+        stx a:rt_bank_select     ; (the runtime only keeps it: a store to its RAM, the same size)
     .else
         jsr hw_mmc3_data_x
     .endif
 .endmacro
 .macro mmc3_bank_sty reg
     .if reg = MMC3_BANK_SELECT
-        jsr hw_mmc3_select_y
+        sty a:rt_bank_select     ; (the runtime only keeps it: a store to its RAM, the same size)
     .else
         jsr hw_mmc3_data_y
     .endif

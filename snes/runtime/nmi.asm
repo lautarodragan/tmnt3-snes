@@ -244,16 +244,11 @@ done:
     beq :+
     lda #0
     sta f:end_pending
-    ; (the NMI waits meanwhile: the NES NMI handler's writes would go into
-    ; the queue rt_frame_end is closing; an NMI that comes is taken after)
-    lda f:rt_nmitimen
-    and #$7F
-    sta f:NMITIMEN
+    ; (an NMI meanwhile, in the runtime, leaves the NES NMI handler for
+    ; after: rt_nmi)
     TLOG 3
     jsl rt_frame_end
     TLOG 4
-    lda f:rt_nmitimen
-    sta f:NMITIMEN
 :   plp
     rtl
 .endproc

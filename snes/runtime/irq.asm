@@ -51,6 +51,7 @@ RDMPYL  = $4216
 
 SITES   = $80E000           ; snes/irq_sites.inc, at $E000 of bank 31 (every view)
 NONE    = $7FFF             ; irq_line: no IRQ due in the frame
+CHAIN_GAP = 48              ; an IRQ this close below the last runs right after it
 MAX_IRQS = 8                ; the IRQs run in a frame at most: the title's line wave
                             ; (89, one every 2 lines) would take several frames
 LAST_V  = 208               ; the latest SNES line an IRQ comes at: a handler is done
@@ -568,6 +569,7 @@ site_mid:       .res 2
 .proc run_handler
     .a8
     .i16
+again:
     rep #$20
     .a16
     lda rt_irq_line
@@ -599,6 +601,27 @@ site_mid:       .res 2
     plb
     stz rt_in_irq
     TLOG 6
+    ; the next IRQ close below (a chain of splits: the status bar's three):
+    ; run at once, without going back to the interrupted code and the timer
+    ; (the handler's writes carry their own lines)
+    jsr next_line
+    rep #$20
+    .a16
+    cmp #NONE
+    beq @sched
+    sec
+    sbc irq_cur
+    cmp #CHAIN_GAP + 1
+    bcs @sched
+    sep #$20
+    .a8
+    lda irq_frame_n
+    cmp #MAX_IRQS
+    bcs @sched
+    jmp again
+@sched:
+    sep #$20
+    .a8
     jmp schedule
 .endproc
 
