@@ -235,25 +235,25 @@ with the core's write watch on the MMC3, PPU and APU registers.
 The IRQ vector jumps through `irq_trampoline` to one of 23 handlers
 (`tbl_irq_handlers`); `set_irq_split_mode` picks the scheme and its first
 line, `start_irq_splits` arms the counter in the NMI. Every stage ends with
-the status bar handler `sub_1FE804`: 3 IRQs that switch **all six CHR
+the status bar handler `irq_status_bar`: 3 IRQs that switch **all six CHR
 registers** to bank `$FE`, select horizontal mirroring and point the scroll
 at the status bar's nametable row; about 5 lines later switch the background
 to `$F0`/`$F2`; about 31 lines later back to `$FE`.
 
 | Stage | Handler (mode) | IRQs / frame | Mid-frame changes besides the status bar |
 |---|---|---:|---|
-| 1 | `sub_1FF41B` (17) | 4 | one band with another background bank in R1 (values `200`-`206`: the waves animate by bank switching) |
-| 2 | `sub_1FEADE` (3) | 17 | the water: 14 bands, each with its own X scroll and nametable bit (`PPUCTRL` `$A8`/`$A9`), vertical mirroring; the first IRQ advances the bands' scroll accumulators in RAM (`ram_0390`, `ram_039E`, `ram_03AC`) |
+| 1 | `irq_animated_tiles` (17) | 4 | one band with another background bank in R1 (values `200`-`206`: the waves animate by bank switching) |
+| 2 | `irq_scroll_bands` (3) | 17 | the water: 14 bands, each with its own X scroll and nametable bit (`PPUCTRL` `$A8`/`$A9`), vertical mirroring; the first IRQ advances the bands' scroll accumulators in RAM (`ram_0390`, `ram_039E`, `ram_03AC`) |
 | 3 | `sub_1FEBD3` (5) | 10 | 4 `PPUADDR` scroll changes per frame and sprite banks R2/R3 changed mid-frame |
 | 4-7 | (status bar only) | 3 | — |
 | 8 | `sub_1FF0B7` (9) | 6 | 3 `PPUADDR` scroll changes and sprite banks R2/R3 changed mid-frame |
-| title, menus | `sub_1FE804` | | the menu's bottom band turns rendering off (`PPUMASK` = 0) and writes VRAM there |
+| title, menus | `irq_status_bar` | | the menu's bottom band turns rendering off (`PPUMASK` = 0) and writes VRAM there |
 
-The table has 21 distinct handlers; 12 of them ran in the CDL traces (`sub_1FE804`,
-`sub_1FEADE`, `sub_1FEB87`, `sub_1FEBD3`, `sub_1FF0B7`, `sub_1FF151`,
-`sub_1FF1F4`, `sub_1FF2BA`, `sub_1FF41B`, `sub_1FF466`, `sub_1FF4C6`,
+The table has 21 distinct handlers; 12 of them ran in the CDL traces (`irq_status_bar`,
+`irq_scroll_bands`, `sub_1FEB87`, `sub_1FEBD3`, `sub_1FF0B7`, `sub_1FF151`,
+`sub_1FF1F4`, `sub_1FF2BA`, `irq_animated_tiles`, `sub_1FF466`, `sub_1FF4C6`,
 `sub_1FF525`); the handlers wait for the end of the scanline with the
-delay loop `sub_1FE800` before writing.
+delay loop `delay_y` before writing.
 
 ### Audio
 
@@ -493,7 +493,7 @@ chosen line for free. The port does not rewrite each effect by hand:
    (`MMC3_IRQ_LATCH`). The handlers' hardware writes go to a capture
    (macros in the SNES build: `MMC3_IRQ_*`, `PPUSCROLL`, `PPUADDR`,
    `PPUCTRL`, `PPUMASK`, `MMC3_MIRRORING` and the CHR registers), and the
-   delay loop `sub_1FE800` does nothing.
+   delay loop `delay_y` does nothing.
 2. A small model of the NES scroll registers (the "loopy" t/v/x/w of the
    2C02, which `PPUSCROLL`, `PPUADDR` and `PPUCTRL` writes feed) gives, for
    each split line, the scroll, nametable, mirroring, CHR banks and
