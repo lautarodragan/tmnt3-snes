@@ -1291,32 +1291,58 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
 ; select left on R6; one view switch, never through a pair the views lack
 .export rt_map_pair
 .proc rt_map_pair
-    ENTER
-    sta rt_val
-    lda #$46
+    php
+    rep #$30
+    phx
+    pha
+    sep #$20
+    .a8
+    .i16
+    xba
+    lda #$46                ; the bank select left on R6
     sta rt_bank_select
-    lda rt_views_on
-    bne :+
-    lda rt_val
-    sta rt_prg + 1
-    inc a
-    sta rt_prg
-    LEAVE
-:   .a8
-    lda rt_val
+    xba
     cmp rt_prg + 1
     bne :+
     inc a
     cmp rt_prg
-    bne :+
-    LEAVE                   ; (the pair mapped already)
-:   .a8
-    .i16
-    lda rt_val
-    sta rt_prg + 1
+    beq @out                ; (the pair mapped already)
+    dec a
+:   sta rt_prg + 1
     inc a
     sta rt_prg
-    jmp mmc3_data::view_tail
+    lda rt_views_on
+    beq @out
+    rep #$20
+    .a16
+    lda rt_prg + 1          ; R7 * 32 + R6
+    and #$001F
+    xba
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    lda rt_prg
+    and #$001F
+    ora rt_tmp
+    tax
+    sep #$20
+    .a8
+    lda f:rt_view_table,x
+    and #$7F
+    ora #$80
+    cmp rt_view_bank
+    beq @out
+    sta rt_view_bank
+    sta 8,s                 ; the return bank (above P, X, A)
+    pha
+    plb                     ; the data bank
+@out:
+    rep #$30
+    pla
+    plx
+    plp
+    rtl
 .endproc
 
 .proc rt_mmc3_mirror
