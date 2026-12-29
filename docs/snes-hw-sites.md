@@ -35,26 +35,26 @@ The write watch (attract mode and plays) saw no writer outside these sites.
 | src/bank_1A.asm:230 | `init_sweep_and_fade` | `sty SQ2_SWEEP` | `apu_sty SQ2_SWEEP` |
 | src/bank_1A.asm:282 | `sound_frame` | `sta MMC3_BANK_SELECT` | `mmc3_bank_sta MMC3_BANK_SELECT` |
 | src/bank_1A.asm:284 | `sound_frame` | `sta MMC3_BANK_DATA` | `mmc3_bank_sta MMC3_BANK_DATA` |
-| src/bank_1A.asm:360 | `sub_1AA238` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
-| src/bank_1A.asm:1379 | `sub_1AA935` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
+| src/bank_1A.asm:360 | `update_channel` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
+| src/bank_1A.asm:1379 | `set_triangle_linear` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
 | src/bank_1A.asm:1414 | `play_sample` | `sta SND_CHN` | `apu_sta SND_CHN` |
 | src/bank_1A.asm:1416 | `play_sample` | `sta DMC_FREQ` | `apu_sta DMC_FREQ` |
 | src/bank_1A.asm:1418 | `play_sample` | `sta DMC_RAW` | `apu_sta DMC_RAW` |
 | src/bank_1A.asm:1420 | `play_sample` | `sta DMC_START` | `apu_sta DMC_START` |
 | src/bank_1A.asm:1422 | `play_sample` | `sta DMC_LEN` | `apu_sta DMC_LEN` |
 | src/bank_1A.asm:1424 | `play_sample` | `sta SND_CHN` | `apu_sta SND_CHN` |
-| src/bank_1A.asm:1731 | `sub_1AAB47` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
-| src/bank_1A.asm:1884 | `sub_1AAC89` | `sta SQ1_VOL, x` | `apu_sta SQ1_VOL, x` |
-| src/bank_1A.asm:1891 | `sub_1AAC95` | `sta SQ1_SWEEP, x` | `apu_sta SQ1_SWEEP, x` |
-| src/bank_1A.asm:1897 | `sub_1AAC95` | `sta SQ1_LO, x` | `apu_sta SQ1_LO, x` |
-| src/bank_1A.asm:1904 | `sub_1AACAD` | `sta SQ1_HI, x` | `apu_sta SQ1_HI, x` |
-| src/bank_1A.asm:1963 | `sub_1AAD09` | `sta NOISE_HI` | `apu_sta NOISE_HI` |
-| src/bank_1A.asm:1977 | `sub_1AAD09` | `sta NOISE_LO` | `apu_sta NOISE_LO` |
-| src/bank_1A.asm:2123 | `sub_1AAE2D` | `sta SND_CHN` | `apu_sta SND_CHN` |
-| src/bank_1A.asm:2125 | `sub_1AAE2D` | `sta SND_CHN` | `apu_sta SND_CHN` |
-| src/bank_1A.asm:2132 | `sub_1AAE38` | `sta SQ1_VOL` | `apu_sta SQ1_VOL` |
-| src/bank_1A.asm:2134 | `sub_1AAE38` | `sta SQ1_SWEEP` | `apu_sta SQ1_SWEEP` |
-| src/bank_1A.asm:2209 | `sub_1AAE9F` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
+| src/bank_1A.asm:1731 | `sfx_cmd_set_sweep` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
+| src/bank_1A.asm:1884 | `write_volume` | `sta SQ1_VOL, x` | `apu_sta SQ1_VOL, x` |
+| src/bank_1A.asm:1891 | `write_sweep` | `sta SQ1_SWEEP, x` | `apu_sta SQ1_SWEEP, x` |
+| src/bank_1A.asm:1897 | `write_sweep` | `sta SQ1_LO, x` | `apu_sta SQ1_LO, x` |
+| src/bank_1A.asm:1904 | `write_period_hi` | `sta SQ1_HI, x` | `apu_sta SQ1_HI, x` |
+| src/bank_1A.asm:1963 | `period_held` | `sta NOISE_HI` | `apu_sta NOISE_HI` |
+| src/bank_1A.asm:1977 | `period_held` | `sta NOISE_LO` | `apu_sta NOISE_LO` |
+| src/bank_1A.asm:2123 | `silence_triangle` | `sta SND_CHN` | `apu_sta SND_CHN` |
+| src/bank_1A.asm:2125 | `silence_triangle` | `sta SND_CHN` | `apu_sta SND_CHN` |
+| src/bank_1A.asm:2132 | `end_sfx_square` | `sta SQ1_VOL` | `apu_sta SQ1_VOL` |
+| src/bank_1A.asm:2134 | `end_sfx_square` | `sta SQ1_SWEEP` | `apu_sta SQ1_SWEEP` |
+| src/bank_1A.asm:2209 | `restore_channel_regs` | `sta TRI_LINEAR` | `apu_sta TRI_LINEAR` |
 | src/bank_1E.asm:302 | `flush_ppu_queue` REPLACED | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
 | src/bank_1E.asm:305 | `flush_ppu_queue` REPLACED | `sta PPUADDR` | `ppu_sta PPUADDR` |
 | src/bank_1E.asm:307 | `flush_ppu_queue` REPLACED | `sta PPUADDR` | `ppu_sta PPUADDR` |
