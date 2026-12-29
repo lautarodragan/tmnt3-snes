@@ -50,7 +50,7 @@ fi
 STAMP=$( { cat "$ROOT"/cores/patches/"$NAME"-*.patch 2>/dev/null || true; } | sha1sum | cut -c1-40)-$COMMIT
 if [ "$(cat .tmnt3-stamp 2>/dev/null)" != "$STAMP" ]; then
   git checkout -q -f "$COMMIT"
-  git clean -q -fdx -e .tmnt3-stamp
+  git clean -q -fdx   # also the old stamp: mesen-cdl.patch creates one
   for p in "$ROOT"/cores/patches/"$NAME"-*.patch; do
     [ -e "$p" ] || continue
     echo "applying $(basename "$p")"
