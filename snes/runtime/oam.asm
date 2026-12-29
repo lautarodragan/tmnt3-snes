@@ -26,6 +26,7 @@
 .include "rt.inc"
 
 .export rt_oam_dma, rt_oam_init, rt_oam_dirty, rt_oam_src
+.export rt_draw_pieces, rt_draw_oam_pieces, rt_hide_rest, rt_hide_to_end
 .import rt_ctrl
 
 .segment "BSS"
@@ -39,6 +40,19 @@ oam_par:        .res 1      ; the buffer of the last DMA
 oam_obase:      .res 2
 rt_oam_src:     .res 2      ; .loword of the objects for the vblank (bank $7E)
 oam_last:       .res 512    ; the page of each buffer's last DMA (direct page)
+; the native sprites (docs/snes-native.md 4): the game's drawing writes
+; RT_OAM itself, oam_buffer is left alone
+oam_native:     .res 1      ; set by the first native write: the DMA takes RT_OAM as it is
+dp_var:         .res 1      ; rt_draw_pieces: 0 draw_metasprite, 1 draw_player2_metasprite
+dp_y:           .res 1      ; the piece's NES Y, tile, attributes
+dp_tile:        .res 1
+dp_attr:        .res 2      ; (16 bits: the high byte 0, an index)
+dp_big:         .res 1      ; 8x16 sprites (PPUCTRL bit 5)
+w_base:         .res 2
+nd:             .res 16     ; rt_draw_pieces' direct page: see ND_* below      ; the buffer the drawing writes: 0 (RT_OAM) or RT_OAM2 - RT_OAM
+w_fresh:        .res 1      ; nothing written to it since the DMA took the other
+w_dirty:        .res 1      ; written to since
+oam_attr_low:   .res 256    ; oam_attr_tab in the low WRAM (any data bank reads it)
 
 .segment "CODE"
 
@@ -148,6 +162,38 @@ RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
 .proc rt_oam_dma
     php
     APU_POLL
+    sep #$20
+    .a8
+    lda f:oam_native
+    beq :+
+    ; the native sprites: the objects are in RT_OAM already (written by the
+    ; game's drawing); the next vblank DMAs them as they are then, as the
+    ; NES DMAs oam_buffer as it is when the NMI writes $4014
+    ; the buffer drawn since the last DMA goes to the vblank, and the drawing
+    ; moves to the other one (nothing drawn: the same buffer again)
+    lda f:w_dirty
+    beq @same
+    lda #0
+    sta f:w_dirty
+    lda #1
+    sta f:w_fresh
+    rep #$20
+    .a16
+    lda f:w_base
+    clc
+    adc #.loword(RT_OAM)
+    sta f:rt_oam_src
+    lda f:w_base
+    eor #.loword(RT_OAM2) - .loword(RT_OAM)
+    sta f:w_base
+    sep #$20
+    .a8
+@same:
+    lda #1
+    sta f:rt_oam_dirty
+    plp
+    rtl
+:
     rep #$30
     pha
     phx
@@ -289,6 +335,616 @@ oam_attr_tab:
     bne :-
     lda #1
     sta rt_oam_dirty
+    ldx #0
+:   lda f:oam_attr_tab,x
+    sta f:oam_attr_low,x
+    inx
+    cpx #256
+    bne :-
+    lda #0
+    sta f:oam_native
+    sta f:dp_attr + 1
+    sta f:w_dirty
+    sta f:w_base
+    sta f:w_base + 1
+    lda #1
+    sta f:w_fresh
     plp
     rtl
+.endproc
+
+ZP_08 = $08                 ; the game's scratch (src/ram.inc: zp_08 ...)
+ZP_09 = $09
+ZP_0A = $0A
+ZP_0B = $0B
+ZP_0C = $0C
+ZP_10 = $10
+ZP_11 = $11
+ZP_1B = $1B
+ZP_1D = $1D
+ZP_1E = $1E
+ZP_1F = $1F
+
+; --- native sprites (docs/snes-native.md 4) ---------------------------------
+; Called by JSL from the game's drawing routines (the SNES build of
+; draw_metasprite, draw_player2_metasprite, bank 12's draw_metasprite_oam and
+; the two loops that hide the rest), in their place: the same RAM effects
+; (zp_09, zp_0B, zp_0C, zp_1B, X and Y as they leave them) but the sprites go
+; to RT_OAM as SNES objects (NES sprite i: objects 2i and 2i+1, as oam.asm
+; converts them) and oam_buffer is not written. The data bank is the view
+; (the metasprite's pair mapped), D = 0, 8-bit A and index on entry.
+
+; the SNES objects of NES sprite X/4 (X: 2 x its NES offset, 16-bit) from
+; dp_y, dp_tile, dp_attr and A = its X. 8-bit A
+.proc put_objects
+    .a8
+    .i16
+    sta f:RT_OAM,x
+    sta f:RT_OAM + 4,x
+    lda dp_y
+    cmp #$EF
+    bcc :+
+    lda #$F0                ; (not drawn)
+    sta f:RT_OAM + 1,x
+    sta f:RT_OAM + 5,x
+    bra done
+:   sbc #4                  ; (C clear: - 5)
+    sta f:RT_OAM + 1,x
+    ldy dp_attr
+    lda a:oam_attr_low,y
+    sta f:RT_OAM + 3,x
+    sta f:RT_OAM + 7,x
+    lda dp_big
+    beq small
+    lda dp_y
+    clc
+    adc #3
+    sta f:RT_OAM + 5,x
+    lda dp_tile
+    and #$FE
+    bit dp_attr
+    bmi vflip
+    sta f:RT_OAM + 2,x
+    inc a
+    sta f:RT_OAM + 6,x
+    bra done
+vflip:
+    sta f:RT_OAM + 6,x
+    inc a
+    sta f:RT_OAM + 2,x
+    bra done
+small:
+    lda #$F0
+    sta f:RT_OAM + 5,x
+    lda dp_tile
+    sta f:RT_OAM + 2,x
+done:
+    rts
+.endproc
+
+
+; a native routine's start, A = the NES offset it starts at (8-bit A, 16-bit
+; index): X = its objects in the drawing buffer (offset from RT_OAM). The
+; first write since the DMA took the other buffer copies that one first,
+; unless it starts at 0 (the game redraws the whole page from 0)
+.proc nat_begin
+    .a8
+    .i16
+    pha
+    lda #1
+    sta oam_native
+    sta w_dirty
+    lda w_fresh
+    beq @go
+    stz w_fresh
+    lda 1,s
+    beq @go
+    ; copy the other buffer (the last one drawn) into this one
+    phb
+    rep #$30
+    .a16
+    phx
+    phy
+    lda w_base
+    beq :+
+    ldx #.loword(RT_OAM)
+    ldy #.loword(RT_OAM2)
+    bra :++
+:   ldx #.loword(RT_OAM2)
+    ldy #.loword(RT_OAM)
+:   lda #512 - 1
+    mvn #$7E, #$7E
+    ply
+    plx
+    sep #$20
+    .a8
+    plb
+@go:
+    rep #$20
+    .a16
+    lda 1,s
+    and #$00FF
+    asl
+    adc w_base              ; (C clear: the ASL of a byte)
+    tax
+    sep #$20
+    .a8
+    pla
+    rts
+.endproc
+
+; X = the objects of NES offset A in the drawing buffer (8-bit A)
+.proc nat_x
+    .a8
+    .i16
+    rep #$20
+    .a16
+    and #$00FF
+    asl
+    adc w_base
+    tax
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; draw_metasprite's (A = 0) or draw_player2_metasprite's (A = 1) loop over
+; the pieces at (zp_10): C set when the 64 sprites are used up (they then
+; return to their caller's caller, zp_1B as it was)
+.proc draw_pieces_slow
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    phd                     ; (D is 0 already: kept anyway)
+    sta dp_var
+    lda f:rt_ctrl
+    and #CTRL_SPR16
+    sta dp_big
+    lda ZP_09
+    sec
+    sbc ZP_1E
+    sta ZP_09
+    lda (ZP_10)             ; the count
+    sta ZP_0B
+    lda ZP_1B
+    jsr nat_begin           ; X: the objects of NES offset zp_1B
+    ldy #0
+@piece:
+    iny
+    lda (ZP_10),y
+    clc
+    adc ZP_09
+    cmp #$C0
+    bcs @skip3
+    sta dp_y
+    bit ZP_1F
+    bpl @tile               ; (not clipped)
+    lda #$0F
+    cmp ZP_1E
+    bcc @tile
+    lda (ZP_10),y
+    cmp #$F0
+    bcs @skip3
+@tile:                      ; (C clear)
+    iny
+    lda ZP_1D
+    and #$40
+    ora (ZP_10),y
+    sta dp_tile
+    iny
+    lda dp_var
+    beq @attr
+    lda (ZP_10),y           ; player 2: palette bit 0 set where bit 1 is clear,
+    lsr                     ; and C = bit 1 from here on (as on the NES)
+    lsr
+    lda (ZP_10),y
+    bcs :+
+    ora #$01
+:   eor ZP_08
+    bra @attr2
+@attr:
+    lda (ZP_10),y
+    eor ZP_08
+@attr2:
+    sta dp_attr
+    iny
+    bit ZP_08
+    lda (ZP_10),y
+    bvc @xo
+    eor #$FF
+    clc
+    adc #$F9
+    clc
+@xo:
+    bpl @right
+    adc ZP_0A
+    bcs @store
+    bra @next
+@right:
+    adc ZP_0A
+    bcs @next
+@store:
+    phy
+    jsr put_objects
+    ply
+    inx
+    inx
+    inx
+    inx
+    inx
+    inx
+    inx
+    inx
+    dec ZP_0C
+    bmi @full
+@next:
+    dec ZP_0B
+    bne @piece
+    rep #$20
+    .a16
+    txa
+    sec
+    sbc w_base
+    lsr
+    sep #$20
+    .a8
+    sta ZP_1B
+    tax                     ; (X: zp_1B, as the NES code leaves it)
+    pld
+    plp
+    clc
+    rtl
+@skip3:
+    iny
+    iny
+    iny
+    bra @next
+@full:
+    pld
+    plp
+    sec
+    rtl
+.endproc
+
+; rt_draw_pieces' fast loop (8x16 sprites, not clipped: every piece the
+; game draws during play), on its own direct page (nd) and with data bank
+; $7E: the pieces through a long pointer, the game's zero page and RT_OAM by
+; absolute addresses. B is kept 0 (TAX takes the whole accumulator)
+ND_PTR  = 0                 ; 3 bytes: the pieces (zp_10, zp_11, the view's bank)
+ND_Z40  = 3                 ; zp_1D & $40 (ORed into the tile)
+ND_X8   = 4                 ; zp_08 (EORed into the attributes)
+ND_CNT  = 5                 ; the pieces left
+ND_T0   = 6                 ; the top tile
+
+.macro FAST_LOOP hflip, p2
+    .local piece, attr, store, right, skipx, next, vflip, tiles
+piece:
+    iny
+    lda [ND_PTR],y
+    clc
+    adc a:ZP_09
+    cmp #$C0
+    bcc :+
+    iny                     ; (below the picture: skipped)
+    iny
+    iny
+    jmp next
+:   sbc #4                  ; (C clear: - 5)
+    sta a:1,x
+    clc
+    adc #8
+    sta a:5,x
+    iny
+    lda [ND_PTR],y
+    ora ND_Z40
+    and #$FE
+    sta ND_T0
+    iny
+    lda [ND_PTR],y
+.if p2
+    bit #$02                ; player 2: palette bit 0 set where bit 1 is clear
+    bne attr
+    ora #$01
+.endif
+attr:
+    eor ND_X8
+    phx
+    tax
+    lda a:oam_attr_low,x
+    plx
+    sta a:3,x
+    sta a:7,x
+    cmp #$80
+    bcs vflip
+    lda ND_T0
+    sta a:2,x
+    inc a
+    sta a:6,x
+    bra tiles
+vflip:
+    lda ND_T0
+    sta a:6,x
+    inc a
+    sta a:2,x
+tiles:
+.if p2
+    lda [ND_PTR],y          ; (C = bit 1 of the attributes, as on the NES)
+    lsr
+    lsr
+.endif
+    iny
+    lda [ND_PTR],y
+.if hflip
+    eor #$FF
+    clc
+    adc #$F9
+    clc
+.elseif .not p2
+    clc
+.endif
+    bpl right
+    adc a:ZP_0A
+    bcc next
+    bra store
+right:
+    adc a:ZP_0A
+    bcs next
+store:
+    sta a:0,x
+    sta a:4,x
+    rep #$21
+    .a16
+    txa
+    adc #8
+    tax
+    lda #0                  ; (B = 0 again)
+    sep #$20
+    .a8
+    dec a:ZP_0C
+    bpl next
+    jmp full_out
+next:
+    dec ND_CNT
+    beq :+
+    jmp piece
+:   jmp done_out
+.endmacro
+
+; draw_metasprite's (A = 0) or draw_player2_metasprite's (A = 1) loop over
+; the pieces at (zp_10): C set when the 64 sprites are used up (they then
+; return to their caller's caller, zp_1B as it was)
+.proc rt_draw_pieces
+    .a8
+    .i8
+    bit ZP_1F
+    bmi @slow               ; (clipped: never during play)
+    pha
+    lda f:rt_ctrl
+    and #CTRL_SPR16
+    bne @fast
+    pla
+@slow:
+    jml draw_pieces_slow
+@fast:
+    php                     ; (stack: P, the variant)
+    rep #$30
+    .a16
+    .i16
+    phd
+    phb
+    lda #.loword(nd)
+    tcd
+    sep #$20
+    .a8
+    phb
+    pla
+    sta ND_PTR + 2
+    lda #$7E
+    pha
+    plb
+    lda a:ZP_10
+    sta ND_PTR
+    lda a:ZP_11
+    sta ND_PTR + 1
+    lda a:ZP_1D
+    and #$40
+    sta ND_Z40
+    lda a:ZP_08
+    sta ND_X8
+    lda a:ZP_09
+    sec
+    sbc a:ZP_1E
+    sta a:ZP_09
+    lda [ND_PTR]
+    sta a:ZP_0B
+    sta ND_CNT
+    lda #1
+    sta a:oam_native
+    sta a:w_dirty
+    lda a:ZP_1B
+    beq :+
+    lda a:w_fresh           ; (not from 0: the first write copies, nat_begin)
+    beq :+
+    lda a:ZP_1B
+    jsr nat_begin
+    bra :++
+:   stz a:w_fresh
+:   rep #$20
+    .a16
+    lda a:ZP_1B
+    and #$00FF
+    asl
+    adc a:w_base
+    adc #.loword(RT_OAM)
+    tax                     ; X: the objects, absolute in bank $7E
+    lda #0                  ; (B = 0)
+    sep #$20
+    .a8
+    ldy #0
+    lda 5,s                 ; the variant (stack: B, D, P, variant)
+    bne @p2
+    bit ND_X8
+    bvs @h
+    jmp loop_n
+@h: jmp loop_h
+@p2:
+    bit ND_X8
+    bvs @p2h
+    jmp loop_p
+@p2h:
+    jmp loop_ph
+.endproc
+
+loop_n:  FAST_LOOP 0, 0
+loop_h:  FAST_LOOP 1, 0
+loop_p:  FAST_LOOP 0, 1
+loop_ph: FAST_LOOP 1, 1
+
+done_out:
+    .a8
+    .i16
+    lda #0
+    sta a:ZP_0B
+    rep #$20
+    .a16
+    txa
+    sec
+    sbc #.loword(RT_OAM)
+    sbc a:w_base
+    lsr
+    sep #$20
+    .a8
+    sta a:ZP_1B
+    tax
+    rep #$30
+    plb
+    pld
+    plp
+    pla                     ; (the variant)
+    clc
+    rtl
+full_out:
+    .a8
+    .i16
+    lda ND_CNT
+    sta a:ZP_0B
+    rep #$30
+    plb
+    pld
+    plp
+    pla
+    sec
+    rtl
+
+; draw_metasprite_oam's loop (bank 12): the pieces at (zp_10) from NES offset
+; zp_0C, no clipping; zp_0C = the offset after them
+.proc rt_draw_oam_pieces
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    lda f:rt_ctrl
+    and #CTRL_SPR16
+    sta dp_big
+    lda (ZP_10)
+    sta ZP_0B
+    lda ZP_0C
+    jsr nat_begin
+    ldy #0
+@piece:
+    iny
+    lda (ZP_10),y
+    clc
+    adc ZP_09
+    sta dp_y
+    iny
+    lda (ZP_10),y
+    sta dp_tile
+    iny
+    lda (ZP_10),y
+    eor ZP_08
+    sta dp_attr
+    iny
+    bit ZP_08
+    lda (ZP_10),y
+    bvc :+
+    eor #$FF
+    clc
+    adc #$F9
+:   clc
+    adc ZP_0A
+    phy
+    jsr put_objects
+    ply
+    lda ZP_0C               ; (the NES offset, wrapping at 256)
+    clc
+    adc #4
+    sta ZP_0C
+    jsr nat_x
+    dec ZP_0B
+    bne @piece
+    ldx ZP_0C
+    plp
+    rtl
+.endproc
+
+; draw_objects' end: NES sprites from offset zp_1B on hidden, zp_0C + 1 of
+; them (at least one), the offset wrapping at 256; zp_0C ends at $FF and X
+; past the last
+.proc rt_hide_rest
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    lda ZP_1B
+    sta dp_y                ; (the NES offset)
+    jsr nat_begin
+:   lda #$F0
+    sta f:RT_OAM + 1,x
+    sta f:RT_OAM + 5,x
+    lda dp_y
+    clc
+    adc #4
+    sta dp_y
+    jsr nat_x
+    dec ZP_0C
+    bpl :-
+    ldx dp_y
+    plp
+    lda #$F4
+    rtl
+.endproc
+
+; draw_metasprite_oam's caller's end (bank 12): from NES offset zp_0C to the
+; end of the page hidden; X ends at 0
+.proc rt_hide_to_end
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    lda ZP_0C
+    sta dp_y
+    jsr nat_begin
+:   lda #$F0
+    sta f:RT_OAM + 1,x
+    sta f:RT_OAM + 5,x
+    lda dp_y
+    clc
+    adc #4
+    sta dp_y
+    beq :+
+    jsr nat_x
+    bra :-
+:
+    plp
+    .i8
+    ldx #0
+    lda #$F4
+    rtl
+    .i16
 .endproc
