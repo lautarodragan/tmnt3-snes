@@ -85,20 +85,67 @@ def main(argv):
     ap.add_argument("end", type=int)
     ap.add_argument("--top", type=int, default=40)
     ap.add_argument("--sfc", default=os.path.join(ROOT, "build", "tmnt3-snes.sfc"))
+    ap.add_argument("--verify", action="store_true",
+                    help="a VERIFY build (tools/snes/bench.py builds it), the RNG fed by logic frame")
+    ap.add_argument("--play", help="a play of tools/emu/plays.py: START and END count emulated "
+                    "frames from when its stage is playing")
     args = ap.parse_args(argv)
     from tools.emu import snes
     from tools.snes.views import read_views
     views, _ = read_views()
+    feed = None
+    if args.verify:
+        import tempfile
+        from tools.snes import bench
+        _, args.sfc = bench.verify_roms(tempfile.mkdtemp())
     c = snes.Console(args.sfc)
+    if args.verify:
+        feed = bench.feeder(c)
+        run1 = c.run
+
+        def run_fed(m=1):
+            for _ in range(m):
+                run1(1)
+                feed()
+        c.run = run_fed
     L = c.lib
     L.retro_prof_cycles.restype = ctypes.POINTER(ctypes.c_uint32)
     L.retro_prof_counts.restype = ctypes.POINTER(ctypes.c_uint32)
-    c.run(args.start)
-    L.retro_prof_enable(1)
-    L.retro_prof_clear()
     n = args.end - args.start
-    c.run(n)
-    L.retro_prof_enable(0)
+    if args.play:
+        from tools.emu import game, plays, sync
+        p0 = plays.PLAYS[args.play]
+        p = plays.Play(p0.name, p0.stage, 10 ** 6, p0.seed, players=p0.players, menu=p0.menu,
+                       aim=p0.aim, scroll=p0.scroll)
+        state = {"t": None}
+
+        class Done(Exception):
+            pass
+
+        def on_frame(cc):
+            if state["t"] is None:
+                if cc.peek(game.PLAY_STATE) == game.PLAY_STATE_PLAYING and cc.peek(game.GAME_MODE) == 6:
+                    state["t"] = 0
+                return
+            state["t"] += 1
+            if state["t"] == args.start:
+                L.retro_prof_enable(1)
+                L.retro_prof_clear()
+            elif state["t"] == args.end:
+                L.retro_prof_enable(0)
+                raise Done()
+        try:
+            for _ in plays.run(c, p, every=10 ** 9, on_frame=on_frame,
+                               start=lambda cc, stage, players, menu: sync.start_game(cc, stage, players, menu)):
+                pass
+        except Done:
+            pass
+    else:
+        c.run(args.start)
+        L.retro_prof_enable(1)
+        L.retro_prof_clear()
+        c.run(n)
+        L.retro_prof_enable(0)
     cyc = L.retro_prof_cycles()
     cnt = L.retro_prof_counts()
     import numpy as np

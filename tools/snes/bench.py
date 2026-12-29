@@ -1,0 +1,206 @@
+"""Frame time of the SNES port against the NES: how many emulated frames
+each takes for the same game work, in four stretches.
+
+    python3 -m tools.snes.bench [intro attract stage2 stage2_2p] [--frames N]
+
+  intro      power-on to the title menu (GAME_MODE 2, submode 3)
+  attract    the attract demo: N logic frames from its start
+  stage2     stage 2 in 1 player (plays.py's script), N logic frames
+  stage2_2p  the same in 2 players
+
+For each: emulated frames on the NES (Mesen) and on the SNES (snes9x) for
+the same logic frames, the SNES's lag (frames without a new logic frame),
+the runtime's vblank counters (overruns: a flush ended after the vblank;
+deferred: a frame left work for the next), and the SNES CPU's work per
+logic frame (snes9x's profiler: all the cycles but the game's idle loop),
+in percent of a frame (262 lines of 1364 master cycles): the robust number,
+as the plays go their own way on each machine once their timing differs.
+Under 100% on average is needed for no lag (the NES: 77% in stage 2 2P's
+on-time frames, docs/profile-stage2.md).
+"""
+import argparse
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+
+from tools.emu import game, plays, sync  # noqa: E402
+
+SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
+
+
+def verify_roms(tmp):
+    """(NES ROM, SNES ROM) of the VERIFY build (-D VERIFY: the RNG from the
+    harness's mailbox, tools/emu/sync.py), built into directory tmp from
+    src/ and the runtime of `make snes`."""
+    import subprocess
+
+    def run(*cmd):
+        subprocess.check_call(cmd, cwd=ROOT)
+    o = os.path.join(tmp, "n.o")
+    nes = os.path.join(tmp, "verify.nes")
+    run("ca65", "-I", "src", "--bin-include-dir", "assets", "-D", "VERIFY", "-o", o, "src/main.asm")
+    run("ld65", "-C", "src/tmnt3.cfg", "-o", nes, o)
+    o = os.path.join(tmp, "s.o")
+    prg = os.path.join(tmp, "program.nes")
+    sfc = os.path.join(tmp, "verify.sfc")
+    run("ca65", "-I", "src", "--bin-include-dir", "assets", "-D", "SNES", "-D", "VERIFY",
+        "-I", "build/snes", "-I", "snes", "-o", o, "src/main.asm")
+    run("ld65", "-C", "snes/program.cfg", "-o", prg, o)
+    run(sys.executable, "-m", "tools.snes.mkrom", "--prg", prg, "--views", "snes/views.txt",
+        "--runtime", "build/snes/runtime.bin", "--layout", "build/snes/layout.json",
+        "--out", sfc, "--map", os.path.join(tmp, "views.map"))
+    return nes, sfc
+
+
+def feeder(c):
+    """A function to call after every emulated frame: writes the VERIFY
+    mailbox with sync.rng_value(i) for the next logic frame i."""
+    address, _ = sync.mailbox_address(c)
+    st = [0, c.peek(game.GAME_FRAME)]
+
+    def feed():
+        now = c.peek(game.GAME_FRAME)
+        if now != st[1]:
+            st[1] = now
+            st[0] += 1
+        sync.rng_mailbox(c, sync.rng_value(st[0]), address)
+    feed()
+    return feed
+
+
+def labels():
+    out = {}
+    for line in open(os.path.join(ROOT, "build", "tmnt3-snes.lbl")):
+        t = line.split()
+        out[t[2].lstrip(".")] = int(t[1], 16)
+    return out
+
+
+class Counter:
+    """Emulated frames and logic frames (GAME_FRAME changes) of a console."""
+
+    def __init__(self, c):
+        self.c = c
+        self.frames = 0
+        self.logic = 0
+        self.last = c.peek(game.GAME_FRAME)
+
+    def step(self, n=1):
+        for _ in range(n):
+            self.c.run(1)
+            if self.c.feed:
+                self.c.feed()
+            self.frames += 1
+            g = self.c.peek(game.GAME_FRAME)
+            if g != self.last:
+                self.last = g
+                self.logic += 1
+
+    def until_logic(self, n, limit):
+        start = self.logic
+        while self.logic - start < n and self.frames < limit:
+            self.step()
+
+
+def stretch(c, name, n, begin=lambda: None):
+    """(emulated frames, logic frames) of stretch `name` on console c;
+    begin() is called where the counting starts."""
+    k = Counter(c)
+    if name == "intro":
+        while (c.peek(game.GAME_MODE), c.peek(0x21)) != (2, 3) and k.frames < 20000:
+            k.step()
+        return k.frames, k.logic
+    if name == "attract":
+        while c.peek(game.GAME_MODE) != 3 and k.frames < 20000:
+            k.step()
+        begin()
+        k = Counter(c)
+        k.until_logic(n, 30 * n)
+        return k.frames, k.logic
+    play = plays.PLAYS[name]
+    p = plays.Play(play.name, play.stage, n, play.seed, players=play.players, menu=play.menu,
+                   aim=play.aim, scroll=play.scroll)
+    marks = {}
+
+    def on_frame(cc):
+        if "start" not in marks and cc.peek(game.PLAY_STATE) == game.PLAY_STATE_PLAYING \
+                and cc.peek(game.GAME_MODE) == 6:
+            marks["start"] = (counter.frames, counter.logic)
+            begin()
+        counter.step(0)
+
+    counter = Counter(c)
+    run1 = c.run
+
+    def run(m=1):
+        for _ in range(m):
+            run1(1)
+            if c.feed:
+                c.feed()
+            counter.frames += 1
+            g = c.peek(game.GAME_FRAME)
+            if g != counter.last:
+                counter.last = g
+                counter.logic += 1
+    c.run = run
+    for _ in plays.run(c, p, every=10 ** 9, on_frame=on_frame,
+                       start=lambda cc, stage, players, menu: sync.start_game(cc, stage, players, menu)):
+        pass
+    c.run = run1
+    f0, l0 = marks.get("start", (0, 0))
+    return counter.frames - f0, counter.logic - l0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("stretches", nargs="*", default=["intro", "attract", "stage2", "stage2_2p"])
+    ap.add_argument("--frames", type=int, default=1500)
+    ap.add_argument("--no-verify", action="store_true",
+                    help="the normal builds (the RNG, and so the plays, then depend on timing)")
+    args = ap.parse_args(argv)
+    import tempfile
+    from tools.emu import retro, snes
+    from tools.emu.rom import rom_path
+    tmp = tempfile.mkdtemp()
+    if args.no_verify:
+        nes_rom, sfc = rom_path(), SFC
+    else:
+        nes_rom, sfc = verify_roms(tmp)
+    import ctypes
+    import numpy as np
+    from tools.snes import profile
+    lb = labels()
+    prog = profile.program_labels()
+    idle = [a for a, n in prog[31] if n == "reset_handler"][0]
+    nxt = min(a for a, n in prog[31] if a > idle)
+    idle_lo, idle_hi = 0xE000 + idle, 0xE000 + nxt
+    print("%-10s %8s %8s %8s %8s %7s %9s %9s %10s" % ("stretch", "logic", "NES fr", "SNES fr", "SNES/NES",
+                                                        "lag%", "overruns", "deferred", "work/logic"))
+    for name in args.stretches:
+        n = retro.Console(nes_rom)
+        n.feed = None if args.no_verify else feeder(n)
+        nf, nl = stretch(n, name, args.frames)
+        n.close()
+        s = snes.Console(sfc)
+        s.feed = None if args.no_verify else feeder(s)
+        L = s.lib
+        L.retro_prof_cycles.restype = ctypes.POINTER(ctypes.c_uint32)
+        L.retro_prof_enable(1)
+        L.retro_prof_clear()
+        sf, sl = stretch(s, name, args.frames, begin=L.retro_prof_clear)
+        cy = np.ctypeslib.as_array(L.retro_prof_cycles(), shape=(1 << 24,))
+        total = int(cy.sum())
+        idle_c = sum(int(cy[(b << 16) | idle_lo:(b << 16) | idle_hi].sum()) for b in range(0x80, 0x91))
+        work = 100.0 * (total - idle_c) / max(1, sl) / (262 * 1364)
+        over = int.from_bytes(s.ram(lb["rt_vblank_overruns"] & 0x1FFFF, 2), "little")
+        defer = int.from_bytes(s.ram(lb["rt_vblank_deferred"] & 0x1FFFF, 2), "little")
+        s.close()
+        print("%-10s %8d %8d %8d %8.2f %6.1f%% %9d %9d %9.1f%%" % (
+            name, sl, nf, sf, sf / max(1, nf), 100.0 * (sf - sl) / max(1, sf), over, defer, work), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
