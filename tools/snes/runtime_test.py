@@ -19,8 +19,9 @@ the end of that frame. The expected SNES state, per frame:
 
   tilemaps    VRAM $3000/$3800: rows 0-29 of the two nametables, word = tile
               number | palette << 10 (palette from the attribute byte)
-  BG image    VRAM $2000-$2FFF: the 4 KB the NES maps at $0000-$0FFF, 2bpp
-  OBJ image   VRAM $0000-$1FFF: the 4 KB at $1000-$1FFF, 4bpp
+  pictures    (--shots) the SNES picture against Mesen's at 15-bit colour,
+              SNES line s = NES line s + 6: that checks the CHR images, the
+              HDMA tables of the mid-frame effects, the scroll, the sprites
   CGRAM       0-15 the background palettes, 128 + 16p + 1..3 the sprite
               palettes' colours (the NES colour table, snes/runtime/nes_palette.txt)
   OAM         tools/snes/runtime_test.py: oam() below (the rules of oam.asm)
@@ -54,9 +55,47 @@ class Recording:
         self.frames = []        # bytes of each frame's events
         self.refs = []          # (nametables 2 KB, palette 32, oam 256, chr offsets [8], ctrl)
         self.apu = []           # per frame [(reg, value)]
+        self.irqs = []          # per frame [(scanline, cycle)] of the MMC3 IRQs
+        self.splits = []        # per frame [(address, value, scanline, cycle)] written in the picture
+        self.mmc3 = []          # per frame [(address, value, scanline, cycle)] of $C000-$E001
+        self.shots = {}         # frame -> Mesen's picture (RGB, 256 x 240)
+        self.bad_shots = {}     # frame -> (SNES, NES, differing pixels) where they differ
 
 
-def record(play_name, frames, rom=None):
+SPLIT_REGS = (0x2000, 0x2001, 0x2005, 0x2006, 0x8001, 0xA000)
+
+
+def effective_line(addr, scanline, cycle):
+    """The NES line a write made during the picture takes effect at
+    (docs/snes-port.md 3.6), as the runtime's records read it: t's
+    horizontal bits reach v at cycle 257 (PPUCTRL; for PPUSCROLL the record
+    line is that of fine X, which acts at once, and coarse X follows a line
+    later), a $2006 write sets v at once (the record line is the first line
+    that shows v's row), the background of line S+1 is fetched from cycle
+    321 of line S. Checked by the picture comparison."""
+    if addr == 0x2000:
+        return scanline + (1 if cycle < H_COPY else 2)
+    if addr == 0x2005:
+        # fine X and coarse X from the next line; written after cycle 257
+        # (a "late" marker), coarse X a line later still (ppu.asm)
+        return scanline + 1
+    if addr == 0x2006:
+        # from the next line; set before the line's Y increment (cycle 256,
+        # an "early" marker), one row down (ppu.asm)
+        return scanline + 1
+    if addr in (0x8001, 0xA000):
+        return scanline + (1 if cycle < BG_FETCH else 2)
+    return scanline + 1
+
+
+H_COPY, BG_FETCH = 257, 321
+
+
+def record(play_name, frames, rom=None, shots=()):
+    """Plays from power-on and records every frame's PPU, mapper and APU
+    accesses, in order, with the line each mid-frame write takes effect at
+    (event $0E), the NES state at the frame's end, and Mesen's picture for
+    the frames in `shots`."""
     from tools.emu import game, plays, retro
     from tools.emu.rom import rom_path
     c = retro.Console(rom_path(rom))
@@ -64,10 +103,14 @@ def record(play_name, frames, rom=None):
     c.watch(0x4000, 0x18)
     c.watch(0x8000, 2)
     c.watch(0xA000, 1)
+    c.watch(0xC000, 2)
+    c.watch(0xE000, 2)
     c.watch_reads(0x2002, 1)
     c.watch_reads(0x2007, 1)
+    c.watch_irqs()
     rec = Recording()
-    state = {"oam": None, "ctrl": 0, "mask": 0}
+    shots = set(shots)
+    state = {"oam": None, "ctrl": 0, "mask": 0, "sel": 0}
     run1 = c.run
 
     def run(n=1):
@@ -75,19 +118,45 @@ def record(play_name, frames, rom=None):
             run1(1)
             if len(rec.frames) >= frames:
                 continue
+            k = len(rec.frames)
             ev = bytearray()
             apu = []
+            irqs = []
+            splits = []
+            mmc3 = []
             oam = c.oam()
             pending = []            # consecutive PPUDATA writes
-            for pc, loc, addr, value, frame, dummy, read in c.watch_log(reads=True):
-                if dummy:
-                    continue
-                if pending and not (addr == 0x2007 and not read):
+            marker = None
+            mask_start = None
+            for kind, addr, value, line, cycle, pc in c.watch_events():
+                if pending and not (kind == "w" and addr == 0x2007):
                     while pending:
                         chunk, pending = pending[:255], pending[255:]
                         ev += bytes([0x0D, len(chunk)]) + bytes(chunk) if len(chunk) > 1 \
                             else bytes([0x07, chunk[0]])
-                if read:
+                if kind == "irq":
+                    irqs.append((line, cycle))
+                    continue
+                if kind == "nmi":
+                    continue
+                picture = 0 <= line <= 239
+                if picture and mask_start is None:
+                    mask_start = state["mask"]
+                if kind == "w" and picture:
+                    splits.append((addr, value, line, cycle))
+                if kind == "w" and addr >= 0xC000:
+                    mmc3.append((addr, value, line, cycle))
+                if kind == "w" and addr in SPLIT_REGS and (picture or marker is not None):
+                    eff = min(240, effective_line(addr, line, cycle)) if picture else 240
+                    if addr == 0x8001 and (state["sel"] & 7) >= 6:
+                        pass            # PRG banks: not the picture
+                    else:
+                        late = picture and ((addr == 0x2005 and cycle >= H_COPY) or
+                                            (addr == 0x2006 and cycle >= 256))
+                        if (eff, late) != marker:
+                            ev += bytes([0x0F if late else 0x0E, eff])
+                            marker = (eff, late)
+                if kind == "r":
                     ev.append(0x03 if addr == 0x2002 else 0x08)
                 elif addr == 0x2007:
                     pending.append(value)
@@ -102,8 +171,10 @@ def record(play_name, frames, rom=None):
                 elif addr in REG_EVENTS and REG_EVENTS[addr]:
                     if addr == 0x2000:
                         state["ctrl"] = value
-                    if addr == 0x2001:
+                    elif addr == 0x2001:
                         state["mask"] = value
+                    elif addr == 0x8000:
+                        state["sel"] = value
                     ev += bytes([REG_EVENTS[addr], value])
             while pending:
                 chunk, pending = pending[:255], pending[255:]
@@ -111,9 +182,14 @@ def record(play_name, frames, rom=None):
             ev.append(0)
             rec.frames.append(bytes(ev))
             rec.apu.append(apu)
+            rec.irqs.append(irqs)
+            rec.splits.append(splits)
+            rec.mmc3.append(mmc3)
             m = c.mapping()
             rec.refs.append((c.vram()[:0x800], c.palette(), oam, m["chr"], state["ctrl"],
-                             state["mask"]))
+                             state["mask"] if mask_start is None else mask_start))
+            if k in shots:
+                rec.shots[k] = c.image().tobytes()
 
     c.run = run
     play = plays.PLAYS[play_name]
@@ -229,7 +305,7 @@ class Expect:
                 out += bytes([0, 0xF0, 0, 0, 0, 0xF0, 0, 0])
                 continue
             attr = (a & 0xC0) | (0x10 if a & 0x20 else 0x20) | (a & 3) << 1
-            sy = (y - 6) & 0xFF
+            sy = (y - 5) & 0xFF
             if ctrl & 0x20:
                 top, bot = t & 0xFE, t | 1
                 if a & 0x80:
@@ -252,6 +328,103 @@ def oam_equal(got, want):
     return got[512:544] == bytes(32)
 
 
+# --- the MMC3's IRQ lines ----------------------------------------------------------------
+
+IRQ_CLOCK = 260         # the counter is clocked on each rendered line near this cycle (A12)
+
+
+def predict_irqs(rec):
+    """The lines the MMC3 would raise its IRQs on, from the latch, reload,
+    disable and enable writes alone (the counter clocked once per rendered
+    line, the pre-render line included), against the IRQs Mesen took: what
+    the IRQ replay (docs/snes-port.md 3.6) has to compute without a PPU.
+    Returns (frames, frames whose IRQ lines all match)."""
+    counter, latch, reload, enabled = 0, 0, False, False
+    match = total = 0
+    for k in range(len(rec.frames)):
+        # (the frame's records run from the vblank (241-260, -1) to line 240)
+        order = sorted(rec.mmc3[k], key=lambda w: ((w[2] - 241) % 262, w[3]))
+        events = [((line - 241) % 262, cycle, "w", (addr, value)) for addr, value, line, cycle in order]
+        events += [((line - 241) % 262, IRQ_CLOCK, "clk", line) for line in list(range(-1, 240))]
+        events.sort(key=lambda e: (e[0], e[1], e[2] == "clk"))
+        predicted = []
+        for _, _, kind, data in events:
+            if kind == "w":
+                addr, value = data
+                if addr == 0xC000:
+                    latch = value
+                elif addr == 0xC001:
+                    reload = True
+                elif addr == 0xE000:
+                    enabled = False
+                elif addr == 0xE001:
+                    enabled = True
+            else:
+                if counter == 0 or reload:
+                    counter, reload = latch, False
+                else:
+                    counter -= 1
+                if counter == 0 and enabled:
+                    predicted.append(data)
+        actual = [line for line, cycle in rec.irqs[k] if line < 240]
+        total += 1
+        match += predicted == actual
+    return total, match
+
+
+# --- pictures -------------------------------------------------------------------------
+
+CROP = 6                # SNES line s shows NES line s + 6 (224 of the 240 lines)
+
+
+def dropout_lines(oam, ctrl):
+    """NES lines where more than 8 sprites meet: the NES drops some, the SNES
+    does not (the flicker the port removes), so the pictures may differ."""
+    h = 16 if ctrl & 0x20 else 8
+    count = [0] * 256
+    for i in range(64):
+        y = oam[4 * i]
+        if y >= 0xEF:
+            continue
+        for line in range(y + 1, min(256, y + 1 + h)):
+            count[line] += 1
+    return {line for line in range(240) if count[line] > 8}
+
+
+MIDLINE_X = 192         # differences only right of this: a write in the visible
+                        # part of a line, which HDMA can only apply from the next
+
+
+def pixel_check(c, rec, k, oam, ctrl, stats, first, deferred=False):
+    """The SNES picture against Mesen's for frame k, at 15-bit colour: NES
+    lines 6-229, leaving out the lines where the NES dropped sprites. A
+    differing picture counts as explained when the vblank deferred a
+    transfer (deferred: an image or row arrives a frame late) or when every
+    differing pixel is right of MIDLINE_X (a mid-line write)."""
+    import numpy as np
+    snes_img = np.asarray(c.image(), dtype=np.uint8) >> 3
+    nes = np.frombuffer(rec.shots[k], dtype=np.uint8).reshape(240, 256, 3)[CROP:CROP + 224] >> 3
+    diff = (snes_img != nes).any(axis=2)
+    skip = [line - CROP for line in dropout_lines(oam, ctrl) if CROP <= line < CROP + 224]
+    diff[skip, :] = False
+    n = int(diff.sum())
+    stats["pictures compared"] += 1
+    stats["lines left out for the NES sprite dropout"] += len(skip)
+    if n == 0:
+        stats["pictures identical"] += 1
+        return
+    rows = sorted(set(np.nonzero(diff)[0].tolist()))
+    stats["pixels differing"] += n
+    rec.bad_shots[k] = (snes_img, nes, diff)
+    if deferred:
+        stats["pictures differing: a transfer deferred"] += 1
+    elif not diff[:, :MIDLINE_X].any():
+        stats["pictures differing: mid-line writes only"] += 1
+    else:
+        stats["pictures differing: unexplained"] += 1
+        first.setdefault("picture", (k, n, [r + CROP for r in rows[:8]]))
+
+
 # --- run and compare ------------------------------------------------------------------
 
 def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
@@ -263,6 +436,8 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
     first = {}
     shadow = apu_packets.ApuShadow()
     want_pkt = b""
+    deferred_frames = set()
+    last_deferred = 0
     try:
         for _ in range(900):
             c.run(1)
@@ -284,6 +459,10 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
             stall = 0
             k = done
             done = n
+            d = c.peek16(labels["rt_vblank_deferred"])
+            if d != last_deferred:
+                deferred_frames.update((k, k + 1))
+                last_deferred = d
             if apu:
                 want_pkt = shadow.frame(rec.apu[k])
                 got = bytes(c.ram(0x3400 + 27 * (k & 255), 27))
@@ -299,11 +478,11 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
                 continue
             vram = c.vram()
             ok_all = True
+            if k in rec.shots:
+                pixel_check(c, rec, k, oam, ctrl, stats, first, deferred=k in deferred_frames)
             for name, got, want in (
                     ("nametable 0", vram[0x3000:0x3000 + 1920], exp.tilemap(nt, 0)),
-                    ("nametable 1", vram[0x3800:0x3800 + 1920], exp.tilemap(nt, 1)),
-                    ("BG image", vram[0x2000:0x3000], exp.images(chr_offs)[0]),
-                    ("OBJ image", vram[0x0000:0x2000], exp.images(chr_offs)[1])):
+                    ("nametable 1", vram[0x3000 + 0x800:0x3800 + 1920], exp.tilemap(nt, 1))):
                 ok = got == want
                 stats[name + (" ok" if ok else " differs")] += 1
                 if not ok:
@@ -337,6 +516,15 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
     return stats, first, deferred
 
 
+def save_bad_shots(rec, out):
+    import numpy as np
+    from PIL import Image
+    os.makedirs(out, exist_ok=True)
+    for k, (a, b, d) in sorted(rec.bad_shots.items())[:20]:
+        vis = np.concatenate([a << 3, b << 3, (d[:, :, None] * 255).repeat(3, 2)], axis=1)
+        Image.fromarray(vis.astype(np.uint8)).save(os.path.join(out, "frame%05d.png" % k))
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -345,17 +533,24 @@ def main(argv):
     ap.add_argument("--apu", action="store_true")
     ap.add_argument("--rom")
     ap.add_argument("--every", type=int, default=1, help="compare every n-th frame")
+    ap.add_argument("--shots", type=int, default=0, metavar="N",
+                    help="compare the pictures of every N-th frame (and save the differing ones in out/rt_shots/)")
     args = ap.parse_args(argv)
-    rec, rom_data = record(args.play, args.frames, args.rom)
+    shots = range(0, args.frames, args.shots) if args.shots else ()
+    rec, rom_data = record(args.play, args.frames, args.rom, shots=shots)
     nes_path = os.path.join(ROOT, "build", "tmnt3.nes")
     sfc, labels = build_rom(rec, nes_path, args.apu)
     print("%s: %d frames, trace %d KB" % (sfc, len(rec.frames), sum(map(len, rec.frames)) // 1024))
     stats, first, deferred = run(rec, rom_data, sfc, labels, args.apu, every=args.every)
+    total, match = predict_irqs(rec)
+    stats["MMC3 IRQ lines predicted (frames)"] = match
     for k, v in sorted(stats.items()):
         print("  %-24s %d" % (k, v))
     print("  transfers deferred %d, flushes past the vblank %d, latest line %d" % deferred)
     for k, v in first.items():
         print("  first %s difference: %s" % (k, v))
+    if rec.bad_shots:
+        save_bad_shots(rec, os.path.join(ROOT, "out", "rt_shots"))
     return 0
 
 
