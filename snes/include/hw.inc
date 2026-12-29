@@ -71,7 +71,13 @@
 ; the rest $40 as the NES's open bus gives: SNES $4017 reads bits 2-4 set)
 .macro HW_JOY_STUBS
 hw_joy1_read:
-    lda JOY1
+    bit rt_nmi_writes       ; (the NMI handler's first joypad read ends its vblank
+    bpl :+                  ; part: the frame's IRQs may come, rt_irq_vblank_done)
+    php
+    sei
+    jsl rt_irq_vblank_done
+    plp
+:   lda JOY1
     and #$03
     ora #$40
     rts

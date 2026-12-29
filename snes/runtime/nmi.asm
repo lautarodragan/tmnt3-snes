@@ -23,8 +23,8 @@
 
 .export rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_frame
-.import rt_ctrl, rt_views_on, rt_view_bank, rt_prg
-.import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes
+.import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count
+.import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
 
 .segment "BSS"
 rt_game_on:     .res 1
@@ -179,11 +179,22 @@ nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi
     beq :+
     jsl rt_irq_frame
     lda end_pending
-    beq :+
+    beq @drop
     stz end_pending
     TLOG 7
     jsl rt_frame_end
     TLOG 8
+    bra :+
+@drop:
+    ; records with no rt_frame_end to take them: a lagging frame's IRQs (its
+    ; NES NMI handler is still running). They would pile up frame after
+    ; frame: dropped (the NES shows that frame's picture again)
+    stz rt_split_on
+    rep #$20
+    .a16
+    stz rt_split_count
+    sep #$20
+    .a8
 :   lda rt_game_on
     beq done
     lda rt_ctrl
@@ -192,16 +203,12 @@ nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi
     sta rt_nmi_vec + 2
     pha
     plb                     ; the data bank on the view, as the game expects
-    lda rt_nmi_depth
-    cmp #2
-    bcs :+                  ; (a lagging frame's: in the outer one's frame)
-    lda #1
+    lda #$80                ; (its vblank part: irq.asm, rt_nmi_writes)
     sta rt_nmi_writes
-:   CALL_NES rt_nmi_vec, nmi_back
+    CALL_NES rt_nmi_vec, nmi_back
     sep #$20
     .a8
-    lda #0
-    sta f:rt_nmi_writes
+    jsl rt_irq_vblank_done  ; (if the handler did not read the joypads)
     TLOG 2
     lda f:rt_nmi_depth
     cmp #2

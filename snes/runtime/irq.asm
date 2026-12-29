@@ -40,8 +40,8 @@
 .include "rt.inc"
 
 .export rt_mmc3_irq_C000, rt_mmc3_irq_C001, rt_mmc3_irq_E000, rt_mmc3_irq_E001
-.export rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
-.export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, irq_cnt, irq_clk, site_want, site_next, irq_tmp
+.export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
+.export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, site_want, irq_tmp
 .import rt_split_line, rt_split_line_late, rt_view_bank, rt_irq_end, rt_nmi_deferred, rt_nmitimen
 
 VTIMEL  = $4209
@@ -64,8 +64,9 @@ irq_cnt:        .res 1      ; the counter after the last clock
 irq_clk:        .res 2      ; the last NES line clocked (-2: none yet this frame)
 rt_irq_line:    .res 2      ; the NES line of the next IRQ, or NONE
 rt_in_irq:      .res 1      ; $80 in the game's IRQ handler (the stubs test bit 7)
-rt_nmi_writes:  .res 1      ; the game's NMI handler runs and no IRQ came yet: its MMC3
-                            ; IRQ writes are the vblank's (set by nmi.asm)
+rt_nmi_writes:  .res 1      ; $80: the game's NMI handler is in its vblank part (from its
+                            ; start, nmi.asm, to its joypad read, src/hw.inc): its MMC3
+                            ; IRQ writes are the vblank's, and no IRQ comes meanwhile
 irq_cur:        .res 2      ; its IRQ's line
 rt_irq_count:   .res 2      ; game IRQs run (tests)
 rt_irq_hw:      .res 2      ; SNES timer IRQs taken (tests)
@@ -76,7 +77,9 @@ irq_a:          .res 2      ; (GLUE_ENTER / GLUE_LEAVE's words)
 irq_s:          .res 2
 irq_x:          .res 2
 site_want:      .res 2      ; rt_site: the address looked for
-site_next:      .res 2      ;   the last one found (byte offset)
+site_lo:        .res 2      ;   the binary search's range and middle
+site_hi:        .res 2
+site_mid:       .res 2
 
 .segment "CODE"
 
@@ -84,14 +87,77 @@ site_next:      .res 2      ;   the last one found (byte offset)
 
 .proc rt_irq_init
     php
-    rep #$20
+    rep #$30
     .a16
+    .i16
     lda #NONE
     sta f:rt_irq_line
     lda #$FFFE
     sta f:irq_clk
+    ; the site table hashed: slot (address ^ address >> 7) & $FF, the next
+    ; free one on a collision (256 slots for at most 255 sites)
+    ldx #0
+    lda #0
+:   sta f:RT_SITE_HASH,x
+    inx
+    inx
+    cpx #1024
+    bne :-
+    lda f:SITES
+    and #$00FF
+    beq @done
+    sta f:site_hi           ; (entries left)
+    ldy #0                  ; the entry's offset
+@entry:
+    tyx
+    lda f:SITES + 1,x
+    sta f:site_want
+    jsr site_hash           ; X = the slot
+@probe:
+    lda f:RT_SITE_HASH,x
+    beq @free
+    txa
+    clc
+    adc #4
+    and #$03FC
+    tax
+    bra @probe
+@free:
+    lda f:site_want
+    sta f:RT_SITE_HASH,x
+    phx
+    tyx
+    lda f:SITES + 3,x       ; delta, late
+    plx
+    sta f:RT_SITE_HASH + 2,x
+    tya
+    clc
+    adc #4
+    tay
+    lda f:site_hi
+    dec a
+    sta f:site_hi
+    bne @entry
+@done:
     plp
     rtl
+.endproc
+
+; A (16) = a site's address: X = its slot's offset in RT_SITE_HASH
+.proc site_hash
+    .a16
+    .i16
+    pha
+    asl                     ; (address >> 7: the high byte and bit 7, shifted)
+    xba
+    and #$00FF
+    eor 1,s
+    and #$00FF
+    asl
+    asl
+    tax
+    pla
+    rts
 .endproc
 
 .macro IRQ_ENTER
@@ -400,7 +466,14 @@ site_next:      .res 2      ;   the last one found (byte offset)
 .proc schedule
     .a8
     .i16
-    jsr next_line
+    bit rt_nmi_writes       ; the NES NMI handler's vblank part: no IRQ yet
+    bpl :+
+    lda rt_nmitimen
+    and #$DF
+    sta rt_nmitimen
+    sta f:NMITIMEN
+    rts
+:   jsr next_line
     jsr target_pos
     rep #$20
     .a16
@@ -562,6 +635,8 @@ site_next:      .res 2      ;   the last one found (byte offset)
     lda #$80
     pha
     plb
+    bit rt_nmi_writes       ; (the NES NMI handler's vblank part: later)
+    bmi @arm
     jsr target_pos          ; the game's IRQ, if its line has come
     rep #$20
     .a16
@@ -652,9 +727,8 @@ site_next:      .res 2      ;   the last one found (byte offset)
 ; --- the picture writes' lines ----------------------------------------------------
 
 ; called by the stub of a picture write in an IRQ handler (JSL): 1-3,s our
-; return, 4,s the stub's P, 5-6,s the stub's JSR return: the site. The table is in
-; address order and a handler's sites come one after another: the search
-; starts at the last one found.
+; return, 4,s the stub's P, 5-6,s the stub's JSR return: the site, looked up
+; in the hashed table (rt_irq_init).
 .proc rt_site
     php
     rep #$30
@@ -667,40 +741,27 @@ site_next:      .res 2      ;   the last one found (byte offset)
     .a16
     lda 12,s                ; the site's JSR return address (after 7 bytes pushed here)
     sta f:site_want
-    lda f:SITES
-    and #$00FF
-    beq @default
-    tay                     ; entries to try
-    asl
-    asl
-    sta f:irq_tmp           ; the table's size in bytes
-    lda f:site_next
-    tax
+    jsr site_hash
 @find:
-    txa
-    cmp f:irq_tmp
-    bcc :+
-    ldx #0                  ; (round to the first)
-:   lda f:SITES + 1,x
+    lda f:RT_SITE_HASH,x
+    beq @default            ; an empty slot: not in the table
     cmp f:site_want
     beq @found
-    inx
-    inx
-    inx
-    inx
-    dey
-    bne @find
+    txa
+    clc
+    adc #4
+    and #$03FC
+    tax
+    bra @find
 @default:
     lda #1                  ; not in the table: the next line, not late
     ldx #0
     bra @line
 @found:
-    txa
-    sta f:site_next         ; (the next search starts here: the same site again, or the next)
-    lda f:SITES + 4,x       ; the late flag
+    lda f:RT_SITE_HASH + 3,x ; the late flag
     and #$00FF
     pha
-    lda f:SITES + 3,x       ; the delta
+    lda f:RT_SITE_HASH + 2,x ; the delta
     and #$00FF
     plx
 @line:
@@ -767,3 +828,118 @@ tlog_pos:       .res 1
     rtl
 .endproc
 .export rt_tlog, tlog_pos
+
+
+; --- for the SNES build's batched handlers (bank_1F.asm) ---------------------
+
+; A = delta: the following picture writes act at the IRQ's line + delta
+.proc rt_irq_mark
+    php
+    rep #$30
+    pha
+    and #$00FF
+    clc
+    adc f:irq_cur
+    cmp #240
+    bcc :+
+    lda #240
+:   sep #$20
+    jsl rt_split_line
+    rep #$30
+    pla
+    plp
+    rtl
+.endproc
+
+; the same, written after cycle 257 of the line before (rt_split_line_late)
+.proc rt_irq_mark_late
+    php
+    rep #$30
+    pha
+    and #$00FF
+    clc
+    adc f:irq_cur
+    cmp #240
+    bcc :+
+    lda #240
+:   sep #$20
+    jsl rt_split_line_late
+    rep #$30
+    pla
+    plp
+    rtl
+.endproc
+
+; in a handler: on to the IRQ the counter gives next (the latch + 1 lines
+; on), as if it had been taken; C set if that is past the picture
+.proc rt_irq_skip
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    phb
+    sep #$20
+    .a8
+    lda #$80
+    pha
+    plb
+    lda rt_irq_latch
+    rep #$20
+    .a16
+    and #$00FF
+    sec
+    adc irq_cur
+    cmp #240
+    bcs @past
+    sta irq_cur
+    sta irq_clk             ; (the counter clocked to that line: 0 there)
+    sep #$20
+    .a8
+    stz irq_cnt
+    stz rt_irq_reload
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    clc
+    rtl
+@past:
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    sec
+    rtl
+.endproc
+
+; the NES NMI handler's vblank part is over (its joypad read, src/hw.inc; or
+; its end): the frame's IRQs may come, the timer is set
+.proc rt_irq_vblank_done
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    phb
+    sep #$20
+    .a8
+    lda #$80
+    pha
+    plb
+    lda rt_nmi_writes
+    beq :+
+    stz rt_nmi_writes
+    jsr schedule
+:   rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    rtl
+.endproc

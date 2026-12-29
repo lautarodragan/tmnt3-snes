@@ -72,6 +72,7 @@ best:       .res 2
 chr_pend:   .res 1          ; bit 0: BG set changed, bit 1: OBJ set changed (emitted at the next line)
 pend_line:  .res 2
 sc_line:    .res 2
+we_ptr:     .res 2
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -623,7 +624,8 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     jmp set_channel
 .endproc
 
-; channel Y gets ch_new from NES line b_line on
+; channel Y gets ch_new from NES line b_line on (the hot path of the
+; picture: written out inline, write_entries for the long entries only)
 .proc set_channel
     .a8
     .i16
@@ -637,27 +639,89 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bpl :+
     lda #0
 :   cmp #SNES_LINES
-    bcs @done                   ; below the picture
-    sta sc_line
+    bcc :+
+    jmp @done                   ; below the picture
+:   sta sc_line
     tya
     asl
     tay                         ; word index
+    asl
+    tax                         ; 4 * channel: the pending data
     lda sc_line
     cmp ch_start,y
-    beq @replace
-    bcc @replace
-    ; the pending entry lasts until this line: write it, then start the new one
-    lda ch_new                  ; same data: nothing changes
-    jsr same_as_pending
-    beq @done
+    beq :+
+    bcs :++
+:   jmp @replace
+:   ; the same data: nothing changes
+    cpy #0
+    bne @one
+    lda ch_new + 2
+    eor ch_data + 2,x
+    sta we_ptr                  ; (scratch)
+    lda ch_new
+    eor ch_data,x
+    ora we_ptr
+    bra @cmp
+@one:
+    lda ch_new
+    eor ch_data,x
+    and #$00FF
+@cmp:
+    bne :+
+    jmp @done
+:
+    ; the pending entry lasts until this line: written (one entry when
+    ; under 128 lines, else write_entries), the new one starts
     lda sc_line
     sec
     sbc ch_start,y
+    cmp #128
+    bcs @long
+    sta b_tmp + 2
+    lda ch_ptr,y
+    clc
+    adc b_buf
+    sta we_ptr                  ; where the entry goes (bank $7E)
+    phx
+    tax
+    lda b_tmp + 2
+    sep #$20
+    .a8
+    sta f:$7E0000,x             ; line count
+    rep #$20
+    .a16
+    plx
+    lda ch_data,x               ; the data (a 1-byte channel's second byte is
+    phx                         ; overwritten by what follows)
+    ldx we_ptr
+    sta f:$7E0001,x
+    plx
+    cpy #0
+    bne @one_w
+    lda ch_data + 2,x
+    phx
+    ldx we_ptr
+    sta f:$7E0003,x
+    plx
+    lda #5
+    bra @adv
+@one_w:
+    lda #2
+@adv:
+    clc
+    adc ch_ptr,y
+    sta ch_ptr,y
+    bra @new
+@long:
     jsr write_entries
+@new:
     lda sc_line
     sta ch_start,y
 @replace:
-    jsr copy_new
+    lda ch_new
+    sta ch_data,x
+    lda ch_new + 2
+    sta ch_data + 2,x
 @done:
     sep #$20
     .a8

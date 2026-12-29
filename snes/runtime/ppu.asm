@@ -133,6 +133,194 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
 .endproc
 
 ; --- register writes ------------------------------------------------------------
+.ifndef RT_TEST
+; one band of irq_scroll_bands (stage 2's water; bank_1F.asm's SNES batch),
+; in an IRQ handler: A = X scroll, X = PPUCTRL, Y = the latch for the next
+; IRQ. What PPUCTRL, PPUSTATUS, the two PPUSCROLL writes and the latch write
+; do, with their records (at the IRQ's line + 2: the deltas of
+; snes/irq_sites.inc, PPUCTRL early, PPUSCROLL late) written here; then,
+; unless C is set at the call (the last band), the IRQ's line moves on to
+; the next band's (the latch + 1 lines on: the counter as if that IRQ had
+; been taken). Returns C set if that is past the picture.
+.import irq_cur, irq_clk, irq_cnt, rt_irq_latch, rt_irq_reload
+.export rt_band
+.proc rt_band
+    ENTER
+    sta rt_val
+    tya
+    sta f:rt_irq_latch
+    rep #$20
+    .a16
+    lda f:irq_cur
+    clc
+    adc #2
+    cmp #240
+    bcc :+
+    lda #240
+:   sep #$20
+    .a8
+    ldy rt_split_on - 1     ; (high byte)
+    cpy #$0100
+    bcs :+
+    jsl rt_split_line       ; the frame's first record: keeps the frame-start state
+:   sta rt_split_cur
+    lda #1
+    sta f:rt_split_late
+    ; PPUCTRL
+    txa
+    sta rt_ctrl
+    and #CTRL_INC32
+    beq :+
+    lda #32
+    bra :++
+:   lda #1
+:   sta rt_inc
+    stz rt_inc + 1
+    rep #$20
+    .a16
+    txa
+    and #$0003
+    xba
+    asl
+    asl
+    sta rt_tmp
+    lda rt_t
+    and #$F3FF
+    ora rt_tmp
+    sta rt_t
+    ; the records: kind 1 (the old X, the new nametable) and kind 6 (the
+    ; new fine X) at the line, kind 1 (all new) at the next
+    and #$0400              ; nametable bit 0 -> + 256
+    beq :+
+    lda #$0100
+:   sta rt_tmp
+    lda rt_split_count
+    cmp #512 - 3
+    bcs @state
+    asl
+    asl
+    tax
+    lda rt_t
+    and #$001F
+    asl
+    asl
+    asl
+    ora rt_tmp
+    sep #$20
+    .a8
+    ora rt_fine_x
+    rep #$20
+    .a16
+    sta f:RT_SPLITS + 2,x
+    lda rt_split_cur - 1    ; (the line in the high byte)
+    and #$FF00
+    xba
+    ora #$0100              ; kind 1
+    sta f:RT_SPLITS,x
+    ora #$0500              ; kind 6 (1 | 6 = 7: set it whole)
+    and #$F8FF
+    ora #$0600
+    sta f:RT_SPLITS + 4,x
+    lda rt_val
+    and #$0007
+    sta f:RT_SPLITS + 6,x
+    lda rt_split_cur
+    and #$00FF
+    inc a
+    ora #$0100
+    sta f:RT_SPLITS + 8,x
+    lda rt_val
+    and #$00FF
+    ora rt_tmp
+    sta f:RT_SPLITS + 10,x
+    lda rt_split_count
+    clc
+    adc #3
+    sta rt_split_count
+@state:
+    ; PPUSCROLL 1: coarse X, fine X; PPUSCROLL 2: fine Y, coarse Y
+    lda rt_val
+    and #$0007
+    sep #$20
+    .a8
+    sta rt_fine_x
+    rep #$20
+    .a16
+    lda rt_val
+    and #$00F8
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    lda rt_val
+    and #$0007
+    xba
+    asl
+    asl
+    asl
+    asl
+    ora rt_tmp
+    sta rt_tmp
+    lda rt_val
+    and #$00F8
+    asl
+    asl
+    ora rt_tmp
+    sta rt_tmp
+    lda rt_t
+    and #$8C00
+    ora rt_tmp
+    sta rt_t
+    sep #$20
+    .a8
+    stz rt_w
+    stz rt_vbl              ; (PPUSTATUS: the vblank flag read and cleared)
+    ; the next band's IRQ: the latch + 1 lines on (not after the last band,
+    ; C set at the call: the next IRQ, the status bar's, is the handler's)
+    lda 7,s                 ; (the caller's P, ENTER's PHP)
+    lsr
+    bcc :+
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    clc
+    rtl
+    .a8
+:   lda f:rt_irq_latch
+    rep #$20
+    .a16
+    and #$00FF
+    sec
+    adc f:irq_cur
+    cmp #240
+    bcs @past
+    sta f:irq_cur
+    sta f:irq_clk
+    sep #$20
+    .a8
+    lda #0
+    sta f:irq_cnt
+    sta f:rt_irq_reload
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    clc
+    rtl
+@past:
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    sec
+    rtl
+.endproc
+.endif
+
 .proc rt_ppu_write_2000
     ENTER
     sta rt_ctrl
@@ -913,6 +1101,12 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     LEAVE
 @switch:
     .a8
+    .i16
+    lda rt_val              ; the same bank again (the game remaps often): nothing
+    cmp rt_prg - 6,x
+    bne :+
+    LEAVE
+:   .a8
     .i16
     ; the register, the view and the return bank change together: an NMI in
     ; between would run the NES NMI handler (and its own bank switches) with
