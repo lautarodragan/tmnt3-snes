@@ -1,0 +1,66 @@
+diff --git a/libretro/libretro.cpp b/libretro/libretro.cpp
+index b7aaace..9795d98 100644
+--- a/libretro/libretro.cpp
++++ b/libretro/libretro.cpp
+@@ -2663,3 +2663,61 @@ void S9xAutoSaveSRAM()
+ {
+     return;
+ }
++
++/*****************************************************************************
++   Memory and register access for the tmnt3-disassembly harness
++   (cores/patches/snes9x-mem.patch; Python side: tools/emu/snes.py). Exported
++   through link.T like every retro_* symbol.
++
++     size_t retro_snes_read(int space, uint32_t addr, uint8_t *out, size_t len)
++            copies bytes of a space, without side effects; returns the count:
++            0 WRAM (128 KB), 1 VRAM (64 KB), 2 CGRAM (256 words, little
++            endian, 512 bytes), 3 OAM (544 bytes: 512 + the 32-byte high
++            table), 4 ROM (as loaded, header removed)
++     void   retro_snes_regs(uint32_t out[12])
++            PB:PC (24 bits), A, X, Y, S, D, DB, P, emulation flag,
++            scanline (V counter), cycle in the line (master clocks),
++            emulated frames
++*****************************************************************************/
++extern "C" RETRO_API size_t retro_snes_read(int space, uint32_t addr, uint8_t *out, size_t len)
++{
++    const uint8_t *base = NULL;
++    size_t size = 0;
++    uint8_t cg[512];
++    switch (space)
++    {
++        case 0: base = Memory.RAM; size = 0x20000; break;
++        case 1: base = Memory.VRAM; size = 0x10000; break;
++        case 2:
++            for (int i = 0; i < 256; i++)
++            {
++                cg[2 * i] = PPU.CGDATA[i] & 0xff;
++                cg[2 * i + 1] = PPU.CGDATA[i] >> 8;
++            }
++            base = cg; size = sizeof(cg);
++            break;
++        case 3: base = PPU.OAMData; size = sizeof(PPU.OAMData); break;
++        case 4: base = Memory.ROM; size = Memory.CalculatedSize; break;
++        default: return 0;
++    }
++    if (!base || addr >= size) return 0;
++    if (len > size - addr) len = size - addr;
++    memcpy(out, base + addr, len);
++    return len;
++}
++
++extern "C" RETRO_API void retro_snes_regs(uint32_t *out)
++{
++    out[0] = Registers.PC.xPBPC & 0xffffff;
++    out[1] = Registers.A.W;
++    out[2] = Registers.X.W;
++    out[3] = Registers.Y.W;
++    out[4] = Registers.S.W;
++    out[5] = Registers.D.W;
++    out[6] = Registers.DB;
++    out[7] = Registers.P.W & 0xff;
++    out[8] = CheckEmulation() ? 1 : 0;
++    out[9] = CPU.V_Counter;
++    out[10] = CPU.Cycles;
++    out[11] = IPPU.TotalEmulatedFrames;
++}
