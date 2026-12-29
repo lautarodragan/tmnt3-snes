@@ -42,6 +42,102 @@ oam_last:       .res 512    ; the page of each buffer's last DMA (direct page)
 
 .segment "CODE"
 
+; the dirty test of every sprite, unrolled: its 4 bytes against the page of
+; two DMAs before (last), 16 bits at a time, absolute; a changed one goes to
+; oam_one with X = its offset, Y = its objects in obuf
+.macro OAM_PASS last, obuf
+.repeat 64, i
+    .scope
+    lda a:$0200 + 4 * i
+    cmp a:.loword(last) + 4 * i
+    bne ch
+    lda a:$0202 + 4 * i
+    cmp a:.loword(last) + 4 * i + 2
+    beq nx
+ch: ldx #4 * i
+    ldy #.loword(obuf) + 8 * i
+    jsr oam_one
+nx:
+    .endscope
+.endrepeat
+.endmacro
+
+; a changed sprite (X: in the page, Y: its two objects; D: the last page,
+; data bank $7E, 16-bit A and index): its new tile or attributes converted
+; whole, else its position only
+.proc oam_one
+    .a16
+    .i16
+    lda a:$0201,x           ; tile, attributes as they were: only moved
+    cmp z:$01,x
+    bne oam_conv
+    lda a:$0200,x
+    sta z:$00,x
+    lda a:$0202,x
+    sta z:$02,x
+    sep #$20
+    .a8
+    lda a:$0203,x           ; X
+    sta a:$0000,y
+    sta a:$0004,y
+    jsr oam_y
+    rep #$20
+    .a16
+    rts
+.endproc
+
+.proc oam_conv
+    .a16
+    .i16
+    lda a:$0200,x
+    sta z:$00,x
+    lda a:$0202,x
+    sta z:$02,x
+    sep #$20
+    .a8
+    lda a:$0203,x           ; X
+    sta a:$0000,y
+    sta a:$0004,y
+    rep #$20
+    .a16
+    lda a:$0202,x           ; attributes
+    and #$00FF
+    phx
+    tax
+    sep #$20
+    .a8
+    lda f:oam_attr_tab,x
+    plx
+    sta a:$0003,y
+    sta a:$0007,y
+    lda oam_size
+    beq @small
+    lda a:$0201,x
+    and #$FE
+    sta oam_top
+    lda a:$0202,x
+    bmi @vflip
+    lda oam_top
+    sta a:$0002,y
+    inc a
+    sta a:$0006,y
+    bra @done
+@vflip:
+    lda oam_top
+    sta a:$0006,y
+    inc a
+    sta a:$0002,y
+    bra @done
+@small:
+    lda a:$0201,x
+    sta a:$0002,y
+@done:
+    jsr oam_y
+    rep #$20
+    .a16
+    rts
+.endproc
+
 ; A = the page (the game DMAs page 2: that page is the one read). The
 ; sprites alternate between two orders frame by frame (draw_objects), so the
 ; objects are built in two buffers in turn (RT_OAM, RT_OAM2; rt_oam_src for
@@ -86,115 +182,34 @@ RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
 :   stx oam_obase
     stx rt_oam_src
     tcd
-    ldx #0
     lda oam_all
     and #$00FF
-    beq @sprite
-    jmp @all
-@sprite:
-    lda a:$0200,x           ; Y, tile as they were
-    cmp z:$00,x
-    bne @changed
-    lda a:$0202,x           ; attributes, X
-    cmp z:$02,x
-    bne @changed
-@skip:
-    inx
-    inx
-    inx
-    inx
-    cpx #256
-    bne @sprite
-    jmp @end
-@changed:
-    lda a:$0201,x           ; tile, attributes as they were: only moved
-    cmp z:$01,x
-    bne @convert
-@move:                      ; only Y or X: the positions
-    lda a:$0200,x
-    sta z:$00,x
-    lda a:$0202,x
-    sta z:$02,x
+    beq :+
+    ldx #0                  ; every sprite
+all_loop:
     txa
     asl
     clc
     adc oam_obase
     tay
-    sep #$20
-    .a8
-    lda a:$0203,x           ; X
-    sta a:$0000,y
-    sta a:$0004,y
-    jsr oam_y
-    rep #$20
-    .a16
-    jmp @next
-@convert:
-    lda a:$0200,x
-    sta z:$00,x
-    lda a:$0202,x
-    sta z:$02,x
-    txa
-    asl
-    clc
-    adc oam_obase
-    tay                     ; Y = the two SNES objects (8 bytes)
-    sep #$20
-    .a8
-    lda a:$0203,x           ; X
-    sta a:$0000,y
-    sta a:$0004,y
-    rep #$20
-    .a16
-    lda a:$0202,x           ; attributes
-    and #$00FF
-    phx
-    tax
-    sep #$20
-    .a8
-    lda f:oam_attr_tab,x
-    plx
-    sta a:$0003,y
-    sta a:$0007,y
-    lda oam_size
-    beq @small
-    lda a:$0201,x
-    and #$FE
-    sta oam_top
-    lda a:$0202,x
-    bmi @vflip
-    lda oam_top
-    sta a:$0002,y
-    inc a
-    sta a:$0006,y
-    bra @done
-@vflip:
-    lda oam_top
-    sta a:$0006,y
-    inc a
-    sta a:$0002,y
-    bra @done
-@small:
-    lda a:$0201,x
-    sta a:$0002,y
-@done:
-    jsr oam_y
-    rep #$20
-    .a16
-@next:
-    lda oam_all
-    and #$00FF
-    bne :+
-    jmp @skip
-:   inx
+    jsr oam_conv
+    inx
     inx
     inx
     inx
     cpx #256
-    beq @end
-@all:
-    jmp @convert
-@end:
+    bne all_loop
+    jmp pass_end
+:   ldy oam_par - 1
+    cpy #$0100
+    bcc pass_a
+    jmp pass_b
+pass_a:
+    OAM_PASS oam_last, RT_OAM
+    jmp pass_end
+pass_b:
+    OAM_PASS oam_last + 256, RT_OAM2
+pass_end:
     sep #$20
     .a8
     lda oam_all             ; (3, 2, 0: the other buffer too)
