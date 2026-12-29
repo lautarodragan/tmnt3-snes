@@ -13,12 +13,19 @@ buffer, the IRQ machinery, and the random number generator unless --rng
 (two machines with different CPU timing stir it differently, section 3.9;
 the VERIFY builds of milestone 5 take it from a mailbox).
 
-This is the milestone-0 skeleton: until the SNES build runs the game
-(milestone 0's src/hw.inc pass), only nes against nes-lagfree compares
-anything, and it diverges where the RNG does (the lag-free NES idles
-longer, so its idle loop stirs the RNG more).
+--verify: both ROMs are VERIFY builds (make VERIFY=1, make snes VERIFY=1,
+from the src/hw.inc pass on): the harness writes the same RNG to both
+machines' mailboxes before every logic frame (tools/emu/sync.py), and the
+RNG bytes are compared too: any difference is then a real one. --report
+writes every differing frame and address as JSON.
+
+Until the SNES build runs the game (the src/hw.inc pass), only nes against
+nes-lagfree compares anything, and without VERIFY builds it diverges where
+the RNG does (the lag-free NES idles longer, so its idle loop stirs the RNG
+more).
 """
 import argparse
+import json
 import sys
 
 from tools.emu import plays, sync
@@ -45,9 +52,10 @@ def first_difference(a, b, m):
     return [(i, x, y) for i, (x, y) in enumerate(zip(a, b)) if x != y and m[i]]
 
 
-def compare(ra, rb, exclude, limit=8):
+def compare(ra, rb, exclude, limit=8, report=None):
     """Returns (frames compared, first differing frame or None, differences
-    at that frame, frames that differ)."""
+    at that frame, frames that differ). report, a list, gets (frame,
+    [(address, a, b)]) of every differing frame."""
     m = mask(exclude)
     n = min(ra.logic, rb.logic)
     first, diffs, count = None, [], 0
@@ -57,6 +65,8 @@ def compare(ra, rb, exclude, limit=8):
         d = first_difference(ra.ram[f], rb.ram[f], m)
         if d:
             count += 1
+            if report is not None:
+                report.append((f, d))
             if first is None:
                 first, diffs = f, d[:limit]
     return n, first, diffs, count
@@ -73,6 +83,9 @@ def main(argv):
     ap.add_argument("--frames", type=int, default=1000, help="game frames of play (after the start)")
     ap.add_argument("--rng", action="store_true", help="compare the RNG bytes too")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--verify", action="store_true",
+                    help="VERIFY builds: feed the RNG mailbox, compare the RNG too")
+    ap.add_argument("--report", metavar="JSON", help="every differing frame and address")
     args = ap.parse_args(argv)
     if args.list:
         print(" ".join(plays.PLAYS))
@@ -82,7 +95,7 @@ def main(argv):
     for name, rom in ((args.a, args.rom_a), (args.b, args.rom_b)):
         c = sync.machine(name, rom)
         try:
-            rec = sync.record(c, play, args.frames, name=name)
+            rec = sync.record(c, play, args.frames, name=name, verify=args.verify)
         except sync.Stall as e:
             print("%s: %s" % (name, e))
             return 2
@@ -91,8 +104,15 @@ def main(argv):
         print("%-12s %6d logic frames in %6d emulated (%d without logic)" % (
             name, rec.logic, rec.emulated, rec.lagged))
         recs.append(rec)
-    exclude = EXCLUDE + ([] if args.rng else RNG)
-    n, first, diffs, count = compare(recs[0], recs[1], exclude)
+    exclude = EXCLUDE + ([] if args.rng or args.verify else RNG)
+    report = [] if args.report else None
+    n, first, diffs, count = compare(recs[0], recs[1], exclude, report=report)
+    if args.report:
+        with open(args.report, "w") as f:
+            json.dump({"a": args.a, "b": args.b, "play": args.play, "frames": n,
+                       "excluded": [w for _, _, w in exclude],
+                       "differences": [{"frame": fr, "bytes": [["%04X" % a, x, y] for a, x, y in d]}
+                                       for fr, d in report]}, f, indent=0)
     if first is None:
         print("RAM identical for %d logic frames (%s left out)" % (
             n, ", ".join(w for _, _, w in exclude)))
