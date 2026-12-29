@@ -26,7 +26,7 @@ The write watch (attract mode and plays) saw no writer outside these sites.
 | src/bank_0C.asm:2253 | `check_tamper_vram` | `sta PPUADDR` | `ppu_sta PPUADDR` |
 | src/bank_0C.asm:2255 | `check_tamper_vram` | `lda PPUDATA` | `ppu_lda PPUDATA` |
 | src/bank_0C.asm:2257 | `check_tamper_vram` | `lda PPUDATA` | `ppu_lda PPUDATA` |
-| src/bank_15.asm:841 | `sub_15D60B` | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
+| src/bank_15.asm:841 | `scene_clear_step_0` | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
 | src/bank_1A.asm:221 | `silence_apu` | `sta SQ1_VOL` | `apu_sta SQ1_VOL` |
 | src/bank_1A.asm:222 | `silence_apu` | `sta SQ2_VOL` | `apu_sta SQ2_VOL` |
 | src/bank_1A.asm:223 | `silence_apu` | `sta NOISE_VOL` | `apu_sta NOISE_VOL` |
