@@ -80,6 +80,7 @@ tpl_abort:  .res 1          ;   this picture cannot be a template
 tpl_sig:    .res 2          ;   this buffer's signature, patch list (bank $7E offsets)
 tpl_patch:  .res 2
 tpl_n:      .res 2
+tpl_end:    .res 2
 img_epoch:  .res 2          ; changes when assign_images assigns anew
 last_n_bg:  .res 2          ; assign_images: the last frame's sets
 last_n_obj: .res 2
@@ -968,38 +969,55 @@ SRC_FIXED  = $FFFE
     bne @new
     jsr tpl_start_bytes         ; X = tpl_sig: compares the start (Z)
     bne @new
-    ; the records
-    ldy #0
-@rec:
-    cpy tpl_n
-    beq @same
-    tya
-    asl
-    asl
-    tax                         ; the record
+    ; the records (data bank $7E: the splits, the signature, and the low
+    ; WRAM's variables all absolute)
+    phb
+    sep #$20
+    .a8
+    lda #$7E
+    pha
+    plb
+    rep #$20
+    .a16
+    lda tpl_sig
     clc
-    adc tpl_sig
     adc #14
-    sta b_tmp                   ; its copy in the signature
-    jsr tpl_rec_key             ; A = the record's line and kind, as kept
-    phx
-    ldx b_tmp
-    cmp f:$7E0000,x
-    plx
-    bne @new
+    tay                         ; the signature's records
+    lda tpl_n
+    asl
+    asl
+    sta b_tmp                   ; the end
+    ldx #0
+@rec:
+    cpx b_tmp
+    beq @same_b
+    jsr tpl_rec_key_b
+    cmp a:$0000,y
+    bne @new_b
     and #$0700
     cmp #$0100
-    beq :+                      ; kinds 1, 6: the value is patched
+    beq @next                   ; kinds 1, 6: the value patched
     cmp #$0600
-    beq :+
-    lda f:RT_SPLITS + 2,x
-    phx
-    ldx b_tmp
-    cmp f:$7E0002,x
-    plx
-    bne @new
-:   iny
+    beq @next
+    lda .loword(RT_SPLITS) + 2,x
+    cmp a:$0002,y
+    bne @new_b
+@next:
+    inx
+    inx
+    inx
+    inx
+    iny
+    iny
+    iny
+    iny
     bra @rec
+@same_b:
+    plb
+    bra @same
+@new_b:
+    plb
+    bra @new
 @same:
     ldx #2                      ; (b_mask: the start's, for the left-column window)
     jsr tpl_start_value
@@ -1020,27 +1038,40 @@ SRC_FIXED  = $FFFE
     lda tpl_n
     sta f:$7E0000,x
     jsr tpl_start_store
-    ldy #0
-:   cpy tpl_n
-    beq :+
-    tya
-    asl
-    asl
-    tax
-    clc
-    adc tpl_sig
-    adc #14
-    sta b_tmp
-    jsr tpl_rec_key
+    phb
+    sep #$20
+    .a8
+    lda #$7E
     pha
-    lda f:RT_SPLITS + 2,x
-    ldx b_tmp
-    sta f:$7E0002,x
-    pla
-    sta f:$7E0000,x
+    plb
+    rep #$20
+    .a16
+    lda tpl_sig
+    clc
+    adc #14
+    tay
+    lda tpl_n
+    asl
+    asl
+    sta b_tmp
+    ldx #0
+:   cpx b_tmp
+    beq :+
+    jsr tpl_rec_key_b           ; (data bank $7E)
+    sta a:$0000,y
+    lda .loword(RT_SPLITS) + 2,x
+    sta a:$0002,y
+    inx
+    inx
+    inx
+    inx
+    iny
+    iny
+    iny
     iny
     bra :-
-:   lda #0
+:   plb
+    lda #0
     ldx tpl_patch
     sta f:$7E0000,x
     sep #$20
@@ -1190,6 +1221,21 @@ SRC_FIXED  = $FFFE
     rts
 .endproc
 
+; the same, data bank $7E
+.proc tpl_rec_key_b
+    .a16
+    lda .loword(RT_SPLITS),x
+    pha
+    and #$0700
+    cmp #$0200
+    bne :+
+    pla
+    and #$8FFF
+    rts
+:   pla
+    rts
+.endproc
+
 ; the patch: the horizontal scroll replayed through the records (kinds 1,
 ; 2, 6), then every scroll entry's HOFS from its source
 TPL_HX = $A800                  ; (bank $7E) the scroll after each record
@@ -1212,86 +1258,91 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     ora b_tmp
     sta b_tmp                   ; (the start's)
     sta b_hx
+    phb
+    sep #$20
+    .a8
+    lda #$7E                    ; (data bank $7E: the splits, the lists, the
+    pha                         ; buffer and the low WRAM, all absolute)
+    plb
+    rep #$20
+    .a16
+    lda tpl_n
+    asl
+    asl
+    sta tpl_end                 ; (v_to_x keeps its own in b_tmp + 2)
+    ldx #0
     ldy #0
 @rec:
-    cpy tpl_n
+    cpx tpl_end
     beq @entries
-    tya
-    asl
-    asl
-    tax
-    lda f:RT_SPLITS,x
-    xba
-    and #$0007
-    cmp #1
+    lda .loword(RT_SPLITS),x
+    and #$0700
+    cmp #$0100
     bne :+
-    lda f:RT_SPLITS + 2,x
+    lda .loword(RT_SPLITS) + 2,x
     bra @set
-:   cmp #6
+:   cmp #$0600
     bne :+
     lda b_hx
     and #$FFF8
-    ora f:RT_SPLITS + 2,x
+    ora .loword(RT_SPLITS) + 2,x
     bra @set
-:   cmp #2
+:   cmp #$0200
     bne @keep
-    lda f:RT_SPLITS,x           ; fine X in the kind's bits 4-6
+    lda .loword(RT_SPLITS),x    ; fine X in the kind's bits 4-6
+    and #$7000
     xba
     lsr
     lsr
     lsr
     lsr
-    and #$0007
-    sta b_tmp + 2
-    lda f:RT_SPLITS + 2,x
+    sta we_ptr
+    lda .loword(RT_SPLITS) + 2,x
     jsr v_to_x
-    ora b_tmp + 2
+    ora we_ptr
 @set:
     sta b_hx
 @keep:
-    tya
-    asl
-    tax
     lda b_hx
-    sta f:$7E0000 + TPL_HX,x
+    sta TPL_HX,y
+    inx
+    inx
+    inx
+    inx
+    iny
     iny
     bra @rec
 @entries:
     ldx tpl_patch
-    lda f:$7E0000,x
+    lda a:$0000,x
     beq @done
-    tay                         ; entries
-    txa
-    clc
-    adc #2
-    sta b_tmp + 2               ; the first entry
+    sta b_tmp + 2               ; entries
 @entry:
-    ldx b_tmp + 2
-    lda f:$7E0002,x             ; the source
+    inx
+    inx
+    lda a:$0002,x               ; the source
     cmp #SRC_START
     bne :+
     lda b_tmp
     bra @put
 :   asl
-    tax
-    lda f:$7E0000 + TPL_HX,x
+    tay
+    lda TPL_HX,y
 @put:
     and #$03FF
     pha
-    ldx b_tmp + 2
-    lda f:$7E0000,x             ; the HOFS's offset in the buffer
+    lda a:$0000,x               ; the HOFS's offset in the buffer
     clc
     adc b_buf
-    tax
+    tay
     pla
-    sta f:$7E0000,x
-    lda b_tmp + 2
-    clc
-    adc #4
-    sta b_tmp + 2
-    dey
+    sta a:$0000,y
+    inx
+    inx
+    dec b_tmp + 2
     bne @entry
 @done:
+    plb
     rts
 .endproc
 

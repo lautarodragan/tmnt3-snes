@@ -17,6 +17,16 @@ in percent of a frame (262 lines of 1364 master cycles): the robust number,
 as the plays go their own way on each machine once their timing differs.
 Under 100% on average is needed for no lag (the NES: 77% in stage 2 2P's
 on-time frames, docs/profile-stage2.md).
+
+The last column, "lag-free", is the same work as the game would take with
+no lag at all, which the other numbers are not (the SNES's IRQ work is per
+emulated frame, so a lagging stretch costs more per logic frame: lag feeds
+itself, and the measured numbers jump between builds): a second SNES run
+with snes9x's CPU overclock ("max": the game does not lag) counts how many
+times each instruction runs per logic frame (at most as often as on the
+normal run: that takes out the wait loops the faster CPU spins in); each
+is charged the cycles it takes on the normal run. That is the number to
+bring under 100%.
 """
 import argparse
 import os
@@ -176,8 +186,8 @@ def main(argv):
     idle = [a for a, n in prog[31] if n == "reset_handler"][0]
     nxt = min(a for a, n in prog[31] if a > idle)
     idle_lo, idle_hi = 0xE000 + idle, 0xE000 + nxt
-    print("%-10s %8s %8s %8s %8s %7s %9s %9s %10s" % ("stretch", "logic", "NES fr", "SNES fr", "SNES/NES",
-                                                        "lag%", "overruns", "deferred", "work/logic"))
+    print("%-10s %8s %8s %8s %8s %7s %9s %9s %10s %9s" % ("stretch", "logic", "NES fr", "SNES fr", "SNES/NES",
+                                                        "lag%", "overruns", "deferred", "work/logic", "lag-free"))
     for name in args.stretches:
         n = retro.Console(nes_rom)
         n.feed = None if args.no_verify else feeder(n)
@@ -191,14 +201,38 @@ def main(argv):
         L.retro_prof_clear()
         sf, sl = stretch(s, name, args.frames, begin=L.retro_prof_clear)
         cy = np.ctypeslib.as_array(L.retro_prof_cycles(), shape=(1 << 24,))
+        L.retro_prof_counts.restype = ctypes.POINTER(ctypes.c_uint32)
+        ct = np.ctypeslib.as_array(L.retro_prof_counts(), shape=(1 << 24,))
         total = int(cy.sum())
         idle_c = sum(int(cy[(b << 16) | idle_lo:(b << 16) | idle_hi].sum()) for b in range(0x80, 0x91))
         work = 100.0 * (total - idle_c) / max(1, sl) / (262 * 1364)
+        avg = np.where(ct > 0, cy / np.maximum(ct, 1), 24.0)
+        per_logic = ct.astype(np.float64) / max(1, sl)
+        idle_mask = np.zeros(1 << 24, dtype=bool)
+        for b in range(0x80, 0x91):
+            idle_mask[(b << 16) | idle_lo:(b << 16) | idle_hi] = True
         over = int.from_bytes(s.ram(lb["rt_vblank_overruns"] & 0x1FFFF, 2), "little")
         defer = int.from_bytes(s.ram(lb["rt_vblank_deferred"] & 0x1FFFF, 2), "little")
         s.close()
-        print("%-10s %8d %8d %8d %8.2f %6.1f%% %9d %9d %9.1f%%" % (
-            name, sl, nf, sf, sf / max(1, nf), 100.0 * (sf - sl) / max(1, sf), over, defer, work), flush=True)
+        s = snes.Console(sfc, options={"snes9x_overclock_cycles": "max"})
+        s.feed = None if args.no_verify else feeder(s)
+        L = s.lib
+        L.retro_prof_counts.restype = ctypes.POINTER(ctypes.c_uint32)
+        L.retro_prof_enable(1)
+        L.retro_prof_clear()
+        of, ol = stretch(s, name, args.frames, begin=L.retro_prof_clear)
+        ct2 = np.ctypeslib.as_array(L.retro_prof_counts(), shape=(1 << 24,)).astype(np.float64)
+        ct2[idle_mask] = 0
+        # (an instruction runs no more often per logic frame without lag than
+        # with it: the cap takes out the wait loops the faster CPU spins in)
+        lag_free_counts = np.minimum(ct2 / max(1, ol), per_logic)
+        lagfree = 100.0 * float((lag_free_counts * avg).sum()) / (262 * 1364)
+        s.close()
+        if of > ol * 1.02:
+            print("  (the overclocked run lagged too: %d frames for %d logic frames)" % (of, ol))
+        print("%-10s %8d %8d %8d %8.2f %6.1f%% %9d %9d %9.1f%% %8.1f%%" % (
+            name, sl, nf, sf, sf / max(1, nf), 100.0 * (sf - sl) / max(1, sf), over, defer, work, lagfree),
+            flush=True)
     return 0
 
 
