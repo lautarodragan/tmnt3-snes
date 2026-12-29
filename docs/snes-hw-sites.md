@@ -14,7 +14,7 @@ The write watch (attract mode and plays) saw no writer outside these sites.
 
 | site | routine | instruction | macro |
 |---|---|---|---|
-| src/bank_09.asm:5988 | `sub_09DB20` | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
+| src/bank_09.asm:5988 | `area_exit_0B_step_8` | `sta PPUCTRL` | `ppu_sta PPUCTRL` |
 | src/bank_0C.asm:581 | `debug_chr_viewer` | `sta MMC3_BANK_SELECT` | `mmc3_bank_sta MMC3_BANK_SELECT` |
 | src/bank_0C.asm:2236 | `check_tamper_vram` | `lda PPUSTATUS` | `ppu_lda PPUSTATUS` |
 | src/bank_0C.asm:2238 | `check_tamper_vram` | `sta PPUADDR` | `ppu_sta PPUADDR` |
