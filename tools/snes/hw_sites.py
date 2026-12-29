@@ -104,6 +104,57 @@ def scan():
     return sites
 
 
+PPU_REGS = {"PPUCTRL": 0x2000, "PPUMASK": 0x2001, "PPUSTATUS": 0x2002, "OAMADDR": 0x2003,
+            "OAMDATA": 0x2004, "PPUSCROLL": 0x2005, "PPUADDR": 0x2006, "PPUDATA": 0x2007}
+IRQ_REGS = {"MMC3_IRQ_LATCH": 0xC000, "MMC3_IRQ_RELOAD": 0xC001, "MMC3_IRQ_DISABLE": 0xE000,
+            "MMC3_IRQ_ENABLE": 0xE001}
+
+
+def entry_name(site):
+    """The runtime entry point a site calls in the SNES build (src/hw.inc),
+    without its rt_ prefix; None for the joypads and $A001 (no call)."""
+    _, _, _, op, reg, index, cls = site
+    if cls == "ppu":
+        a = PPU_REGS[reg]
+        if op == "lda":
+            return "ppu_read_%04X" % a
+        if op == "ldy":
+            return "ppu_read_%04X_y" % a
+        return "ppu_write_%04X" % a if op == "sta" else "ppu_write_%04X_%s" % (a, op[2])
+    if cls == "oamdma":
+        return "oam_dma_y"
+    if cls == "apu":
+        v = int(re.search(r"^%s\s*=\s*\$([0-9A-F]+)" % reg,
+                          open(os.path.join(SRC, "nes.inc")).read(), re.M).group(1), 16) - 0x4000
+        if op == "sta":
+            return ("apu_x%02x" if index else "apu_w%02x") % v
+        return "apu_w%02x_y" % v
+    if cls == "mmc3_bank":
+        base = "mmc3_select" if reg == "MMC3_BANK_SELECT" else "mmc3_data"
+        return base if op == "sta" else base + "_" + op[2]
+    if cls == "mmc3_mirroring":
+        if reg != "MMC3_MIRRORING":
+            return None
+        return "mmc3_mirror" if op == "sta" else "mmc3_mirror_y"
+    if cls == "mmc3_irq":
+        v = IRQ_REGS[reg]
+        if op == "sta":
+            return ("mmc3_irq_%04X_plus_y" if index else "mmc3_irq_%04X") % v
+        return "mmc3_irq_%04X_y" % v
+    return None
+
+
+def stubs_text(sites):
+    names = sorted({n for n in map(entry_name, sites) if n})
+    out = ["; hw_stubs.inc -- the SNES build's stubs of src/hw.inc (in bank 31, so in every",
+           "; view): one per runtime entry point the game calls. Generated from the",
+           "; sites (python3 -m tools.snes.hw_sites --stubs); included by bank_1F.asm",
+           "; under SNES.", ""]
+    out += ['    HW_STUB "%s"' % n for n in names]
+    out += ["    HW_JOY_STUBS"]
+    return "\n".join(out) + "\n"
+
+
 def macro(site):
     _, _, _, op, reg, index, cls = site
     return "%s_%s %s%s" % (cls, op, reg, (", " + index) if index else "")
@@ -183,8 +234,13 @@ def main(argv):
     ap.add_argument("--out")
     ap.add_argument("--watch", action="store_true")
     ap.add_argument("--rom")
+    ap.add_argument("--stubs", action="store_true", help="rewrite src/hw_stubs.inc")
     args = ap.parse_args(argv)
     sites = scan()
+    if args.stubs:
+        with open(os.path.join(SRC, "hw_stubs.inc"), "w") as f:
+            f.write(stubs_text(sites))
+        return 0
     missed = None
     if args.watch:
         from tools.emu.rom import rom_path
