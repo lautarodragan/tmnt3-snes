@@ -213,7 +213,7 @@ def assemble(apu=False):
     from tools.snes import views
     views.main(["--table", os.path.join(BUILD, "view_table.bin")])
     for m in MODULES:
-        o = os.path.join(BUILD, "rt_%s.o" % m)
+        o = os.path.join(BUILD, "rt_test_%s.o" % m)     # (not make snes's rt_*.o)
         subprocess.check_call(["ca65"] + flags + ["-o", o, "snes/runtime/%s.asm" % m], cwd=ROOT)
         objs.append(o)
     o = os.path.join(BUILD, "rt_player.o")
