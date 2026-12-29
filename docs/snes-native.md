@@ -1,0 +1,252 @@
+# A native SNES presentation layer: inventory and design
+
+The SNES build so far runs the NES game code unchanged and translates the
+NES hardware at runtime (docs/snes-port.md): MMC3 views, a PPU model, the
+IRQ chain replayed into HDMA, OAM converted every frame. Stage 2 in 2
+players then costs about 130% of an SNES frame per game frame (lag-free,
+tools/snes/bench.py): 55% game code and 75% translation.
+
+This document plans the next step: keep the game logic (NES code, NES RAM),
+replace the translation with native SNES code that draws the same picture.
+The SNES code need not look like the NES code; what must hold is:
+
+* **Logic parity.** Under `VERIFY` the logic RAM is identical to the NES,
+  frame by frame (the 300-frame RAM test, and a long stage-2 comparison).
+  RAM that only the presentation reads (`oam_buffer`, scratch the drawing
+  code leaves behind) may differ if nothing in the logic reads it; every
+  such exclusion is listed in the comparison with the reason.
+* **Picture parity.** The picture equals Mesen's pixel for pixel, except
+  sprite flicker, which goes away.
+
+## 1. Inventory: mid-frame effects
+
+Measured on the NES (Mesen core, `watch_events`: every MMC3/PPU write with
+its scanline, and the IRQs): the attract sequence from power-on (6000
+frames: intro, story, title, title menu, demo) and the scripted plays of
+`tools/emu/plays.py` (3000 game frames of each of stages 1-8 in 1 player,
+stage 2 in 2 players). Lines are NES scanlines (0-239). "ADDR" is a
+`PPUADDR` pair (the scroll/nametable through the loopy registers), "SCROLL"
+a `PPUSCROLL` write, "CTRL" a `PPUCTRL` write (nametable bit, so the 9th
+bit of the X scroll), "MIRR" a mirroring change, Rn a CHR register.
+
+### 1.1 Seen
+
+| Scene | Handler (mode) | IRQs | Lines and what changes |
+|---|---|---:|---|
+| every stage (the status bar) | `irq_status_bar` (1) | 3 | 190: horizontal mirroring, R0-R5 = `$FE`, ADDR to `hud_vram_addr`, X scroll 0; 196: R0/R1 = `$F0`/`$F2`; 228: R0/R1 = `$FE` |
+| stage 1 | `irq_animated_tiles` ($11) | 4 | 158: R1 = one of `$CA`-`$CE` (the waves: the bank steps every 32 frames), then the status bar |
+| stage 2 (and the attract demo) | `irq_scroll_bands` (3) | 17 | 2: vertical mirroring, CTRL, X scroll (and the RAM accumulators); 38, 63, 67, 73, 80, 88, 97, 107, 118, 130, 143, 157, 172: CTRL (nametable bit) and X scroll per band; then the status bar at 190 |
+| stage 3 | `irq_parallax_bands` (5) | 10 | 47-56: ADDR + SCROLL (a band's scroll; the line bobs); 170-179: ADDR + SCROLL and R2/R3 = `$FE` (sprites below drawn from `$FE`); two more ADDR bands to 184-185; then the status bar at 189 |
+| stages 4-7 | `irq_status_bar` | 3 | status bar only |
+| stage 8 | `irq_nametable_bands` (9), 2/3 of the frames | 6 | 54 and 80: ADDR (the lower nametable `$2800`, then `$2140`); 156: ADDR and R2/R3 = `$FE`; then the status bar |
+| intro and story scenes | `irq_story_chr` ($0C) | 2 | 30: R0-R5 = the picture's banks (`ram_0388`-`ram_038D`); 202: R0-R5 = `$FE` (the text) |
+| title logo, before each demo | `irq_line_wave` (4) | 90 | an IRQ every 2 lines from line 10 to 188: X scroll = `ram_0390` + (line & 15) |
+| title menu | `irq_font_below` ($16) | 1 | 147: R1 = `$F2` (the menu font) |
+
+Frames with the IRQs off (no split): the power-on screens and the frames
+around scene changes.
+
+### 1.2 Not reached by these runs (from the code; docs/snes-port.md 2)
+
+| Handler | Where | What it does |
+|---|---|---|
+| `irq_top_band_scroll` (2) | stage 4, the road with the truck | a band from line `$3F` with its own X scroll and nametable, back to `scroll_x` `$1D` lines lower, then the status bar |
+| `sub_1FEEF1` (6) | never ran in the CDL traces | CHR `$FE` at a variable line, a band at `ram_0392` with R0/R1 = `$1C`/`$F2`, back at line `$65` |
+| `sub_1FEE89` (8) | never ran | X scroll `ram_0390` at line `$5D`, then `scroll_x` with a shake |
+| `sub_1FF151` ($0A) | a scene | R1 = `$F2` and ADDR `$22A2` at one line |
+| `sub_1FF181` ($0B) | never ran | an IRQ every line for `$2F` lines alternating R2/R3 between `$FE` and the sprite banks |
+| `irq_fix_scroll_below` ($0D) | stage 6, the subway | from line `$1F` scroll 0 (only the band above follows `scroll_x`) |
+| `sub_1FF2BA` ($0E) | the demo of stage 5 | ADDR `$2800` with X scroll `ram_0390` for `$40 - ram_0391` lines |
+| `sub_1FF300` ($0F) | never ran | R1 = `$AC` with its own X scroll at line `$38`, R1 = `$AE` at `$85` |
+| `irq_chr_bands` ($10) | area 8 (after stage 8) | R2-R5 = `$FE` from line `$3E`, back `$60` lines lower, then R1 = `$F2` |
+| `sub_1FF466` ($12) | a scene | R1 = `$F6` at line `$60`, `$F2` at the next split |
+| `sub_1FF4A7` ($13) | never ran | R0 = `$22` at one line |
+| `sub_1FF4C6` ($14) | a scene | ADDR `$2860`, R0 = `$FC` `$42` lines lower, ADDR `$2200` |
+
+Every effect is one of four kinds:
+
+1. **a scroll change at a line** (X, Y, nametable; by `PPUSCROLL`,
+   `PPUADDR` or `PPUCTRL`);
+2. **a BG CHR change at a line** (R0/R1);
+3. **a sprite CHR change at a line** (R2-R5: the band below draws its
+   sprites from other tiles);
+4. **a mirroring change at a line** (stage 2: vertical above the status
+   bar, horizontal in it).
+
+None writes VRAM mid-frame during play (the title menu's band with
+rendering off is the exception noted in docs/snes-port.md 3.6), and none
+reads anything back.
+
+## 2. Inventory: CHR banks
+
+| Register | Use | Changes |
+|---|---|---|
+| R0/R1 (BG `$0000`/`$0800`, 2 KB each) | one pair per stage: stage 1 `$B8`/`$B4`, 2 `$AC`/`$00`, 3 `$B0`/`$B2`, 4 `$A8`/`$AA`, 5 `$9C`/`$9E`, 6 `$A2`/`$A6`, 7 and 8 `$98`/`$9A`; title `$F8`/`$FA` | never by the NMI during play; mid-frame only as in 1.1 (status bar, stage 1's waves, story, title) |
+| R2 (OBJ `$1000`) | player 1's animation: banks 0-7, 14, 18 (stage 3: 23) | in about 10% of the frames |
+| R3 (OBJ `$1400`) | player 2's animation in 2 players (0-4, 8, 9, 13-15), bank 4 in 1 player | 9% of the frames in 2 players |
+| R4/R5 (OBJ `$1800`/`$1C00`) | the enemy sets of the area (`$29`, `$38`/`$3E`, `$59`/`$61` ...) | a few times per stage |
+| status bar | BG `$FE`/`$FE`, then `$F0`/`$F2`, then `$FE`; OBJ `$FE` in all four | constant |
+
+The only animation by bank switching is stage 1's waves (R1 below line 158
+steps through five banks, one step per 32 frames). The water of stage 2 is
+animated by scroll, not by CHR. 80 of the 256 1 KB banks are drawn as
+background, 92 as sprites (CDL).
+
+**Plan.**
+
+* **BG.** Each layer has a char base (`BG12NBA`/`BG34NBA`). The playfield
+  image (R0+R1, 256 tiles of 2bpp, 4 KB) is loaded when the stage's R0/R1
+  change (rendering off, or a 4 KB DMA). Stage 1's wave band: a second
+  image whose R1 half is refreshed by a 2 KB DMA when the bank steps (every
+  32 frames), selected from line 158 by HDMA on `BG12NBA`. The story
+  pictures and the title: the same, an image per band.
+* **OBJ.** 92 sprite banks are 184 KB in 4bpp, more than VRAM: the OBJ
+  image keeps four 64-tile blocks, and a register change DMAs one 2 KB
+  block in vblank (as today: about 10% of the frames, both players in the
+  same frame 4 KB). A second OBJ image holds bank `$FE` four times, for the
+  lines below the status bar line (and the R2/R3 = `$FE` bands of stages 3
+  and 8): `OBSEL` by HDMA.
+* No lookups at run time: everything is converted at build time from the
+  ROM (tools/snes/layout.py already does the 2bpp/4bpp conversion).
+
+## 3. Layers
+
+**Mode 0**: four 2bpp layers, each with its own eight 4-colour palettes
+(CGRAM 0-31, 32-63, 64-95, 96-127) and char base; OBJ in CGRAM 128-255.
+NES palettes map one to one (background palette p of the NES to palette p
+of the layer; the same 4 colours copied into each layer that uses them).
+Mode 1 is not needed: no effect needs 4bpp backgrounds.
+
+| Layer | Content | Scroll | Char base |
+|---|---|---|---|
+| BG1 | the playfield: the two NES nametables as two 32x32 tilemaps (`BG1SC` 64x32 or 32x64 for the mirroring) | the frame's scroll; HDMA on `BG1HOFS`/`BG1VOFS` where the game splits it (stage 2's 14 bands, stage 3's parallax, stage 8's nametable bands, the title wave) | the stage image; HDMA on `BG12NBA` for stage 1's wave band and the story scenes |
+| BG2 | the status bar | fixed: its rows at lines 190-229 | HUD image 1 (`$FE`/`$FE`), and at line 196 HUD image 2 (`$F0`/`$F2`), back at 228: a constant HDMA table |
+| BG3, BG4 | free (a scene with a second picture band, if one needs it) | | |
+
+* **The status bar on its own layer.** The NES draws it from a nametable
+  row (`hud_vram_addr`, written through the PPU queue like the rest). In
+  the SNES build the queue's writes to the HUD rows go to BG2's tilemap as
+  well; BG1 is cut at line 190 by `TM` (an HDMA table with two entries,
+  constant), BG2 shown only from line 190. The status bar then costs
+  nothing per frame. Stage 3 starts it at line 189: the table is chosen per
+  handler, not rebuilt.
+* **Mirroring mid-frame** disappears: the HUD is on its own layer, so BG1
+  keeps the playfield's mirroring.
+* **224 lines of 240.** The SNES shows 224 lines: NES lines 6-229 (the
+  status bar ends at 229; NES TVs hide about 8 lines at each end). Every
+  layer's vertical scroll is offset by 6 and every HDMA line is NES line −
+  6 (an effect above line 6 goes into the table's first entry). The NES
+  picture wraps vertically at 240 lines and the tilemap at 256: at the line
+  where the NES would wrap, HDMA adds 16 to `BG1VOFS` (as today).
+
+## 4. Sprites
+
+Today: the game's `draw_objects`/`draw_metasprite` write NES OAM, the
+runtime converts it (14% of a frame in stage 2 2P, plus 10% in
+`draw_metasprite` itself).
+
+**Plan.**
+
+* **Metasprites converted at build time.** The metasprite tables (banks
+  `$10`/`$12`: `ptrs_metasprites_0`-`_3`, 4 bytes per piece: Y, tile,
+  attributes, X) become SNES records per piece: the two 8x8 objects' Y
+  offsets (top and bottom), tile numbers (T&`$FE`, T|1, swapped when
+  V-flipped), the SNES attribute byte (palette, flips, priority) and the X
+  offset, plus a mirrored X for the H-flipped draw. Generated from the ROM
+  by a build tool, never committed.
+* **A native `draw_metasprite`** (65816, under `.ifdef SNES`) writes the SNES
+  OAM buffer directly: per piece, Y and X added in 16-bit, the clip tests
+  of the NES code (Y ≥ `$C0`, X carry), the facing EOR, the `$40` bit of
+  `zp_1D`. No per-frame conversion, no `oam_buffer`.
+* **Logic-visible state kept.** Everything `draw_objects` leaves in RAM is
+  kept identical: `draw_order` (its bits are rotated by the passes),
+  `zp_08`-`zp_1F` (the last object's values), `zp_0C` (the sprites left).
+  Only `oam_buffer` (`$0200`-`$02FF`) differs: nothing but the OAM DMA reads
+  it (the writers are `draw_metasprite`, `draw_player2_metasprite`,
+  `draw_metasprite_oam` in bank 12 and the clear in bank 31; the `bank_0B`
+  accesses at `oam_buffer+220`… are the PPU queue at `$0300`, an alias of
+  the disassembly). It is left out of the RAM comparison.
+* **Flicker.** The NES draws `draw_order` in two passes, objects whose X
+  bit 6 matches the frame's parity first, so that above 64 sprites (or 8
+  per line) the loss alternates. The SNES has 128 objects and 32 per line:
+  an NES sprite is two 8x8 objects, 64 NES sprites fill 128, the same
+  total as the NES. The native drawing draws in one stable order (no
+  priority shimmer) when everything fits, and falls back to the parity
+  order only when it would overflow (1.7% of the frames of stage 2 2P).
+  `frame_counter` is only read. The passes' RAM side effects are computed
+  as the NES code would leave them.
+* **Sprite CHR.** The OBJ image as in 2; tile numbers need no remap (NES
+  tile T of the `$1000` half = SNES tile T).
+
+## 5. Bank switching
+
+Today: views (one SNES bank per regular pair, bank 30 and 31 in every
+view); a remap is a view switch (`hw_map_pair`, 10% of a frame in stage 2
+2P: 32 remaps per game frame, 22 of them real switches).
+
+**Plan.** The far calls go through few routines: `push_bank_pair` (9
+callers), `map_bank_pair` (9), `pop_bank_pair` (9), the `far_*` veneers of
+banks 30/31 (60), `map_bank_a000` (4), `map_bank_a000_and_0f` (2), and 28
+`lda #PAIR_NUMBER(...)` sites. In the SNES build each veneer becomes a
+`JSL` to its routine in that pair's SNES bank, with the data bank set, and
+the game RAM the NES routines maintain (`bank_stack`,
+`bank_stack_depth`, `bank_select_copy`) is still written, so the logic
+sees the same values. Code in the switchable banks still calls banks 30/31
+by `JSR`, so those stay in every SNES bank (the views remain as a layout);
+what goes away is the switching cost. The sound driver's partial switches
+(bank 26 mapping 27-29/15 at `$C000`) become long reads.
+
+## 6. Sound
+
+Unchanged: the driver runs on the 65816 and the SPC700 player gets one
+packet per frame, sent a chunk at a time while the frame goes on (no
+waiting on the SPC).
+
+## 7. The IRQ replay, handler by handler
+
+The replay stays as the fallback. Each handler with a native equivalent is
+dispatched to it instead: the native code does the handler's RAM side
+effects exactly (stage 2's accumulators, `irq_count`, the chaining by
+`install_irq_handler`), at the point where the replay runs today, and
+fills the HDMA tables directly:
+
+| Handler | Native equivalent |
+|---|---|
+| `irq_status_bar` | nothing per frame: BG2 + constant `TM`/`BG34NBA`/`OBSEL` tables (3) |
+| `irq_scroll_bands` | 14 `BG1HOFS` entries from `ram_039E`/`ram_03AC` (the nametable bit as bit 8) |
+| `irq_animated_tiles` | one `BG12NBA` entry at line 158, the 2 KB DMA when R1 steps |
+| `irq_parallax_bands` | 4-7 `BG1HOFS`/`BG1VOFS` entries and an `OBSEL` entry |
+| `irq_nametable_bands` | 3 `BG1VOFS`/`BG1HOFS` entries and an `OBSEL` entry |
+| `irq_line_wave` | 90 `BG1HOFS` entries (16 values repeated) |
+| `irq_story_chr`, `irq_font_below` | `BG12NBA`/`OBSEL` entries |
+| the rest (1.2) | the replay, until each is seen in a run |
+
+## 8. Budget and order
+
+From the stage 2 2P profile (lag-free, % of an SNES frame per game frame):
+
+| Piece | Today | After |
+|---|---:|---:|
+| game code (unchanged) | 55 | 55 |
+| OAM conversion | 14 | 0 |
+| `draw_metasprite` and its callers | 16 | ~12 (16-bit adds, no per-piece branches on flips) |
+| IRQ replay, templates, handler stubs, mid-frame CHR writes | ~40 | ~3 (14 HOFS entries; the status bar constant) |
+| bank switching | 10 | ~3 |
+| PPU register writes (queue, scroll), NMI, sound | ~18 | ~12 |
+| **total** | **~130** | **~85** |
+
+Order (each step measured with bench.py lag-free and checked with the
+300-frame RAM test, a long stage-2 RAM comparison against the NES and
+pixel comparisons, then committed):
+
+1. native sprites (sections 4 and 2's OBJ image);
+2. the status bar layer (3);
+3. the water: native `irq_scroll_bands` into HDMA (7);
+4. the other handlers of 1.1 (7);
+5. flat far calls (5).
+
+Risks: the stage-2 water's RAM accumulators are updated by the first IRQ
+on the NES, while the logic runs; the replay already moves that to the NMI
+and the RAM tests pass, and the native code keeps the replay's timing. The
+handlers of 1.2 have not been seen; they keep the replay until a run shows
+them.
