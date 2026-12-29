@@ -1,8 +1,9 @@
 # SNES port (docs/snes-port.md): build build/tmnt3-snes.sfc from src/ and
 # snes/ (no original ROM needed), build the two SNES cores (cached by the
 # hash of cores/), and run tests/test_snes.py: view set, ROM layout, the
-# start-up stub on snes9x and bsnes. The ROM it builds holds the game's
-# code: it is never uploaded.
+# start-up stub on snes9x and bsnes, the lag-free NES reference and the
+# sound program's standalone check (Mesen and snes9x on the NES build).
+# The ROMs it builds hold the game's code: they are never uploaded.
 name: snes
 
 on:
@@ -61,5 +62,21 @@ jobs:
         if: steps.core-cache.outputs.cache-hit != 'true'
         run: make snes-cores
 
+      # Mesen, for the tests that play the NES build (build/tmnt3.nes, made
+      # above from src/: byte-identical, so tools/emu/rom.py accepts it):
+      # the lag-free reference and the sound program's standalone check.
+      - name: Cache the NES core
+        id: nes-core-cache
+        uses: actions/cache@v4
+        with:
+          path: build/cores/mesen_libretro.so
+          key: mesen-core-${{ runner.os }}-${{ hashFiles('cores/build.sh', 'cores/patches/mesen-*') }}
+
+      - name: Build the NES core
+        if: steps.nes-core-cache.outputs.cache-hit != 'true'
+        run: cores/build.sh mesen
+
       - name: SNES tests
-        run: python3 -m pytest -ra tests/test_snes.py
+        run: |
+          export PATH="$HOME/cc65/bin:$PATH"
+          python3 -m pytest -ra tests/test_snes.py tests/test_snes_sound.py

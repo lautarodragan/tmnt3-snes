@@ -577,6 +577,25 @@ writes done in the next vblank.
   frame almost always). The comparison is by ear and by recording both
   machines' audio from the harness (`retro.Console(audio=True)`).
 * MSU-1 CD audio is out of scope: it would change the game.
+* **Built in M3 (the SPC700 side; `snes/sound/README.md`).** As planned,
+  with these decisions from building it: the 65816 sends a fixed 27-byte
+  packet every frame (all 20 registers, which were written, the channels
+  whose length counter runs, a DMC command), so the order of `$4015` and
+  the length loads within a frame is resolved on the 65816 side; the sweep
+  and linear counter are clocked when the packet arrives (two and four
+  clocks) instead of by a timer; the DMC samples are five (the driver's
+  table has 9 entries: 4 samples in bank 31, one of 4 KB in bank 15, which
+  is why the 26/15 view exists), high-passed at 90 Hz at build time so a
+  sample climbing from level 0 adds no DC step; each pulse duty and the
+  triangle exist at several sample lengths so the DSP plays them at
+  16-32 kHz (its Gaussian interpolation then dulls nothing audible), and
+  their BRR is exact. The write watch confirmed the driver's use (constant
+  volume, halted length counters, long noise; sweep on pulse 1).
+  Standalone check (`make snes-sound-test`: stage 2's APU writes recorded
+  in Mesen, played through the program in snes9x, 100 s): loudness per
+  frame correlates at 0.993, log spectra per frame at 0.988, the spectral
+  balance is within ±0.5 dB per octave, steady notes are within 2-3 cents
+  (median); bsnes agrees.
 
 ### 3.8 Input
 
@@ -770,7 +789,7 @@ cycle profile of the SNES build gives the remaining margin per stage
 | M0 | **Tooling.** `make snes` skeleton (runtime stub, ROM assembler, HiROM FastROM header), the CDL column for windows per mapping context and the view table, the snes9x/bsnes cores in `cores/`, the SNES `Console`, `src/hw.inc` with the NES build still byte-identical | an SNES ROM that boots into the NES reset handler and runs the game blind (no picture), RAM identical to the NES for the first 300 frames of the attract mode. **Done** (first half, without `src/`): CDL column, 17 views, `make snes` with the stub on snes9x and bsnes, SNES `Console`, logic-frame sync, lag-free reference, compare stub. **Left**: `src/hw.inc` and the boot into the NES reset handler, after the naming pass |
 | M1 | **Boot to title.** Views and bank switching, NMI entry, nametable shadow and `flush_ppu_queue` translation, BG images, palettes, scroll, left column | title screen and story screens pixel-identical to the NES goldens |
 | M2 | **Sprites and splits.** OAM conversion, OBJ images and bank DMA, IRQ replay with the status bar split, input | stages 4-7 playable, pictures identical except the NES's dropped sprites |
-| M3 | **Sound.** APU shadow and transfer, SPC700 2A03 program, BRR samples | music and effects of the attract mode and stages 1-8 indistinguishable by ear; shadow identical per frame |
+| M3 | **Sound.** APU shadow and transfer, SPC700 2A03 program, BRR samples | music and effects of the attract mode and stages 1-8 indistinguishable by ear; shadow identical per frame **SPC700 side done** (standalone check against the NES audio, `snes/sound/README.md`); left: the 65816 side with `src/hw.inc`, listening tests |
 | M4 | **All effects.** Stage 1 waves, stage 2 water, stages 3 and 8 bands, title menu band, cutscenes, ending, every handler of `tbl_irq_handlers` that runs | every play of `plays.py` runs to its end on the SNES; pictures identical per frame |
 | M5 | **Verified and lag-free.** `VERIFY` builds, lag-free NES reference, frame-by-frame comparison in CI, SNES lag and profile reports, flicker policy (3.5), hardware test (FXPak Pro), the 65816 audit list of 3.1 closed | RAM identical every logic frame for every play; zero lagged frames; README section on how to build and play |
 
