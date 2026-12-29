@@ -51,3 +51,6 @@ BBAD0    = $4301   ; B-bus register ($21xx low byte)
 A1T0L    = $4302   ; source address
 A1B0     = $4304   ; source bank
 DAS0L    = $4305   ; byte count (0 = 65536)
+SLHV     = $2137   ; read: latch the beam position
+OPVCT    = $213D   ; latched V position (two reads: low, then bit 8)
+STAT78   = $213F   ; read: resets the OPVCT read toggle

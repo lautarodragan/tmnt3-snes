@@ -1,0 +1,711 @@
+; vblank.asm -- what the game changed in a frame goes into VRAM, CGRAM and
+; OAM (docs/snes-port.md 3.3-3.5), in two steps:
+;
+;   rt_frame_end   after the frame's work (outside the vblank): decides what
+;                  to transfer within the vblank's budget, converts the
+;                  palette, computes the PPU register values, and leaves a
+;                  queue of DMA transfers
+;   rt_vblank      at the start of the SNES NMI: runs the queue and writes
+;                  the registers, nothing else (the vblank is short)
+;
+; Budget: about 6 KB of DMA fit in the vblank of the 224-line mode at best;
+; the queue takes BUDGET bytes (the rest of the vblank is the transfers'
+; set-up, the registers and the NMI's entry). Order: OAM, palette, CHR
+; banks (2 KB each), tilemap rows (64 bytes each; runs of rows in one
+; transfer); what does not fit stays dirty for the next frame. With the NES
+; picture off (PPUMASK bits 3, 4 clear: screen loads) the SNES is in forced
+; blank, VRAM is free and everything goes (the picture is black where the
+; NES shows its backdrop colour).
+;
+; Registers: BG mode 0; BG1 tilemaps at VRAM $3000, 64x32 for vertical
+; mirroring and 32x64 for horizontal (the two nametables side by side or
+; stacked, docs 3.3), its tiles at $2000; OBJ 8x8 tiles at $0000; scroll
+; from the loopy t and fine x, the vertical + 5 (SNES line 0 shows NES line
+; 6, and the SNES BG starts a line late). Not yet: the left-column mask, the
+; 240-line nametable wrap and every mid-frame change (milestone 2, HDMA).
+
+.p816
+.smart
+
+.include "rt.inc"
+
+.export rt_frame_end, rt_vblank, rt_vblank_init
+.export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
+.import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
+.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty
+.import rt_chr_bg, rt_chr_obj, rt_nes_palette
+
+BUDGET  = 4608
+Q_VRAM  = 1
+Q_OAM   = 2
+Q_CGRAM = 3
+Q_SIZE  = 8                 ; kind, destination (word), source (3 bytes), size (word)
+Q_MAX   = 72
+
+.segment "BSS"
+queue:      .res Q_SIZE * Q_MAX + 1
+q_end:      .res 2
+q_src:      .res 3
+budget:     .res 2
+reg_bg1sc:  .res 1
+reg_hofs:   .res 2
+reg_vofs:   .res 2
+reg_tm:     .res 1
+reg_inidisp: .res 1
+vb_tmp:     .res 2
+vb_row:     .res 2
+vb_nt:      .res 2
+vb_run:     .res 2
+chr_vram:   .res 6          ; the CHR bank each block of VRAM holds
+cg_stage:   .res 160        ; BG colours 0-15 (32 bytes), OBJ colours 128-191 (128)
+rt_vblank_deferred: .res 2  ; frames that left something for the next one (tests)
+rt_vblank_overruns: .res 2  ; flushes that ended after the vblank (tests)
+rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblank
+
+.segment "CODE"
+
+.proc rt_vblank_init
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    stz BGMODE
+    lda #(VRAM_MAP >> 9) | 1
+    sta BG1SC
+    lda #VRAM_BG >> 13
+    sta BG12NBA
+    stz OBSEL
+    lda #$80
+    sta WRIO                ; I/O bit 7 set: SLHV latches the beam position
+    sta reg_inidisp
+    ldx #0
+:   stz rt_vblank_deferred,x
+    inx
+    cpx #6
+    bne :-
+    stz queue
+    lda #$FF
+    ldx #5
+:   sta chr_vram,x
+    dex
+    bpl :-
+    plp
+    rtl
+.endproc
+
+; --- the queue ----------------------------------------------------------------------
+
+; adds an entry: A8 = kind, vb_tmp = destination, X = size, q_src = source;
+; takes the size off the budget
+.proc q_add
+    .a8
+    .i16
+    phx
+    ldy q_end
+    sta queue,y
+    rep #$20
+    .a16
+    lda vb_tmp
+    sta queue + 1,y
+    lda q_src
+    sta queue + 3,y
+    txa
+    sta queue + 6,y
+    sep #$20
+    .a8
+    lda q_src + 2
+    sta queue + 5,y
+    rep #$20
+    .a16
+    tya
+    clc
+    adc #Q_SIZE
+    sta q_end
+    tay
+    sep #$20
+    .a8
+    lda #0
+    sta queue,y             ; the end mark
+    rep #$20
+    .a16
+    pla                     ; budget -= size
+    sta vb_tmp
+    lda budget
+    sec
+    sbc vb_tmp
+    sta budget
+    sep #$20
+    .a8
+    rts
+.endproc
+
+.proc rt_frame_end
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    phb
+    sep #$20
+    .a8
+    .i16
+    lda #$80
+    pha
+    plb
+    ldx #0
+    stx q_end
+    stz queue
+    lda rt_mask
+    and #MASK_BG | MASK_SPR
+    bne @on
+    lda #$80
+    sta reg_inidisp         ; NES picture off: forced blank, no budget
+    ldx #$7FFF
+    bra @budget
+@on:
+    lda #$0F
+    sta reg_inidisp
+    ldx #BUDGET
+@budget:
+    stx budget
+
+    ; OAM
+    lda rt_oam_dirty
+    beq @no_oam
+    stz rt_oam_dirty
+    ldx #.loword(RT_OAM)
+    stx q_src
+    lda #^RT_OAM
+    sta q_src + 2
+    ldx #0
+    stx vb_tmp
+    ldx #544
+    lda #Q_OAM
+    jsr q_add
+@no_oam:
+
+    ; palette: converted into cg_stage, two transfers
+    lda rt_pal_dirty
+    beq @no_pal
+    stz rt_pal_dirty
+    ldy #0
+:   jsr colour
+    iny
+    cpy #32
+    bne :-
+    ldx #.loword(cg_stage)
+    stx q_src
+    lda #$7E
+    sta q_src + 2
+    ldx #0
+    stx vb_tmp
+    ldx #32
+    lda #Q_CGRAM
+    jsr q_add
+    ldx #.loword(cg_stage + 32)
+    stx q_src
+    ldx #128
+    stx vb_tmp
+    ldx #128
+    lda #Q_CGRAM
+    jsr q_add
+@no_pal:
+
+    ; CHR banks: R0, R1 -> the BG image; R2-R5 -> the OBJ image
+    ldy #0
+@chr:
+    tyx
+    lda f:bits,x
+    and rt_chr_dirty
+    beq @chr_next
+    lda rt_chr,x            ; back to what VRAM holds (switched and switched
+    cmp chr_vram,x          ; back within the frame): nothing to do
+    beq @chr_done
+    rep #$20
+    .a16
+    lda budget
+    cmp #2048
+    sep #$20
+    .a8
+    bcc @chr_deferred
+    phy
+    jsr chr_bank
+    ply
+    tyx
+    lda rt_chr,x
+    sta chr_vram,x
+@chr_done:
+    lda f:bits,x
+    eor #$FF
+    and rt_chr_dirty
+    sta rt_chr_dirty
+    bra @chr_next
+@chr_deferred:
+    jsr defer
+@chr_next:
+    iny
+    cpy #6
+    bne @chr
+
+    ; tilemap rows, a run of dirty rows in one transfer
+    rep #$20
+    .a16
+    stz vb_nt
+@nt:
+    stz vb_row
+@row:
+    lda vb_row              ; a whole byte of clean rows: skip it
+    and #$0007
+    bne @check
+    jsr row_bit
+    sep #$20
+    .a8
+    lda rt_rows,y
+    rep #$20
+    .a16
+    bne @check
+    lda vb_row
+    clc
+    adc #8
+    sta vb_row
+    cmp #30
+    bcc @row
+    bra @nt_next
+@check:
+    jsr row_dirty
+    bcc @row_next
+    lda vb_row
+    sta vb_run
+:   lda budget
+    cmp #64
+    bcc @row_out
+    sbc #64
+    sta budget
+    jsr row_clean
+    inc vb_row
+    lda vb_row
+    cmp #30
+    bcs @row_out
+    jsr row_dirty
+    bcs :-
+@row_out:
+    jsr rows_queue
+    lda vb_row
+    cmp #30
+    bcs @nt_next
+    jsr row_dirty
+    bcc @row_next
+    jsr defer
+    bra @nt_next
+@row_next:
+    inc vb_row
+    lda vb_row
+    cmp #30
+    bcc @row
+@nt_next:
+    lda vb_nt
+    bne @nt_done
+    inc vb_nt
+    bra @nt
+@nt_done:
+
+    ; register values
+    sep #$20
+    .a8
+    lda rt_mirror
+    beq :+
+    lda #(VRAM_MAP >> 9) | 2 ; horizontal mirroring: 32x64
+    bra :++
+:   lda #(VRAM_MAP >> 9) | 1 ; vertical: 64x32
+:   sta reg_bg1sc
+    rep #$20
+    .a16
+    lda rt_t                ; X: coarse X * 8 + fine X, + 256 for nametable bit 0
+    and #$001F
+    asl
+    asl
+    asl
+    sta vb_tmp
+    lda rt_t
+    and #$0400
+    beq :+
+    lda #$0100
+:   ora vb_tmp
+    sta vb_tmp
+    lda rt_fine_x
+    and #$0007
+    ora vb_tmp
+    sta reg_hofs
+    lda rt_t                ; Y: coarse Y * 8 + fine Y, + 256 for nametable bit 1, + 5
+    and #$03E0
+    lsr
+    lsr
+    sta vb_tmp
+    lda rt_t
+    xba
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0007
+    ora vb_tmp
+    sta vb_tmp
+    lda rt_t
+    and #$0800
+    beq :+
+    lda #$0100
+:   clc
+    adc vb_tmp
+    clc
+    adc #5
+    sta reg_vofs
+    sep #$20
+    .a8
+    lda rt_mask             ; layers: BG1 for PPUMASK bit 3, OBJ for bit 4
+    and #MASK_BG
+    lsr
+    lsr
+    lsr
+    sta vb_tmp
+    lda rt_mask
+    and #MASK_SPR
+    ora vb_tmp
+    sta reg_tm
+
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    rtl
+.endproc
+
+.proc defer
+    php
+    rep #$20
+    .a16
+    inc rt_vblank_deferred
+    plp
+    rts
+.endproc
+
+; palette RAM byte Y -> its CGRAM word in cg_stage (BG: 2y; OBJ y >= 16:
+; 32 + 2 (16p + k) for palette p = (y - 16) >> 2, colour k = y & 3)
+.proc colour
+    .a8
+    .i16
+    lda rt_pal,y
+    rep #$20
+    .a16
+    and #$003F
+    asl
+    tax
+    lda f:rt_nes_palette,x
+    pha
+    tya
+    cmp #16
+    bcc :+
+    sec
+    sbc #16                 ; 4p + k -> 16p + k, + 16 words (BG part)
+    pha
+    and #$000C
+    asl
+    asl
+    sta vb_tmp
+    pla
+    and #$0003
+    ora vb_tmp
+    clc
+    adc #16
+:   asl
+    tax
+    pla
+    sta cg_stage,x
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; queues CHR register X (0-5) into its block
+.proc chr_bank
+    .a8
+    .i16
+    lda rt_chr,x
+    cpx #2
+    bcs @obj
+    and #$FE
+    rep #$20
+    .a16
+    and #$00FF
+    sta vb_tmp
+    asl
+    adc vb_tmp
+    tay                     ; 3 * bank
+    txa
+    xba
+    asl
+    asl                     ; R0: 0, R1: $400 words
+    clc
+    adc #VRAM_BG >> 1
+    sta vb_tmp
+    tyx
+    lda f:rt_chr_bg,x
+    sta q_src
+    sep #$20
+    .a8
+    lda f:rt_chr_bg + 2,x
+    bra @add
+@obj:
+    rep #$20
+    .a16
+    and #$00FF
+    sta vb_tmp
+    asl
+    adc vb_tmp
+    tay
+    txa
+    sec
+    sbc #2
+    xba
+    asl
+    asl                     ; (r - 2) * $400 words
+    clc
+    adc #VRAM_OBJ >> 1
+    sta vb_tmp
+    tyx
+    lda f:rt_chr_obj,x
+    sta q_src
+    sep #$20
+    .a8
+    lda f:rt_chr_obj + 2,x
+@add:
+    sta q_src + 2
+    ldx #2048
+    lda #Q_VRAM
+    jmp q_add
+.endproc
+
+; C = row vb_row of nametable vb_nt is dirty (A16)
+.proc row_dirty
+    .a16
+    jsr row_bit
+    sep #$20
+    .a8
+    and rt_rows,y
+    rep #$20
+    .a16
+    beq :+
+    sec
+    rts
+:   clc
+    rts
+.endproc
+
+.proc row_clean
+    .a16
+    jsr row_bit
+    sep #$20
+    .a8
+    eor #$FF
+    and rt_rows,y
+    sta rt_rows,y
+    rep #$20
+    .a16
+    rts
+.endproc
+
+; Y = byte of rt_rows, A8 = bit, for vb_nt / vb_row
+.proc row_bit
+    .a16
+    lda vb_row
+    lsr
+    lsr
+    lsr
+    ldy vb_nt
+    beq :+
+    ora #4
+:   tay
+    lda vb_row
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    lda f:bits,x
+    rep #$20
+    .a16
+    rts
+.endproc
+
+; queues rows vb_run .. vb_row - 1 of nametable vb_nt
+.proc rows_queue
+    .a16
+    lda vb_row
+    sec
+    sbc vb_run
+    beq @none
+    xba
+    lsr
+    lsr                     ; rows * 64
+    pha
+    lda vb_run
+    xba
+    lsr
+    lsr
+    lsr                     ; row * 32 words
+    ldx vb_nt
+    beq :+
+    ora #$0400
+:   pha
+    clc
+    adc #VRAM_MAP >> 1
+    sta vb_tmp
+    pla
+    asl                     ; bytes in RT_TILEMAP
+    clc
+    adc #.loword(RT_TILEMAP)
+    sta q_src
+    plx                     ; size
+    sep #$20
+    .a8
+    lda #^RT_TILEMAP
+    sta q_src + 2
+    lda budget + 1          ; (q_add takes the size off the budget: the row
+    pha                     ; loop has done it already)
+    lda budget
+    pha
+    lda #Q_VRAM
+    jsr q_add
+    pla
+    sta budget
+    pla
+    sta budget + 1
+    rep #$20
+    .a16
+@none:
+    rts
+.endproc
+
+; --- the vblank ------------------------------------------------------------------------
+.proc rt_vblank
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    phb
+    phd
+    sep #$20
+    .a8
+    .i16
+    lda #$80
+    pha
+    plb
+    lda reg_inidisp
+    bpl :+
+    sta INIDISP             ; forced blank before the transfers
+:   lda #$80
+    sta VMAIN
+    lda #1
+    sta DMAP0 + $10         ; channel 1: VRAM, two registers
+    lda #<VMDATAL
+    sta BBAD0 + $10
+    stz DMAP0 + $20         ; channel 2: OAM / CGRAM, one register
+    ldx #0
+@next:
+    lda queue,x
+    beq @done
+    cmp #Q_VRAM
+    bne @not_vram
+    ldy queue + 1,x
+    sty VMADDL
+    ldy queue + 3,x
+    sty A1T0L + $10
+    lda queue + 5,x
+    sta A1B0 + $10
+    ldy queue + 6,x
+    sty DAS0L + $10
+    lda #$02
+    sta MDMAEN
+    bra @advance
+@not_vram:
+    cmp #Q_OAM
+    bne @cgram
+    stz OAMADDL
+    stz OAMADDH
+    lda #<OAMDATA
+    bra @chan2
+@cgram:
+    lda queue + 1,x
+    sta CGADD
+    lda #<CGDATA
+@chan2:
+    sta BBAD0 + $20
+    ldy queue + 3,x
+    sty A1T0L + $20
+    lda queue + 5,x
+    sta A1B0 + $20
+    ldy queue + 6,x
+    sty DAS0L + $20
+    lda #$04
+    sta MDMAEN
+@advance:
+    rep #$20
+    .a16
+    txa
+    clc
+    adc #Q_SIZE
+    tax
+    sep #$20
+    .a8
+    bra @next
+@done:
+    stz queue
+    lda reg_bg1sc
+    sta BG1SC
+    lda reg_hofs
+    sta BG1HOFS
+    lda reg_hofs + 1
+    sta BG1HOFS
+    lda reg_vofs
+    sta BG1VOFS
+    lda reg_vofs + 1
+    sta BG1VOFS
+    lda reg_tm
+    sta TM
+    lda reg_inidisp
+    sta INIDISP
+    lda #$80
+    sta rt_vbl
+    ; where the beam is now: past line 224 is still in the vblank; an
+    ; earlier line means the flush overran into the picture (tests count it)
+    lda STAT78
+    lda SLHV
+    lda OPVCT
+    xba
+    lda OPVCT
+    and #$01
+    xba
+    rep #$20
+    .a16
+    cmp #225
+    bcs :+
+    bit reg_inidisp - 1     ; (bit 15: forced blank, where it does not matter)
+    bmi :++
+    inc rt_vblank_overruns
+    bra :++
+:   cmp rt_vblank_maxline
+    bcc :+
+    sta rt_vblank_maxline
+:   rep #$30
+    pld
+    plb
+    ply
+    plx
+    pla
+    plp
+    rtl
+.endproc
+
+bits: .byte $01, $02, $04, $08, $10, $20, $40, $80

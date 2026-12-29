@@ -17,7 +17,8 @@ Inputs:
 Layout: SNES bank $80+i ($C0+i) is 64 KB of ROM at offset i * $10000. Its
 upper half ($80+i:8000-FFFF) is view i: bank 30, bank A, bank C, bank 31
 with VIEWTAIL laid over it. Its lower half ($C0+i:0000-7FFF) is runtime
-space: bank $C0's is RUNTIME, the others are free ($FF) for now. The ROM is
+space: bank $C0's is RUNTIME, those of $C1 and up the runtime's data
+(--layout: build/snes/layout.json, tools/snes/layout.py). The ROM is
 padded with $FF to a power of two.
 
 VIEWTAIL's $FF bytes keep bank 31's; any other byte replaces it, and may
@@ -68,7 +69,7 @@ def overlay_tail(bank31, tail):
     return out
 
 
-def build(banks, views, runtime):
+def build(banks, views, runtime, layout_items=None):
     if len(runtime) != RUNTIME_SIZE + 0x100:
         raise SystemExit("runtime: %d bytes, %d expected (snes/snes.cfg)" % (len(runtime), RUNTIME_SIZE + 0x100))
     tail = runtime[RUNTIME_SIZE:]
@@ -85,6 +86,20 @@ def build(banks, views, runtime):
         n += 1
     b31[0xFFD7 - 0xE000] = n
     b31[0xFFDC - 0xE000:0xFFE0 - 0xE000] = b"\xFF\xFF\x00\x00"
+    if layout_items:
+        from tools.snes import layout
+        end = max(it["offset"] + it["size"] for it in layout_items)
+        while size < end:
+            size *= 2
+            rom += b"\xFF" * (size - len(rom))
+        for it in layout_items:
+            if it["offset"] & 0xFFFF >= 0x8000 or it["offset"] < 0x10000:
+                raise SystemExit("layout data outside the lower halves of banks $C1 and up")
+        layout.place_all(rom, layout_items)
+        kb, n = size // 1024, 0
+        while (1 << n) < kb:
+            n += 1
+        b31[0xFFD7 - 0xE000] = n
     for i, (a, c) in enumerate(views):
         base = i * 0x10000 + 0x8000
         for w, data in enumerate((banks[30], banks[a], banks[c], b31)):
@@ -114,13 +129,18 @@ def main(argv):
     ap.add_argument("--runtime", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--map")
+    ap.add_argument("--layout", help="build/snes/layout.json: the runtime's data (tools/snes/layout.py)")
     args = ap.parse_args(argv)
     banks = load_prg(args.prg)
     views, _ = read_views(args.views)
     if len(views) > 64:
         raise SystemExit("%d views: more than the 64 FastROM banks" % len(views))
     runtime = open(args.runtime, "rb").read()
-    rom, total = build(banks, views, runtime)
+    items = None
+    if args.layout:
+        import json
+        items = json.load(open(args.layout))
+    rom, total = build(banks, views, runtime, items)
     with open(args.out, "wb") as f:
         f.write(rom)
     if args.map:

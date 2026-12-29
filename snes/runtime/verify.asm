@@ -1,0 +1,44 @@
+; verify.asm -- the VERIFY build's RNG mailbox (docs/snes-port.md 5.2).
+;
+; The game stirs its random number (random_hi, random_lo) in the idle loop
+; of reset_handler, as many times as the frame leaves time for, so two
+; machines with different timing roll different numbers. A VERIFY build
+; (make VERIFY=1, make snes VERIFY=1: an .ifdef in src/, with the src/hw.inc
+; pass) stops stirring there and, at the start of each logic frame, copies
+; the mailbox into random_hi/random_lo; the harness writes the mailbox
+; before each frame (tools/emu/sync.py: rng_mailbox), the same values on
+; both machines, so their logic frames can be compared byte for byte.
+;
+;   SNES build: rt_verify_rng, 2 bytes of the runtime's RAM (the harness
+;               finds it in the build's label file)
+;   NES build:  $6000-$6001, the MMC3's PRG RAM (the game has none and never
+;               touches $6000-$7FFF; Mesen maps it)
+;
+; rt_verify_take_rng is what the SNES VERIFY build calls: it copies the
+; mailbox to the two bytes at $43, $44 (random_hi, random_lo).
+
+.p816
+.smart
+
+.export rt_verify_take_rng
+.export rt_verify_rng
+
+.segment "BSS"
+rt_verify_rng: .res 2
+RANDOM_HI = $43
+RANDOM_LO = $44
+
+.segment "CODE"
+.proc rt_verify_take_rng
+    php
+    sep #$20
+    .a8
+    pha
+    lda f:rt_verify_rng
+    sta f:RANDOM_HI
+    lda f:rt_verify_rng + 1
+    sta f:RANDOM_LO
+    pla
+    plp
+    rtl
+.endproc

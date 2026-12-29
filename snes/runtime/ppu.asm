@@ -1,0 +1,735 @@
+; ppu.asm -- the NES PPU as the game writes it, translated to the SNES PPU
+; (docs/snes-port.md 3.3-3.5). The src/hw.inc macros call these entry points
+; in place of the PPU register accesses; they only update the shadows in
+; RAM; rt_vblank (vblank.asm) moves what changed into VRAM, CGRAM and OAM.
+;
+;   rt_ppu_write_2000 .. rt_ppu_write_2007   PPUCTRL ... PPUDATA writes (A)
+;   rt_ppu_read_2002, rt_ppu_read_2002_y     PPUSTATUS (into A, or Y)
+;   rt_ppu_read_2007                         PPUDATA (buffered, as the NES)
+;   rt_mmc3_select, rt_mmc3_data             MMC3 $8000/$8001: CHR R0-R5 here
+;   rt_mmc3_mirror                           MMC3 $A000
+;
+; State: the loopy registers of the 2C02 (v, t, fine x, w) as the NES PPU
+; keeps them; the two nametables as SNES tilemap words (RT_TILEMAP: tile
+; number, palette bits from the attribute byte) plus the attribute bytes
+; (RT_ATTR); dirty rows; the 32 bytes of palette RAM; the six CHR registers.
+; NES behaviour (address increments, $3F10 mirrors, the read buffer, scroll
+; registers) as Mesen emulates it.
+
+.p816
+.smart
+
+.include "rt.inc"
+
+.export rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
+.export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
+.export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
+.export rt_mmc3_select, rt_mmc3_data, rt_mmc3_mirror
+.export rt_ppu_init
+.export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
+.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val
+.import rt_chr_bg
+
+.segment "BSS"
+rt_ctrl:        .res 1
+rt_mask:        .res 1
+rt_vbl:         .res 1      ; bit 7: the vblank flag PPUSTATUS returns (set by rt_vblank)
+rt_w:           .res 1      ; the write toggle
+rt_fine_x:      .res 1
+rt_readbuf:     .res 1
+rt_mirror:      .res 1      ; MMC3 $A000 bit 0: 0 vertical, 1 horizontal
+rt_bank_select: .res 1
+rt_chr:         .res 6      ; R0-R5
+rt_chr_dirty:   .res 1      ; bit n: Rn changed since the last vblank
+rt_prg:         .res 2      ; R6, R7 (the views: milestone 1)
+rt_pal:         .res 32     ; palette RAM
+rt_pal_dirty:   .res 1
+rt_rows:        .res 8      ; dirty tilemap rows: bytes 0-3 nametable 0, 4-7 nametable 1
+rt_val:         .res 1
+rt_ret:         .res 1
+rt_t:           .res 2
+rt_v:           .res 2
+rt_inc:         .res 2      ; 1 or 32 (PPUCTRL bit 2)
+rt_ntmask:      .res 2      ; the address bit that selects the physical nametable:
+                            ; $0400 vertical mirroring, $0800 horizontal
+rt_phys:        .res 2      ; 0 or $0400: the physical nametable, in tilemap words
+rt_off:         .res 2
+rt_tmp:         .res 2
+rt_cnt:         .res 2
+
+.segment "CODE"
+
+; Saves A, X, Y (16 bits) and P; A 8 bits, X and Y 16 bits after.
+.macro ENTER
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    sep #$20
+    .a8
+    .i16
+.endmacro
+
+.macro LEAVE
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
+.endmacro
+
+; --- initial state ------------------------------------------------------------
+.proc rt_ppu_init
+    php
+    rep #$30
+    .a16
+    .i16
+    ldx #0
+:   stz rt_ctrl,x
+    inx
+    inx
+    cpx #(rt_cnt + 2 - rt_ctrl)
+    bcc :-
+    lda #1
+    sta rt_inc
+    lda #$0400
+    sta rt_ntmask
+    ldx #0
+    lda #0
+:   sta f:RT_TILEMAP,x      ; tilemap and attributes
+    inx
+    inx
+    cpx #$1080
+    bne :-
+    sep #$20
+    .a8
+    lda #$3F
+    sta rt_chr_dirty        ; load whatever R0-R5 hold at the first vblank
+    lda #$FF
+    ldx #7
+:   sta rt_rows,x
+    dex
+    bpl :-
+    sta rt_pal_dirty
+    plp
+    rtl
+.endproc
+
+; --- register writes ------------------------------------------------------------
+.proc rt_ppu_write_2000
+    ENTER
+    sta rt_ctrl
+    rep #$20
+    .a16
+    and #$0003              ; nametable bits -> t bits 10-11
+    xba
+    asl
+    asl
+    sta rt_tmp
+    lda rt_t
+    and #$F3FF
+    ora rt_tmp
+    sta rt_t
+    sep #$20
+    .a8
+    lda rt_ctrl
+    and #CTRL_INC32
+    beq :+
+    lda #32
+    bra :++
+:   lda #1
+:   sta rt_inc
+    stz rt_inc + 1
+    LEAVE
+.endproc
+
+.proc rt_ppu_write_2001
+    ENTER
+    sta rt_mask
+    LEAVE
+.endproc
+
+.proc rt_ppu_write_2003     ; OAMADDR: the game always writes 0 before its DMA
+    rtl
+.endproc
+
+.proc rt_ppu_write_2004     ; OAMDATA: not used by the game
+    rtl
+.endproc
+
+.proc rt_ppu_write_2005
+    ENTER
+    sta rt_val
+    lda rt_w
+    bne @second
+    lda rt_val              ; first: coarse X into t, fine X
+    and #$07
+    sta rt_fine_x
+    rep #$20
+    .a16
+    lda rt_val
+    and #$00F8
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    lda rt_t
+    and #$FFE0
+    ora rt_tmp
+    sta rt_t
+    sep #$20
+    .a8
+    lda #1
+    sta rt_w
+    LEAVE
+@second:                    ; second: fine Y (bits 12-14), coarse Y (5-9)
+    rep #$20
+    .a16
+    lda rt_val
+    and #$0007
+    xba
+    asl
+    asl
+    asl
+    asl
+    sta rt_tmp
+    lda rt_val
+    and #$00F8
+    asl
+    asl
+    ora rt_tmp
+    sta rt_tmp
+    lda rt_t
+    and #$8C1F
+    ora rt_tmp
+    sta rt_t
+    sep #$20
+    .a8
+    stz rt_w
+    LEAVE
+.endproc
+
+.proc rt_ppu_write_2006
+    ENTER
+    sta rt_val
+    lda rt_w
+    bne @second
+    lda rt_val
+    and #$3F
+    sta rt_t + 1
+    lda #1
+    sta rt_w
+    LEAVE
+@second:
+    lda rt_val
+    sta rt_t
+    rep #$20
+    .a16
+    lda rt_t
+    sta rt_v
+    sep #$20
+    .a8
+    stz rt_w
+    LEAVE
+.endproc
+
+.proc rt_ppu_write_2007
+    ENTER
+    sta rt_val
+    ldx rt_v
+    cpx #$3F00
+    bcs @palette
+    cpx #$2000
+    bcc @advance            ; pattern tables: ROM here, nothing to do
+    jsr nt_write
+    bra @advance
+@palette:
+    jsr pal_write
+@advance:
+    jsr advance
+    LEAVE
+.endproc
+
+.proc advance
+    rep #$20
+    .a16
+    lda rt_v
+    clc
+    adc rt_inc
+    and #$3FFF
+    sta rt_v
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; palette RAM write: X = v, rt_val
+.proc pal_write
+    .a8
+    .i16
+    rep #$20
+    .a16
+    txa
+    and #$001F
+    bit #$0003
+    bne :+
+    and #$000F              ; $3F10/$3F14/$3F18/$3F1C are $3F00/$3F04/...
+:   tax
+    sep #$20
+    .a8
+    lda rt_val
+    and #$3F
+    sta rt_pal,x
+    lda #1
+    sta rt_pal_dirty
+    rts
+.endproc
+
+; the physical nametable of address X: rt_phys = 0 or $0400; A16 = X & $3FF
+.proc nt_locate
+    rep #$20
+    .a16
+    txa
+    and rt_ntmask
+    beq :+
+    lda #$0400
+:   sta rt_phys
+    txa
+    and #$03FF
+    sta rt_off
+    rts
+.endproc
+
+; nametable write: X = v ($2000-$3EFF), rt_val
+.proc nt_write
+    .i16
+    jsr nt_locate
+    .a16
+    cmp #$03C0
+    bcs @attr
+    ; a tile: the low byte of its tilemap word
+    clc
+    adc rt_phys
+    asl
+    tax
+    sep #$20
+    .a8
+    lda rt_val
+    sta f:RT_TILEMAP,x
+    rep #$20
+    .a16
+    lda rt_off
+    jsr tile_palette        ; A8 = palette << 2 for the tile at rt_off
+    .a8
+    sta f:RT_TILEMAP + 1,x
+    rep #$20
+    .a16
+    lda rt_off
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr                     ; row
+    jsr mark_row
+    sep #$20
+    .a8
+    rts
+@attr:
+    .a16
+    sec
+    sbc #$03C0
+    sta rt_tmp              ; attribute index 0-63
+    lda rt_phys
+    lsr
+    lsr
+    lsr
+    lsr                     ; $0400 -> $40
+    ora rt_tmp
+    tax
+    sep #$20
+    .a8
+    lda rt_val
+    sta f:RT_ATTR,x
+    ; its 4x4 tiles: rows (i >> 3) * 4 .. + 3, columns (i & 7) * 4 .. + 3
+    rep #$20
+    .a16
+    lda rt_tmp
+    and #$0038
+    asl
+    asl                     ; row * 32 * 4 / 8 ... = (i >> 3) * 4 * 32 = (i & $38) << 4
+    asl
+    asl
+    sta rt_off
+    lda rt_tmp
+    and #$0007
+    asl
+    asl                     ; column
+    ora rt_off
+    sta rt_off              ; offset of the block's first tile
+    lda #4
+    sta rt_cnt
+@row:
+    lda rt_off
+    cmp #$03C0
+    bcs @done               ; rows 30, 31 do not exist
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    jsr mark_row
+    ldy #4
+@col:
+    lda rt_off
+    phy
+    jsr tile_palette
+    ply
+    .a8
+    pha
+    rep #$20
+    .a16
+    lda rt_off
+    clc
+    adc rt_phys
+    asl
+    tax
+    sep #$20
+    .a8
+    pla
+    sta f:RT_TILEMAP + 1,x
+    rep #$20
+    .a16
+    inc rt_off
+    dey
+    bne @col
+    lda rt_off
+    clc
+    adc #32 - 4
+    sta rt_off
+    dec rt_cnt
+    bne @row
+@done:
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; A16 = tile offset in its nametable (row * 32 + column), rt_phys: returns
+; A8 = (palette from the attribute byte) << 2, the tilemap word's high byte
+.proc tile_palette
+    .a16
+    .i16
+    phx
+    pha
+    ; attribute index: (row >> 2) * 8 + (column >> 2) = ((off >> 7) << 3) | ((off & 31) >> 2)
+    and #$0380
+    lsr
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    pla
+    pha
+    and #$001C
+    lsr
+    lsr
+    ora rt_tmp
+    sta rt_tmp
+    lda rt_phys
+    lsr
+    lsr
+    lsr
+    lsr
+    ora rt_tmp
+    tax
+    ; quadrant shift: ((row & 2) << 1) | (column & 2) = ((off >> 4) & 4) | (off & 2)
+    pla
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0004
+    sta rt_tmp
+    pla
+    and #$0002
+    ora rt_tmp
+    tay
+    sep #$20
+    .a8
+    lda f:RT_ATTR,x
+    cpy #0
+    beq @shifted
+:   lsr
+    dey
+    bne :-
+@shifted:
+    and #$03
+    asl
+    asl
+    plx
+    rts
+.endproc
+
+; A16 = row 0-29 of the nametable rt_phys: marks it dirty (A16 kept 16 bits)
+.proc mark_row
+    .a16
+    .i16
+    phx
+    phy
+    pha
+    and #$0007
+    tax                     ; X = bit
+    pla
+    pha
+    lsr
+    lsr
+    lsr                     ; byte of the nametable
+    ldy rt_phys
+    beq :+
+    ora #4
+:   tay                     ; Y = byte of rt_rows
+    sep #$20
+    .a8
+    lda f:bits,x
+    ora rt_rows,y
+    sta rt_rows,y
+    rep #$20
+    .a16
+    pla
+    ply
+    plx
+    rts
+.endproc
+
+bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
+
+; --- register reads ---------------------------------------------------------------
+.proc rt_ppu_read_2002
+    ENTER
+    jsr status
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    lda rt_ret              ; A, N and Z as the NES load sets them (absolute:
+    rtl                     ; any data bank $00-$3F/$80-$BF sees this RAM)
+.endproc
+
+.proc rt_ppu_read_2002_y
+    ENTER
+    jsr status
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    ldy rt_ret
+    rtl
+.endproc
+
+.proc status
+    .a8
+    lda rt_vbl
+    and #$80
+    sta rt_ret
+    stz rt_vbl
+    stz rt_w
+    rts
+.endproc
+
+.proc rt_ppu_read_2007
+    ENTER
+    ldx rt_v
+    cpx #$3F00
+    bcs @palette
+    lda rt_readbuf
+    sta rt_ret
+    jsr peek                ; A8 = the byte at X
+    sta rt_readbuf
+    bra @done
+@palette:
+    rep #$20
+    .a16
+    txa
+    and #$001F
+    bit #$0003
+    bne :+
+    and #$000F
+:   tax
+    sep #$20
+    .a8
+    lda rt_pal,x
+    sta rt_ret
+    rep #$20
+    .a16
+    lda rt_v
+    and #$2FFF              ; the buffer gets the nametable byte underneath
+    tax
+    sep #$20
+    .a8
+    jsr peek
+    sta rt_readbuf
+@done:
+    jsr advance
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    lda rt_ret
+    rtl
+.endproc
+
+; A8 = the byte of PPU address X (below $3F00): CHR ROM through R0-R5, or a nametable
+.proc peek
+    .a8
+    .i16
+    cpx #$2000
+    bcs @nt
+    ; window w = X >> 10: R0 (w 0, 1), R1 (2, 3), R2-R5 (4-7)
+    rep #$20
+    .a16
+    txa
+    xba
+    lsr
+    lsr
+    and #$0007
+    tay
+    sep #$20
+    .a8
+    cpy #4
+    bcs @spr
+    tya
+    and #$01
+    sta rt_tmp
+    tya
+    lsr
+    tay
+    lda rt_chr,y
+    and #$FE
+    ora rt_tmp
+    bra @bank
+@spr:
+    lda rt_chr - 2,y
+@bank:
+    ; long address of the bank's 2bpp data: rt_chr_bg + 3 * bank
+    rep #$20
+    .a16
+    and #$00FF
+    sta rt_tmp
+    asl
+    adc rt_tmp
+    phx
+    tax                     ; X = 3 * bank, into rt_chr_bg
+    ply                     ; Y = the PPU address
+    ; offset in 2bpp: tile * 16 + row * 2 + plane, from o = X & $3FF:
+    ; tile = o >> 4, row = o & 7, plane = (o >> 3) & 1
+    tya
+    and #$03F0
+    sta rt_tmp
+    tya
+    and #$0007
+    asl
+    ora rt_tmp
+    sta rt_tmp
+    tya
+    lsr
+    lsr
+    lsr
+    and #$0001
+    ora rt_tmp
+    clc
+    adc f:rt_chr_bg,x       ; + the bank's address (low 16 bits; a bank never crosses 64 KB)
+    tay
+    sep #$20
+    .a8
+    phb
+    lda f:rt_chr_bg + 2,x
+    pha
+    plb
+    lda a:$0000,y
+    plb
+    rts
+@nt:
+    jsr nt_locate
+    .a16
+    cmp #$03C0
+    bcs @attr
+    clc
+    adc rt_phys
+    asl
+    tax
+    sep #$20
+    .a8
+    lda f:RT_TILEMAP,x
+    rts
+@attr:
+    .a16
+    sec
+    sbc #$03C0
+    sta rt_tmp
+    lda rt_phys
+    lsr
+    lsr
+    lsr
+    lsr
+    ora rt_tmp
+    tax
+    sep #$20
+    .a8
+    lda f:RT_ATTR,x
+    rts
+.endproc
+
+; --- MMC3 ---------------------------------------------------------------------------
+.proc rt_mmc3_select
+    php
+    sep #$20
+    .a8
+    sta rt_bank_select
+    plp
+    rtl
+.endproc
+
+.proc rt_mmc3_data
+    ENTER
+    sta rt_val
+    rep #$20
+    .a16
+    lda rt_bank_select
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    cpx #6
+    bcs @prg
+    lda rt_val
+    cmp rt_chr,x
+    beq @done
+    sta rt_chr,x
+    lda f:bits,x
+    ora rt_chr_dirty
+    sta rt_chr_dirty
+@done:
+    LEAVE
+@prg:
+    lda rt_val
+    sta rt_prg - 6,x
+    LEAVE
+.endproc
+
+.proc rt_mmc3_mirror
+    ENTER
+    and #$01
+    sta rt_mirror
+    ldy #$0400
+    lda rt_mirror
+    beq :+
+    ldy #$0800
+:   sty rt_ntmask
+    LEAVE
+.endproc
