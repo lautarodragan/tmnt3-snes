@@ -38,6 +38,9 @@ EXCLUDE = [
     (0x00E6, 1, "irq_count"),
 ]
 RNG = [(0x0043, 2, "random_hi/random_lo"), (0x037F, 1, "the idle loop's RNG scratch")]
+# bytes whose value depends on which frames lag (the SNES port's lag frames
+# fall elsewhere): left out of the SNES comparisons
+LAG = [(0x00F0, 1, "zp_F0: the $A000 bank kept around a sound call, also by update_sound_lagged")]
 
 
 def mask(exclude):

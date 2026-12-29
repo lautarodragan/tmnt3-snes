@@ -150,7 +150,13 @@ def stubs_text(sites):
            "; view): one per runtime entry point the game calls. Generated from the",
            "; sites (python3 -m tools.snes.hw_sites --stubs); included by bank_1F.asm",
            "; under SNES.", ""]
-    out += ['    HW_STUB "%s"' % n for n in names]
+    def kind(n):
+        if n.startswith("ppu_read_"):
+            return "HW_STUB_READ_Y" if n.endswith("_y") else "HW_STUB_READ"
+        if re.match(r"ppu_write_200[0156]|mmc3_data|mmc3_mirror", n):
+            return "HW_STUB_SITE"
+        return "HW_STUB"
+    out += ['    %-15s "%s"' % (kind(n), n) for n in names]
     out += ["    HW_JOY_STUBS"]
     return "\n".join(out) + "\n"
 

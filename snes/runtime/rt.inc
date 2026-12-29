@@ -36,3 +36,126 @@ MASK_BG      = $08
 MASK_SPR     = $10
 
 ; .ifdef RT_TEST: test builds keep extra logs
+
+; --- a debug log of events with the beam's line (RT_TIME_LOG, 64 x 4 bytes:
+; id, frame low byte, line) ---------------------------------------------------
+RT_TIME_LOG  = $7E4E00
+.global rt_tlog
+.macro TLOG id              ; (make snes RT_FLAGS=-DTIME_LOG)
+.ifdef TIME_LOG
+    php
+    sep #$20
+    pha
+    lda #id
+    jsl rt_tlog
+    pla
+    plp
+.endif
+.endmacro
+
+; --- the interrupts' own stack ------------------------------------------------
+; The game keeps variables low in page 1 (the sound driver's, $0100 and up):
+; its stack never comes near them on the NES, but the SNES's interrupts and
+; the runtime's frames would take it there. rt_nmi and rt_irq work on a
+; stack of their own, from RT_STACK down (rt_priv_sp: where it goes on), and
+; the game's handlers they call run on the game's stack, below what they
+; interrupted (rt_nes_sp).
+RT_STACK     = $1FFF
+.global rt_priv_sp, rt_nes_sp
+
+; at an interrupt's entry (any register sizes; ta, ts: words of the entry's
+; own for A and S, as an NMI may come in an IRQ's entry): to the own stack
+; (unless already on it), there the interrupted S, the outer rt_nes_sp, then
+; A, X, Y, DB, D. Leaves 16-bit A, X, Y.
+;   offsets: D 1, DB 3, Y 4, X 6, A 8, outer rt_nes_sp 10, interrupted S 12
+.macro GLUE_ENTER ta, ts
+    rep #$30
+    sta f:ta
+    tsc
+    sta f:ts
+    cmp #$0200
+    bcs :+                  ; (on the own stack already: interrupted glue code)
+    lda f:rt_priv_sp
+    tcs
+:   lda f:ts
+    pha
+    lda f:rt_nes_sp
+    pha
+    lda f:ts
+    cmp #$0200
+    bcs :+
+    sta f:rt_nes_sp         ; the game's code: its handlers go on below it
+:   lda f:ta
+    pha
+    phx
+    phy
+    phb
+    phd
+.endmacro
+
+; the end of an interrupt: tx, a word of the exit's own for A
+.macro GLUE_LEAVE tx
+    rep #$30
+    pld
+    plb
+    ply
+    plx
+    pla
+    sta f:tx
+    pla
+    sta f:rt_nes_sp
+    pla
+    tcs
+    lda f:tx
+    rti
+.endmacro
+
+; a game handler, entered as an interrupt enters it, on the game's stack;
+; its RTI comes back to label back, on the own stack again. vec: the
+; handler's address (3 bytes, for JML []). DB is set by the caller.
+.macro CALL_NES vec, back
+    rep #$30
+    lda f:rt_priv_sp
+    pha
+    tsc
+    sta f:rt_priv_sp
+    lda f:rt_nes_sp
+    tcs
+    sep #$30
+    phk
+    pea back
+    sei
+    php
+    jml [vec]
+back:
+    rep #$30
+    lda f:rt_priv_sp
+    tcs
+    pla
+    sta f:rt_priv_sp
+.endmacro
+
+; at the end of an interrupt (after GLUE_ENTER's frame, 8-bit A, 16-bit
+; index): code interrupted in a view goes back to it in the view the banks
+; map now (the handler may have switched them, as the NES's NMI handler
+; leaves R7 on the sound bank: on the NES the interrupted code, in a fixed
+; bank, does not see it; here it would run on in the old view), and its
+; data bank with it
+.macro VIEW_RETURN
+    .a8
+    .i16
+    ldy #4
+    lda (12,s),y            ; the interrupted bank (the interrupt's frame: P, PC, PB)
+    bpl :+                  ; ($00-$7F: not a view)
+    cmp #$C0
+    bcs :+                  ; (the runtime)
+    lda f:rt_view_bank
+    sta (12,s),y
+    lda 3,s                 ; the data bank
+    bpl :+
+    cmp #$C0
+    bcs :+
+    lda f:rt_view_bank
+    sta 3,s
+:
+.endmacro

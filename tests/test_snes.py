@@ -113,7 +113,9 @@ def test_attract_ram_matches_the_nes(sfc, rom, core):
     """Milestone 0's exit criterion: the first 300 logic frames from power-on
     (no input: the logos, the attract mode's start) leave the same RAM on
     the SNES as on the NES, but for compare.EXCLUDE (stack page, OAM buffer,
-    IRQ machinery) and the RNG (stirred by the idle loop, CPU timing)."""
+    IRQ machinery), the RNG (stirred by the idle loop, CPU timing) and
+    compare.LAG (a scratch byte the lagging NMI path writes: the SNES lags
+    in other frames)."""
     from tools import compare
     from tools.emu import retro
 
@@ -133,7 +135,7 @@ def test_attract_ram_matches_the_nes(sfc, rom, core):
     nes = logic_frames(retro.Console(rom, core=core), 300)
     sn = logic_frames(snes.Console(SFC), 300)
     assert len(sn) == 300
-    m = compare.mask(compare.EXCLUDE + compare.RNG)
+    m = compare.mask(compare.EXCLUDE + compare.RNG + compare.LAG)
     for i, (x, y) in enumerate(zip(nes, sn)):
         diff = [(hex(j), x[j], y[j]) for j in range(0x800) if x[j] != y[j] and m[j]]
         assert not diff, (i, diff[:8])
@@ -171,3 +173,31 @@ def test_lag_free_reference(rom, core):
     finally:
         c.close()
     assert playing >= 2000 and lagged == 0
+
+
+def test_title_matches_the_nes(sfc, rom, core):
+    """Milestone 1: the title screen from the real game code (the menu's
+    letters come from the MMC3 IRQ's CHR switch, replayed with the runtime's
+    timer IRQ) is the NES's picture, pixel for pixel at 15-bit colour (NES
+    lines 6-229, SNES lines 0-223), 40 frames into the menu on both."""
+    import numpy as np
+    from tools.emu import retro
+
+    def title(c, limit):
+        for _ in range(limit):
+            c.run(1)
+            if (c.peek(0x20), c.peek(0x21)) == (2, 3):
+                c.run(40)
+                img = np.asarray(c.image(), dtype=np.uint8) >> 3
+                c.close()
+                return img
+        c.close()
+        return None
+
+    if not os.path.exists(snes.SNES9X):
+        pytest.skip("no snes9x core")
+    nes = title(retro.Console(rom, core=core), 3000)
+    sn = title(snes.Console(SFC), 6000)
+    assert nes is not None and sn is not None, "no title menu"
+    diff = (sn != nes[6:230]).any(axis=2)
+    assert not diff.any(), "lines differing: %s" % sorted(set(np.nonzero(diff)[0].tolist()))[:8]

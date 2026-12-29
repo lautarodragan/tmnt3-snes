@@ -11,7 +11,7 @@
 
 .include "snes.inc"
 
-.import rt_boot_game, rt_nmi
+.import rt_boot_game, rt_nmi, rt_irq
 
 
 .segment "BSS"
@@ -175,6 +175,8 @@ nmi_entry:
     jml rt_nmi
 crash_entry:
     jml crash
+irq_entry:
+    jml rt_irq
 
 .segment "HEADER"
     ; $FFC0: title, 21 bytes
@@ -190,8 +192,8 @@ crash_entry:
     .word $0000             ; $FFDE checksum: set by mkrom.py
 
 .segment "VECTORS"
-    ; $FF here keeps bank 31's bytes (mkrom.py): $FFEF-$FFF9 is data the game
-    ; reads ("\0MSTR911008"), $FFFA and $FFFE the NES NMI and IRQ vectors.
+    ; $FF here keeps bank 31's bytes (mkrom.py): $FFF0-$FFF9 is data the game
+    ; reads ("MSTR911008"), $FFFA and $FFFE the NES NMI and IRQ vectors.
     .word $FFFF             ; $FFE0
     .word $FFFF             ; $FFE2
     .addr crash_entry       ; $FFE4 native COP
@@ -199,9 +201,8 @@ crash_entry:
     .addr crash_entry       ; $FFE8 native ABORT
     .addr nmi_entry         ; $FFEA native NMI
     .word $FFFF             ; $FFEC
-    .byte $E3               ; $FFEE native IRQ: $00E3, the game's JMP in RAM,
-                            ; as on the NES
-    .byte $00               ; $FFEF
+    .addr irq_entry         ; $FFEE native IRQ: the MMC3 IRQ (snes/runtime/irq.asm;
+                            ; the SNES build moves the game's byte at $FFEF)
     .word $FFFF, $FFFF      ; $FFF0, $FFF2
     .word $FFFF, $FFFF      ; $FFF4, $FFF6
     .word $FFFF             ; $FFF8

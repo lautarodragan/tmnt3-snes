@@ -197,9 +197,46 @@ hw_joy2_read:
 
 .endif
 
-; the stubs of src/hw_stubs.inc: hw_NAME: jsl rt_NAME, rts
+; the stubs of src/hw_stubs.inc: hw_NAME calls rt_NAME with the SNES IRQ held
+; off (the runtime is not reentrant: the game's IRQ handler, which an SNES
+; timer IRQ enters, calls it too); the picture writes in an IRQ handler first
+; tell the runtime their site (rt_site: the line they act at); the reads
+; set N and Z from the value again after PLP
 .macro HW_STUB name
 .ident(.concat("hw_", name)):
+    php
+    sei
     jsl .ident(.concat("rt_", name))
+    plp
+    rts
+.endmacro
+.macro HW_STUB_SITE name
+.ident(.concat("hw_", name)):
+    php
+    sei
+    bit rt_in_irq           ; (bit 7: in the game's IRQ handler; DB is a view)
+    bpl :+
+    jsl rt_site
+:   jsl .ident(.concat("rt_", name))
+    plp
+    rts
+.endmacro
+.macro HW_STUB_READ name
+.ident(.concat("hw_", name)):
+    php
+    sei
+    jsl .ident(.concat("rt_", name))
+    plp
+    ora #0
+    rts
+.endmacro
+.macro HW_STUB_READ_Y name
+.ident(.concat("hw_", name)):
+    php
+    sei
+    jsl .ident(.concat("rt_", name))
+    plp
+    iny
+    dey
     rts
 .endmacro

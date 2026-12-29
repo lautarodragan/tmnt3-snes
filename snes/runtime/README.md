@@ -1,10 +1,12 @@
 # The SNES port's runtime
 
-65816 code that the NES game's hardware accesses will call once
-`src/hw.inc` exists (docs/snes-port.md, 3.3-3.7 and 4.1). It needs nothing
-of `src/`: it is tested by replaying the game's own accesses, recorded from
-the NES emulator, and comparing the SNES state with the NES state frame by
-frame.
+65816 code that the NES game's hardware accesses call (`src/hw.inc`, the
+`-D SNES` build: docs/snes-port.md, 3.3-3.7 and 4.1), and the start-up and
+interrupts that run the game on the SNES (`make snes`). The entry points are
+tested by replaying the game's own accesses, recorded from the NES emulator,
+and comparing the SNES state with the NES state frame by frame
+(`tests/test_snes_runtime.py`); the game itself by comparing its RAM and its
+pictures with the NES's (`tests/test_snes.py`).
 
 | File | What |
 |---|---|
@@ -15,6 +17,9 @@ frame.
 | `split.inc` | the picture as HDMA tables: the frame-start state plus the mid-frame records, line by line; the CHR images in VRAM |
 | `apu.asm` | the APU shadow and the per-frame packet to the sound program (`tools/snes/apu_packets.py` in 65816), the IPL upload of `build/snes/apu.bin` |
 | `verify.asm` | the VERIFY builds' RNG mailbox |
+| `nmi.asm` | the start-up into the NES reset handler; the SNES NMI: the vblank's transfers, then the NES NMI handler |
+| `irq.asm` | the MMC3 IRQ: a model of its scanline counter, the SNES timer IRQ that runs the game's IRQ handler at its line, the lines of the handler's writes (`snes/irq_sites.inc`) |
+| `hwentry.asm` | the stores of X or Y (to the entry point of A) |
 | `init.asm`, `data.asm` | `rt_init`; the tables `tools/snes/layout.py` generates |
 | `nes_palette.txt` | the 64 NES colours, measured from Mesen (`tools/snes/nes_palette.py`) |
 | `test/player.asm`, `test/test.cfg` | the test ROM's driver: plays a trace through the entry points |
@@ -22,8 +27,10 @@ frame.
 ## Calling convention
 
 The NES code runs in native mode, 8-bit A/X/Y, data bank on its view, direct
-page 0. A macro replaces each hardware access with a `JSL` to an entry
-point, which keeps A, X, Y, the data bank and P (a store changes no flag);
+page 0. A macro replaces each hardware access with a `JSR` (the size of the
+instruction it replaces) to a stub in bank 31 (`src/hw_stubs.inc`), which
+holds the SNES IRQ off and `JSL`s to an entry point, which keeps A, X, Y,
+the data bank and P (a store changes no flag);
 the read entry points return the value in A (or Y) with N and Z set from it.
 Entry points: `rt_ppu_write_2000`-`2007`, `rt_ppu_read_2002` (`_y`),
 `rt_ppu_read_2007`, `rt_mmc3_select`, `rt_mmc3_data`, `rt_mmc3_mirror`,
@@ -138,10 +145,50 @@ loads) are not compared. No transfer was deferred, no vblank overran (the
 latest flush ended on line 253 of 261), and the 2500 packets of a stage 2
 run equal the reference; the sound program received them.
 
+## The game on the SNES (`nmi.asm`, `irq.asm`)
+
+The SNES NMI does the vblank's transfers first, then ends the NES frame
+(its IRQs still due, its records into the HDMA tables if they were left for
+now) and enters the NES NMI handler as an interrupt would. Its RTI comes
+back to the runtime, which prepares the next vblank (`rt_frame_end`), or
+leaves that for after the frame's last IRQ.
+
+The MMC3 IRQ: the game's `$C000`-`$E001` writes feed a model of the
+scanline counter (clocked once per NES line -1 to 239), which sets the SNES
+V timer to the SNES line that shows the NES line of the next IRQ (line s
+shows NES line s + 6; NES lines past 214 at SNES line 208, so that the
+handler is done before the vblank). The timer IRQ enters the game's IRQ
+handler through its JMP in RAM. The handler's picture writes are tagged
+with the NES line they act at: the IRQ's line plus the delta that
+`snes/irq_sites.inc` gives for the write's site (`tools/snes/irq_sites.py`,
+from Mesen: the handlers are straight-line code timed with delay loops), so
+when the handler runs only matters to the game's RAM. The NES NMI handler's
+writes before the frame's first IRQ count as the vblank's wherever the SNES
+runs it. At most 8 IRQs run in a frame (the title's line wave asks for 89).
+
+Reentrancy: the runtime is not reentrant. The stubs hold the SNES IRQ off;
+an NMI that comes in the runtime, in the game's IRQ handler or in a lagging
+frame's NES NMI handler does only the vblank's transfers and leaves the rest
+to an SNES IRQ taken as soon as the runtime is left (or to the handler's
+end). The interrupts work on a stack of their own (`$1FFF` down: the game
+keeps the sound driver's variables low in page 1), and the game's handlers
+run on the game's stack below what they interrupted. An interrupt returns
+to code interrupted in a view in the view the banks map now (the NES NMI
+handler leaves R7 on the sound bank: the interrupted code is in a fixed
+bank). A frame whose queue the vblank has not taken yet is left out.
+
+Results: the first 300 logic frames' RAM equals the NES's (but for the stack
+page, the OAM buffer, the IRQ bytes, the RNG and a lag-dependent scratch
+byte); the title menu is the NES's picture pixel for pixel. The game lags:
+the intro runs at about half speed, the attract demo at a quarter
+(`python3 -m tools.snes.profile`: the runtime takes 70-80% of the frame).
+
+Debug builds: `make snes RT_FLAGS=-DVIEW_LOG` (the last 64 view switches at
+`$7E:4F00`), `RT_FLAGS=-DTIME_LOG` (events with their beam line at
+`$7E:4E00`).
+
 ## Not yet
 
-Running the IRQ handlers in the replay (the records come from the trace's
-real scanlines for now; `predict_irqs` is the counter the replay needs),
-mid-frame PPUDATA writes (they reach VRAM at the next vblank), the views' bank switching (`rt_prg` only records R6/R7), the joypads, the
-SNES NMI that calls the game's `nmi_handler` — milestones 1, 2 and 4, with
-`src/hw.inc`.
+Speed (see above); the IRQ handlers that write at several lines from one
+site (`irq_parallax_bands`: 67% agreement in `snes/irq_sites.inc`); mid-frame
+PPUDATA writes (they reach VRAM at the next vblank).

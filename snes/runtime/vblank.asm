@@ -157,7 +157,26 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda #$80
     pha
     plb
-    stz frame_ready         ; (a vblank meanwhile leaves the queue alone)
+    TLOG 11
+    lda frame_ready
+    beq :+
+    ; the last frame's queue has not been used (no vblank since): it stays,
+    ; and this frame is left out (its changes are still marked for the next
+    ; one; only its mid-frame records are dropped)
+    TLOG 12
+    stz rt_split_on
+    ldx #0
+    stx rt_split_count
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    rtl
+    .a8
+    .i16
+:   stz frame_ready         ; (a vblank meanwhile leaves the queue alone)
     ldx #0
     stx q_end
     stz queue
@@ -541,6 +560,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     bne :+
     jmp @not_ready          ; no frame prepared (start-up, or still preparing)
 :   stz frame_ready
+    TLOG 10
     lda reg_inidisp
     bpl :+
     sta INIDISP             ; forced blank before the transfers

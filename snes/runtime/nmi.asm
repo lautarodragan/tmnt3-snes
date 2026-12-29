@@ -4,11 +4,13 @@
 ;   rt_boot_game   after the SNES start-up (snes/boot.asm): the runtime, the
 ;                  sound program, then the NES reset handler in view 0, in
 ;                  native mode with 8-bit registers and the stack in page 1
-;   rt_nmi         the SNES NMI: the vblank's transfers (rt_vblank); then,
-;                  once the game runs and its PPUCTRL has NMIs on, the NES
-;                  NMI handler, entered as an interrupt would enter it: its
-;                  RTI comes back here, and the frame's work for the next
-;                  vblank (rt_frame_end) and the sound packet follow
+;   rt_nmi         the SNES NMI: the NES frame's end (its IRQs still due,
+;                  irq.asm), the vblank's transfers (rt_vblank); then, once
+;                  the game runs and its PPUCTRL has NMIs on, the NES NMI
+;                  handler, entered as an interrupt would enter it: its RTI
+;                  comes back here, and the frame's work for the next vblank
+;                  (rt_frame_end: after the frame's last IRQ if it has IRQs
+;                  to come, rt_irq_end) and the sound packet follow
 ;
 ; The NES vectors are read from the program's bank 31: the NMI handler at
 ; $FFFA, the reset handler at $FFF8 (the SNES build keeps a copy there: $FFFC
@@ -19,9 +21,10 @@
 
 .include "rt.inc"
 
-.export rt_boot_game, rt_nmi, rt_game_on, rt_nmis
+.export rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_frame
 .import rt_ctrl, rt_views_on, rt_view_bank, rt_prg
+.import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes
 
 .segment "BSS"
 rt_game_on:     .res 1
@@ -29,6 +32,13 @@ rt_nmis:        .res 2      ; SNES NMIs since start-up
 rt_nmi_depth:   .res 1      ; rt_nmi's nesting (an NMI in the NES handler of a lagging frame)
 rt_nmi_vec:     .res 3      ; the NES NMI handler in the current view (JML [])
 rt_reset_vec:   .res 3
+nmi_a:          .res 2      ; (GLUE_ENTER / GLUE_LEAVE's words)
+nmi_s:          .res 2
+nmi_x:          .res 2
+rt_priv_sp:     .res 2      ; the interrupts' own stack (rt.inc)
+rt_nes_sp:      .res 2
+end_pending:    .res 1      ; the frame's IRQs are still to come: rt_frame_end waits
+nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi_deferred)
 
 .segment "CODE"
 
@@ -38,6 +48,7 @@ rt_reset_vec:   .res 3
     .a8
     .i16
     jsl rt_init
+    jsl rt_irq_init
     jsl rt_apu_upload
     lda #$80
     pha
@@ -55,7 +66,10 @@ rt_reset_vec:   .res 3
     lda #1
     sta rt_views_on
     sta rt_game_on
+    ldx #RT_STACK
+    stx rt_priv_sp
     lda #$80
+    sta rt_nmitimen
     sta NMITIMEN            ; NMIs (no auto-joypad read: the game reads the pads itself)
     pea $0000
     pld
@@ -68,14 +82,7 @@ rt_reset_vec:   .res 3
 .endproc
 
 .proc rt_nmi
-    rep #$30
-    .a16
-    .i16
-    pha
-    phx
-    phy
-    phb
-    phd
+    GLUE_ENTER nmi_a, nmi_s
     sep #$20
     .a8
     lda #$00
@@ -89,9 +96,95 @@ rt_reset_vec:   .res 3
     inc rt_nmis
     sep #$20
     .a8
-    inc rt_nmi_depth
+    TLOG 1
+    ; the runtime is not reentrant: an NMI in it (the interrupted bank is
+    ; the runtime's) does the vblank's transfers only (they take a frame's
+    ; work only once it is complete) and leaves the rest to an SNES IRQ
+    ; taken as soon as the runtime is left, or to the end of the game's IRQ
+    ; handler (irq.asm)
+    ldy #4
+    lda (12,s),y            ; the interrupted code's bank (the interrupt's frame)
+    cmp #^rt_nmi
+    beq @later
+    lda rt_in_irq           ; the game's IRQ handler: the NES NMI handler waits for
+    bmi @later              ; it too (on the NES the IRQs are long done by the vblank)
+    lda rt_nmi_depth        ; and an NMI in the NES NMI handler of a lagging frame
+    cmp #2                  ; (one in the frame's own: its lagging path, nmi_lagged,
+    bcc :+                  ; which on the NES is done long before the next vblank)
+@later:
     jsl rt_vblank
+    jsl rt_irq_soon
+    lda #1
+    sta nmi_pending
+    bra @out
+:   lda #1
+    jsr nmi_body
+    jsl rt_nmi_deferred     ; (one that waited for the NES NMI handler)
+@out:
+    sep #$20
+    rep #$10
+    lda #0
+    pha
+    plb
+    VIEW_RETURN
+    GLUE_LEAVE nmi_x
+.endproc
+
+; from irq.asm: the NMI's work the runtime was in the way of
+.proc rt_nmi_deferred
+    php
+    rep #$30
+    phb
+    phd
+    sep #$20
+    .a8
+    lda #0
+    pha
+    plb
+    pea $0000
+    pld
+@again:
+    lda nmi_pending
+    beq :+
+    lda rt_nmi_depth        ; (in the NES NMI handler of a lagging frame: later,
+    cmp #2                  ; when it is done)
+    bcs :+
+    stz nmi_pending
+    TLOG 9
+    lda #0
+    jsr nmi_body
+    bra @again
+:   rep #$30
+    pld
+    plb
+    plp
+    rtl
+.endproc
+
+; the vblank's transfers (A = 1: from the NMI; 0: deferred, they were done
+; then), the NES frame's end and the NES NMI handler.
+; Called with DB 0, D 0, 8-bit A, I set.
+.proc nmi_body
+    .a8
+    beq :+
+    jsl rt_vblank           ; (first: the transfers must be done in the vblank)
+:   pha
+    inc rt_nmi_depth
+    lda rt_in_irq           ; (not in the game's IRQ handler: rt_nmi waits for its end)
+    pha
+    stz rt_in_irq
+    ; the NES frame ends: its last IRQs, then its records (for the next
+    ; vblank: this one has been used)
     lda rt_game_on
+    beq :+
+    jsl rt_irq_frame
+    lda end_pending
+    beq :+
+    stz end_pending
+    TLOG 7
+    jsl rt_frame_end
+    TLOG 8
+:   lda rt_game_on
     beq done
     lda rt_ctrl
     bpl done                ; the game's NMIs are off
@@ -99,30 +192,61 @@ rt_reset_vec:   .res 3
     sta rt_nmi_vec + 2
     pha
     plb                     ; the data bank on the view, as the game expects
-    sep #$30
-    .i8
-    phk                     ; an interrupt's frame: bank, address, P
-    pea nmi_back
-    sei
-    php
-    jml [rt_nmi_vec]
-nmi_back:                   ; (the NES NMI handler's RTI)
+    lda rt_nmi_depth
+    cmp #2
+    bcs :+                  ; (a lagging frame's: in the outer one's frame)
+    lda #1
+    sta rt_nmi_writes
+:   CALL_NES rt_nmi_vec, nmi_back
+    sep #$20
+    .a8
+    lda #0
+    sta f:rt_nmi_writes
+    TLOG 2
     lda f:rt_nmi_depth
     cmp #2
-    bcs :+                  ; nested (a lagging frame): the outer one prepares the vblank
-    jsl rt_frame_end
-:   jsl rt_apu_frame
+    bcs @apu                ; nested (a lagging frame): the outer one prepares the vblank
+    jsl rt_irq_due
+    bcc :+
+    lda #1                  ; IRQs to come: after the last one (irq.asm), or at the
+    sta f:end_pending       ; next NMI
+    bra @apu
+:   jsl rt_frame_end
+@apu:
+    jsl rt_apu_frame
 done:
-    lda f:rt_nmi_depth
-    dec a
-    sta f:rt_nmi_depth
-    rep #$30
-    .a16
-    .i16
-    pld
+    sep #$20
+    .a8
+    lda #0
+    pha
     plb
-    ply
-    plx
     pla
-    rti
+    sta rt_in_irq
+    dec rt_nmi_depth
+    pla
+    rts
+.endproc
+
+; from irq.asm after an IRQ handler, when the frame has no IRQ left: the
+; frame's work for the next vblank, if the NMI left it for then
+.proc rt_irq_end
+    php
+    sep #$20
+    .a8
+    lda f:end_pending
+    beq :+
+    lda #0
+    sta f:end_pending
+    ; (the NMI waits meanwhile: the NES NMI handler's writes would go into
+    ; the queue rt_frame_end is closing; an NMI that comes is taken after)
+    lda f:rt_nmitimen
+    and #$7F
+    sta f:NMITIMEN
+    TLOG 3
+    jsl rt_frame_end
+    TLOG 4
+    lda f:rt_nmitimen
+    sta f:NMITIMEN
+:   plp
+    rtl
 .endproc

@@ -25,7 +25,7 @@
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
-.export rt_views_on, rt_view_bank, rt_vlog
+.export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen
 .import rt_view_table
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
@@ -47,6 +47,7 @@ rt_prg:         .res 2      ; R6, R7
 rt_views_on:    .res 1      ; set by the port's start-up: R6/R7 switch views (not in tests)
 rt_view_bank:   .res 1      ; $80 + the view the game runs in
 rt_vlog:        .res 1
+rt_nmitimen:    .res 1      ; NMITIMEN's value (the NMI held off around a view switch; irq.asm's timer)
 rt_pal:         .res 32     ; palette RAM
 rt_pal_dirty:   .res 1
 rt_rows:        .res 8      ; dirty tilemap rows: bytes 0-3 nametable 0, 4-7 nametable 1
@@ -911,11 +912,15 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sta rt_prg - 6,x
     LEAVE
 @switch:
+    .a8
+    .i16
     ; the register, the view and the return bank change together: an NMI in
     ; between would run the NES NMI handler (and its own bank switches) with
     ; them out of step, so the SNES NMI is held off meanwhile (an NMI that
     ; comes then is taken when NMIs are back on, the vblank flag being set)
-    stz NMITIMEN
+    lda rt_nmitimen
+    and #$7F
+    sta NMITIMEN
     lda rt_val
     sta rt_prg - 6,x
     ; the view of R7 ($A000) and R6 ($C000): the code goes on at the same
@@ -944,11 +949,15 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     adc #$80
     cmp rt_view_bank
     bne :+
-    lda #$80
+    lda rt_nmitimen
     sta NMITIMEN
     LEAVE
-:   sta rt_view_bank
-    ; (a log of the last 64 switches for debugging: RT_VIEW_LOG)
+:   .a8
+    .i16
+    sta rt_view_bank
+.ifdef VIEW_LOG
+    ; (a log of the last 64 switches for debugging: RT_VIEW_LOG; make
+    ; snes RT_FLAGS=-DVIEW_LOG)
     pha
     lda rt_vlog
     rep #$20
@@ -957,9 +966,9 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     tax
     sep #$20
     .a8
-    lda 12,s                ; (A pushed: the frame is one byte deeper) the stub's
+    lda 13,s                ; (A pushed: the frame is one byte deeper) the stub's
     sta f:RT_VIEW_LOG,x     ; caller: its JSR's return address, beyond the JSL's
-    lda 13,s
+    lda 14,s                ; and the stub's PHP
     sta f:RT_VIEW_LOG + 1,x
     lda 11,s
     sta f:RT_VIEW_LOG + 2,x
@@ -970,10 +979,11 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     adc #4
     sta rt_vlog
     pla
+.endif
     sta 10,s                ; the return bank
     pha
     plb                     ; the data bank
-    lda #$80
+    lda rt_nmitimen
     sta NMITIMEN
     LEAVE
 .endproc
