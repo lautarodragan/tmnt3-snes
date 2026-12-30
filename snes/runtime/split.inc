@@ -2524,10 +2524,12 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     cmp f:$7E0000,x
     beq :++
 :
-    ldx hdma_front              ; (not the shape after all: the last picture again)
-    stx b_buf
+    ldx hdma_front              ; (not the shape after all: the last picture again,
+    stx b_buf                   ; and the objects and palette wait with it)
     sep #$20
     .a8
+    lda #1
+    sta pic_again
     sec
     rts
     .a16

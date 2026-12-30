@@ -25,7 +25,7 @@
 
 .include "rt.inc"
 
-.export rt_oam_dma, rt_oam_init, rt_oam_dirty, rt_oam_src
+.export rt_oam_dma, rt_oam_init, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .export rt_draw_pieces, rt_draw_oam_pieces, rt_hide_rest, rt_hide_to_end
 .import rt_ctrl
 
@@ -39,6 +39,7 @@ oam_all:        .res 1      ; every sprite to convert (bit 0; bit 1: the next DM
 oam_par:        .res 1      ; the buffer of the last DMA
 oam_obase:      .res 2
 rt_oam_src:     .res 2      ; .loword of the objects for the vblank (bank $7E)
+rt_oam_queued:  .res 2      ; .loword of the objects in the vblank's queue, not sent yet (0: none)
 oam_last:       .res 512    ; the page of each buffer's last DMA (direct page)
 ; the native sprites (docs/snes-native.md 4): the game's drawing writes
 ; RT_OAM itself, oam_buffer is left alone
@@ -162,6 +163,8 @@ nx:
 ; sprites that changed since then are converted (all of them when PPUCTRL's
 ; sprite size changed); the attributes through a table.
 RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
+RT_OAM3 = $7EB800               ; (the third: the native drawing's, while a frame end
+                                ; left for the next NMI has queued the other two's)
 .proc rt_oam_dma
     php
     APU_POLL
@@ -185,10 +188,27 @@ RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
     lda f:w_base
     clc
     adc #.loword(RT_OAM)
-    sta f:rt_oam_src
-    lda f:w_base
-    eor #.loword(RT_OAM2) - .loword(RT_OAM)
+    pha                     ; the new source: the buffer just drawn
+    ; the drawing goes to the old source, unless the vblank's queue still
+    ; holds it (a frame end left for the next NMI prepared it just before
+    ; this handler): then to a buffer that is neither (the NES shows the
+    ; queued page and its CHR banks until the vblank, consistently)
+    lda f:rt_oam_src
+    cmp f:rt_oam_queued
+    bne @take
+    lda #.loword(RT_OAM)
+    jsr @free
+    beq @take
+    lda #.loword(RT_OAM2)
+    jsr @free
+    beq @take
+    lda #.loword(RT_OAM3)   ; (three buffers, two excluded: this one is free)
+@take:
+    sec
+    sbc #.loword(RT_OAM)
     sta f:w_base
+    pla
+    sta f:rt_oam_src
     sep #$20
     .a8
 @same:
@@ -196,6 +216,17 @@ RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
     sta f:rt_oam_dirty
     plp
     rtl
+@free:                      ; Z set if buffer A (16-bit) is neither the new source
+    .a16                    ; (3,s: under the return address) nor the queued one
+    cmp 3,s
+    beq @used
+    cmp f:rt_oam_queued
+    beq @used
+    sep #$02                ; (Z set: free)
+    rts
+@used:
+    rep #$02
+    rts
 :
     rep #$30
     pha
@@ -324,15 +355,18 @@ oam_attr_tab:
     ldx #.loword(RT_OAM)
     stx rt_oam_src
     ldx #0
+    stx rt_oam_queued
 :   lda #$F0
     sta f:RT_OAM,x
     sta f:RT_OAM2,x
+    sta f:RT_OAM3,x
     inx
     cpx #512
     bne :-
 :   lda #0
     sta f:RT_OAM,x
     sta f:RT_OAM2,x
+    sta f:RT_OAM3,x
     inx
     cpx #544
     bne :-
@@ -442,20 +476,18 @@ done:
     stz w_fresh
     lda 1,s
     beq @go
-    ; copy the other buffer (the last one drawn) into this one
+    ; copy the last one handed over into this one
     phb
     rep #$30
     .a16
     phx
     phy
+    ldx rt_oam_src          ; (the page of the last DMA)
     lda w_base
-    beq :+
-    ldx #.loword(RT_OAM)
-    ldy #.loword(RT_OAM2)
-    bra :++
-:   ldx #.loword(RT_OAM2)
-    ldy #.loword(RT_OAM)
-:   lda #512 - 1
+    clc
+    adc #.loword(RT_OAM)
+    tay
+    lda #512 - 1
     mvn #$7E, #$7E
     ply
     plx

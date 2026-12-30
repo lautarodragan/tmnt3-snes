@@ -487,6 +487,11 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
                     ("nametable 0", vram[0x3000:0x3000 + 1920], exp.tilemap(nt, 0)),
                     ("nametable 1", vram[0x3000 + 0x800:0x3800 + 1920], exp.tilemap(nt, 1))):
                 ok = got == want
+                if not ok and k in deferred_frames:
+                    # (the vblank's budget left rows for the next frame:
+                    # the order is OAM, palette, CHR, rows)
+                    stats[name + " a row deferred"] += 1
+                    continue
                 stats[name + (" ok" if ok else " differs")] += 1
                 if not ok:
                     ok_all = False

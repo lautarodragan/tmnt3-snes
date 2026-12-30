@@ -23,6 +23,7 @@
 
 .export rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_frame
+.import rt_bank_select
 .import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, np_frame
 .import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
 
@@ -108,6 +109,8 @@ nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi
     beq @later
     lda rt_in_irq           ; the game's IRQ handler: the NES NMI handler waits for
     bmi @later              ; it too (on the NES the IRQs are long done by the vblank)
+    lda rt_bank_select      ; hw_map_pair's remap (bank 31, bit 7): an NMI handler that
+    bmi @later              ; maps the pair being mapped would find rt_prg ahead of the view
     lda rt_nmi_depth        ; and an NMI in the NES NMI handler of a lagging frame
     cmp #2                  ; (one in the frame's own: its lagging path, nmi_lagged,
     bcc :+                  ; which on the NES is done long before the next vblank)

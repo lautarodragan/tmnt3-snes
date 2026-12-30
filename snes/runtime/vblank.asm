@@ -32,6 +32,7 @@
 .export rt_frame_end, rt_vblank, rt_vblank_init
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
+.export hdma_front
 .export rt_np_hud, rt_np_split2
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, np_frame
@@ -40,7 +41,7 @@ irq_cur = 0                 ; (no IRQ model in the tests: rt_np_hud says no ther
 .else
 .import irq_cur
 .endif
-.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src
+.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4608
@@ -59,6 +60,10 @@ q_src:      .res 3
 budget:     .res 2
 reg_tmw:    .res 1
 frame_ready: .res 1         ; rt_frame_end has prepared the queue and tables
+oam_high:   .res 1          ; the OAM's high table still to send (start-up)
+want_oam:   .res 2          ; rt_frame_end: the objects' size, the palette's (0: none)
+want_pal:   .res 2
+pic_again:  .res 1          ; build_picture kept the last picture (np_build)
 reg_inidisp: .res 1
 vb_tmp:     .res 2
 vb_row:     .res 2
@@ -92,6 +97,8 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     cpx #6
     bne :-
     stz queue
+    lda #1
+    sta oam_high
     stz WH0                 ; window 1: X 0-7 (the left column)
     lda #7
     sta WH1
@@ -152,6 +159,35 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     rts
 .endproc
 
+; budget -= X / budget += X (X: 16-bit)
+.proc reserve
+    .a8
+    .i16
+    rep #$21
+    .a16
+    txa
+    eor #$FFFF
+    sec
+    adc budget
+    sta budget
+    sep #$20
+    .a8
+    rts
+.endproc
+
+.proc unreserve
+    .a8
+    .i16
+    rep #$21
+    .a16
+    txa
+    adc budget
+    sta budget
+    sep #$20
+    .a8
+    rts
+.endproc
+
 .proc rt_frame_end
     php
     APU_POLL
@@ -204,24 +240,63 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 @budget:
     stx budget
 
-    ; OAM
+    ; the objects and the palette: their budget first (they go with the
+    ; picture), queued after it unless it is the last picture again
+    ; (np_build): then they wait too, the frame shown as a whole (the NES
+    ; state of one frame: objects, palette, CHR banks, scroll)
+    ldx #0
     lda rt_oam_dirty
+    beq :++
+    ldx #512                ; the low table only: the high table (X bit 8,
+    lda oam_high            ; size) stays 0 after the first transfer, and 32
+    beq :+                  ; bytes less lets two OBJ blocks (both players'
+    ldx #544                ; poses, an enemy set) go with the objects
+:   jsr reserve
+:   stx want_oam
+    ldx #0
+    lda rt_pal_dirty
+    beq :+
+    ldx #160
+    jsr reserve
+:   stx want_pal
+    stz pic_again
+
+    ; the picture: HDMA tables from the frame-start state and the splits,
+    ; and the CHR images they need (split.inc)
+    sep #$20
+    .a8
+    jsr build_picture
+
+    lda pic_again
+    beq :+
+    ldx want_oam            ; (the budget back, for the rows)
+    jsr unreserve
+    ldx want_pal
+    jsr unreserve
+    jmp @no_pal
+:
+    ; OAM
+    ldx want_oam
     beq @no_oam
+    jsr unreserve
     stz rt_oam_dirty
+    stz oam_high
     ldx rt_oam_src          ; (oam.asm's buffer of the last DMA)
     stx q_src
+    stx rt_oam_queued       ; (oam.asm draws elsewhere until the vblank has sent it)
     lda #^RT_OAM
     sta q_src + 2
     ldx #0
     stx vb_tmp
-    ldx #544
+    ldx want_oam
     lda #Q_OAM
     jsr q_add
 @no_oam:
 
     ; palette: converted into cg_stage, two transfers
-    lda rt_pal_dirty
+    ldx want_pal
     beq @no_pal
+    jsr unreserve
     stz rt_pal_dirty
     ldy #0
 :   jsr colour
@@ -245,12 +320,6 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda #Q_CGRAM
     jsr q_add
 @no_pal:
-
-    ; the picture: HDMA tables from the frame-start state and the splits,
-    ; and the CHR images they need (split.inc)
-    sep #$20
-    .a8
-    jsr build_picture
 
     ; tilemap rows, a run of dirty rows in one transfer
     rep #$20
@@ -690,16 +759,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz OAMADDL
     stz OAMADDH
     lda #<OAMDATA
-    sta BBAD0 + $20
-    ; the objects of the last OAM DMA as they are now (rt_oam_src), not
-    ; the buffer the queue was prepared with: a frame end left for the next
-    ; NMI (end_pending, nmi.asm) prepares the queue just before the next NES
-    ; NMI handler's $4014 hands that buffer to the drawing; the NES shows
-    ; the page of its last $4014
-    ldy rt_oam_src
-    sty A1T0L + $20
-    lda #^RT_OAM
-    bra @chan2_bank
+    bra @chan2
 @cgram:
     lda queue + 1,x
     sta CGADD
@@ -709,7 +769,6 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ldy queue + 3,x
     sty A1T0L + $20
     lda queue + 5,x
-@chan2_bank:
     sta A1B0 + $20
     ldy queue + 6,x
     sty DAS0L + $20
@@ -727,6 +786,8 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     bra @next
 @done:
     stz queue
+    stz rt_oam_queued
+    stz rt_oam_queued + 1
     ; the frame's HDMA tables (split.inc): channels 3-7
     ldx b_buf
     stx hdma_front

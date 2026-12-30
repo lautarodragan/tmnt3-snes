@@ -40,7 +40,7 @@ rt_w:           .res 1      ; the write toggle
 rt_fine_x:      .res 1
 rt_readbuf:     .res 1
 rt_mirror:      .res 1      ; MMC3 $A000 bit 0: 0 vertical, 1 horizontal
-rt_bank_select: .res 1
+rt_bank_select: .res 1      ; (bit 7: hw_map_pair's remap under way, src/bank_1F.asm)
 rt_chr:         .res 6      ; R0-R5
 rt_chr_dirty:   .res 1      ; bit n: Rn changed since the last vblank
 rt_prg:         .res 2      ; R6, R7

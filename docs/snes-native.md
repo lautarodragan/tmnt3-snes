@@ -265,6 +265,15 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | joypads | 342150b | 124 | 91 | 105 | 116 |
 | native `draw_vram_screen` | 7a79863 | 86 | 86 | 103 | 115 |
 | sprite loop's direct page aligned; lag-frame OAM | (this) | 85 | 86 | 101 | 107 |
+| objects and CHR of one frame; `hw_map_pair` without the second write (**) | (this) | 85 | 85 | 98 | 110 |
+
+(**) Stage 2 2P's lag-free figure moves with the lag of the normal run
+(its DMA instructions are charged the normal run's average cycles, which
+grow with the transfers a lagging frame piles up): 107 at da19b8d had a
+normal run lagging 27% of its frames; the same build with only the
+`hw_map_pair` change below (two instructions fewer) lags 39% and reads
+113. `lagfree_profile --procs` shows the difference in rt_vblank,
+rt_frame_end, tpl_apply and row_bit, the per-frame work.
 
 (*) The sprite drawing and conversion went from 27% to 20% of a frame,
 but that run lagged more (49% of its frames against 31%), and the IRQ
@@ -347,12 +356,46 @@ in the called code must still return into the right view.
   line early (SNES line 57 in the sky colour above the TV). tools/snes/
   irq_sites.py now plays the story too ("story"); tests/test_snes_story.py
   compares the whole story with the NES picture by picture.
-* **Sprite jitter in lag frames** (reported on 03f1e85: Leo's and the
-  enemies' jumps going a frame ahead and back while the game lags): a frame
-  end left for the next NMI (`end_pending`: the frame's IRQs not yet run)
-  prepared the vblank's queue right before the next NES NMI handler, whose
-  `$4014` then handed that queue's object buffer to the drawing; the next
-  vblank showed the new frame's objects half or fully drawn, then the
-  older ones. The vblank's OAM DMA now takes `rt_oam_src` as it is at the
-  transfer (the page of the last `$4014`, as the NES shows).
-  tests/test_snes_oam.py checks every frame of a lagging stage-1 play.
+* **Sprite jitter and broken poses in lag frames** (reported on 03f1e85:
+  Leo's and the enemies' jumps going a frame ahead and back while the game
+  lags; Leo's jump pose drawn with the standing pose's tiles for a frame): a
+  frame end left for the next NMI (`end_pending`: the frame's IRQs not yet
+  run) prepared the vblank's queue right before the next NES NMI handler,
+  whose `$4014` then handed that queue's object buffer to the drawing; the
+  next vblank sent the new frame's objects (half or fully drawn) with the
+  CHR banks of the queue's frame, then the older objects again. Now the
+  drawing goes to a third buffer (RT_OAM3) while the queue holds the one it
+  would take (`rt_oam_queued`), so each vblank sends one frame's objects
+  and CHR banks together, as the NES shows its last `$4014`'s page with
+  that frame's banks. tests/test_snes_oam.py checks every frame of a
+  lagging stage-1 play (fails on 03f1e85).
+
+  Two more ways a frame showed the objects of one NES frame with the
+  sprite banks of another, found by tests/test_snes_oam_chr.py (per
+  emulated frame, the OAM shown and the banks in the OBJ image of the
+  picture's top must be one NMI's pair: its `$4014` page and the R2-R5 its
+  `set_chr_banks` wrote, `chr_banks_1000_lag`; only the blocks the visible
+  objects draw from count; stage 1 1P and stage 2 2P, lagging):
+  * the queue had no room for two OBJ blocks with the objects (2 x 2048 +
+    544 bytes against a budget of 4608): both players' poses, or an enemy
+    set, changing in one NMI drew one of them a frame late. The OAM's high
+    table never changes after the first transfer: the vblank sends the
+    512 bytes of the low table only, and the two blocks fit.
+  * a frame whose status-bar template no longer matched the buffer it went
+    into (np_build: an SNES vblank between the status bar's IRQ and the
+    frame end swaps the buffers) shows the last picture again, its HDMA
+    tables and CHR images, but its objects and palette went out new. Now
+    rt_frame_end reserves their budget, builds the picture, and queues them
+    only if it is a new one (`pic_again`); else they wait with it.
+
+  The VERIFY build with the third buffer hung in the story (L's report:
+  bench stalled at logic frame ~1340). The cause was older and only
+  uncovered by the new timing: an NMI between `hw_map_pair`'s write of
+  `rt_prg` and its view switch, whose `update_sound_lagged` maps the same
+  bank ($3A, the sound driver), found `rt_prg` already holding it and took
+  the "same bank again" exit of `rt_mmc3_data`, so `sound_frame` ran in the
+  old view (bank 14's code at `$A1A1`, an endless loop). `hw_map_pair` now
+  sets bit 7 of `rt_bank_select` for its whole remap and `rt_nmi` leaves
+  the NES NMI handler for after it (as for an NMI in the runtime); its
+  second write of `rt_prg` went with it (no NMI handler runs in between
+  any more). The "same bank" exit stays as it was: it is hot.
