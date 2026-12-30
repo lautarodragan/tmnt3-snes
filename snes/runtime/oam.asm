@@ -993,7 +993,10 @@ ZP_1A = $1A
 
 .segment "BSS"
 nf_z:       .res 1              ; zp_09 less zp_1E
-nf_n:       .res 2              ; the pieces (the high byte 0)
+nf_n4:      .res 2              ; the pieces * 4 (the low byte)
+nf_obj:     .res 2              ; the next object's place (.loword, RT_OAM's bank)
+nf_k:       .res 2              ; the object's flips: oam_attr_tab[zp_08] ^ $20 in the
+                                ; high byte, the low byte 0
 nf_base:    .res 2              ; zp_0A | (zp_09 less zp_1E) << 8
 nf_jmp:     .res 2              ; the first piece's code (piece n - 1)
 nf_t:       .res 2              ; the tables' index: m * $4000 + t * $100 + j
@@ -1019,6 +1022,8 @@ sc_eq:      .res 16
     sta a:oam_native        ; rt_hide_rest does it: draw_objects writes the
     sta a:w_dirty           ; buffer from 0)
     stz a:w_fresh
+    stz ZP_1B               ; (draw_objects' zp_1B = 0 below: the objects from the
+    jsr nf_obj_set          ; buffer's start)
     jsr sort_order
     lda #$3F
     sta ZP_0C
@@ -1267,7 +1272,7 @@ sc_eq:      .res 16
     sta a:rt_spr_pair
     lda #1
     jsl draw_pieces_p2
-    rts
+    jmp nf_obj_set
 .endproc
 
 ; draw_metasprite, A = the sprite number (A, index 8 bits). C set: the 64
@@ -1324,6 +1329,17 @@ sc_eq:      .res 16
     .i8
     lda #0
     jsl draw_pieces_gen
+::nf_obj_set:               ; (zp_1B moved: the objects' place again; C kept)
+    php
+    rep #$21
+    .a16
+    lda ZP_1B
+    and #$00FF
+    asl a
+    adc a:w_base
+    adc #.loword(RT_OAM)
+    sta a:nf_obj
+    plp
     rts
 .endproc
 
@@ -1331,8 +1347,6 @@ sc_eq:      .res 16
 .proc fast
     .a8
     .i16
-    lda f:TAB_N,x
-    sta a:nf_n
     lda ZP_1D               ; the pieces' bank (bit 6 of zp_1D: the tiles with
     asl a                   ; bit 6 set, 5 banks on)
     asl a
@@ -1340,14 +1354,24 @@ sc_eq:      .res 16
     bcc :+
     adc #NAT_Z40 - 1
 :   pha
+    lda ZP_0C               ; (the counts as the NES leaves them, first: zp_0C
+    sec                     ; less the pieces, zp_1B 4 on per piece)
+    sbc f:TAB_N,x
+    sta ZP_0C
+    lda f:TAB_N,x
+    asl a
+    asl a
+    sta a:nf_n4
+    clc
+    adc ZP_1B
+    sta ZP_1B
     lda #0
     xba
     lda ZP_08
     tax
-    lda a:oam_attr_low,x    ; the object's flips (the general loop's nd_k)
+    lda a:oam_attr_low,x    ; the object's flips (as the general loop's nd_k)
     eor #$20
-    sta a:nd_k + 1
-    stz a:nd_k              ; (others use nd_k as they like)
+    sta a:nf_k + 1
     plb                     ; the data bank: the pieces
     lda a:nf_z
     sta ZP_09
@@ -1355,22 +1379,21 @@ sc_eq:      .res 16
     ldy ZP_10
     rep #$21
     .a16
-    lda ZP_1B
-    and #$00FF
-    asl
-    adc a:w_base
-    adc #.loword(RT_OAM)
-    pha                     ; (the objects)
     lda ZP_09               ; zp_09 | zp_0A << 8
     xba
     sta a:nf_base
-    lda a:nf_n
+    lda a:nf_n4
     and #$00FF
-    asl
+    lsr a
     tax
     lda f:fast_entry - 2,x
     sta a:nf_jmp
-    plx
+    txa
+    asl a
+    asl a                   ; (8 bytes a piece)
+    adc a:nf_obj            ; (C clear)
+    ldx a:nf_obj
+    sta a:nf_obj
     jmp (nf_jmp)
 .endproc
 
@@ -1397,7 +1420,7 @@ pair_of_t:
     adc #$0800
     sta f:OBJ_BANK + 8 * i + 4,x
     lda a:4 * i + 3,y           ; tile | attributes
-    eor a:nd_k
+    eor a:nf_k
     bmi flip
     sta f:OBJ_BANK + 8 * i + 2,x
     inc a
@@ -1424,16 +1447,6 @@ fast_done:
     sep #$30
     .a8
     .i8
-    lda a:nf_n
-    asl
-    asl
-    clc
-    adc ZP_1B
-    sta ZP_1B
-    lda ZP_0C
-    sec
-    sbc a:nf_n
-    sta ZP_0C
     clc
     rts
 

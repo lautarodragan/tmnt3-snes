@@ -1495,16 +1495,21 @@ in the called code must still return into the right view.
     did, and the last result is copied (sc_n, sc_slot, sc_out, sc_eq).
   * nat_begin's flags (oam_native, w_dirty, w_fresh) once per call: the
     buffer is drawn from 0, as the first object's draw or rt_hide_rest
-    would set them.
+    would set them. The next object's place in the buffer is kept
+    (nf_obj, set again after the general code), and zp_0C and zp_1B are
+    counted before the pieces are written.
   * **RUNTIME2** (snes/snes.cfg, tools/snes/mkrom.py): the runtime's bank
     $C0 had 600 bytes left; a second code area, segment CODE2, is the lower
     half of bank $DF (ROM offset $1F0000; runtime.bin is RUNTIME, VIEWTAIL,
     then RUNTIME2; bench.dma_starts and profile.runtime_labels know it).
     The ROM stays 2048 KB (banks 23-31 were free).
-  OAM: the same sequence as before in every frame of every stretch of the
-  old-against-new runs (O/oamcmp, imgcmp: stage 1, 2 2P, 3, 3 2P, 5, the
-  attract and the intro), but stage 5, where one more intermediate picture
-  is shown (timing).
+  OAM: the visible objects the same as before in every frame of every
+  stretch of the old-against-new runs (O/oamcmp, imgcmp: stage 1, 2 2P, 3,
+  3 2P, 5, the attract and the intro), but stage 5, where one more
+  intermediate picture is shown (timing); in one OAM state of stage 2 2P
+  and one of stage 5 the hidden objects' stale X bytes differ (the buffer
+  a frame draws into: not shown). introcmp 1210 of 1210, stagecmp stage 3
+  1832, stage 2 1949 (1948), stage 3 2P 1827, U/flips.py 63.
 * **hw_map_pair without the NMI hold** (src/bank_1F.asm). The view
   (rt_view_bank) is written first, in one store, then R7/R6 (rt_prg): an
   interrupt returns into rt_view_bank with the data bank on it
@@ -1530,23 +1535,24 @@ in the called code must still return into the right view.
   update_enemy_common from bank 1 to bank 2/3 and back, two round trips per
   enemy with nothing in between that a lazy view could skip (the caller's
   code is in the pair window).
-* **Where it stands** (AA): bench lag-free, intro 57.1 (the same),
-  attract 65.0 to 62.3, stage 2 76.8 to 73.0, stage 2 2P 84.1 to 79.3,
-  stage 3 67.7 to 66.3, stage 3 2P 81.7 to 79.6, stage2_wave (450 logic
-  frames) 86.3 to 81.0. In the wave's window (W/lfwin.py, 1966-2000) 115.2% to
-  106.1%; per logic frame over the stretch (V/lfdist.py) the peak from
-  143.4% to 136.2%, the highest 10-frame mean from 128 to 115,
-  frames above 100%: 153 of 449 to 1150, above 110%: 113 to 45.
-  Stage 3 2P's burst (logic frames 1300-1500 of its stretch, lfwin) 105.7%
-  to 100.6%. The drift test's stage 3 2P passes now (at most +3, its
-  tolerance, at logic frame 3082 before the sort's cache; W/sdrift.py +1
-  at 3200 where it was +14, bsnes the same): no longer an expected failure. The waves are still
-  above 100% at their peaks: of the 106.1% in the window, the sprite path
-  is now about 21 (obj_draw and its fast part 7.7, the pieces 6, the NES
-  loops' transcript 3.7, the sort 2.8 before the comparisons' cache), the
-  far calls about 9.6, the runtime's PPU, IRQ and vblank work about 25 and
-  the game's own logic (banks 1, 3, $0E ...) about 35; what is left at the
-  peaks grows with the enemies' count in the game's own code.
+* **Where it stands** (AA): bench lag-free, intro 57.1 to 57.2, attract
+  65.0 to 62.3, stage 2 76.8 to 73.0, stage 2 2P 84.1 to 79.3, stage 3
+  67.7 to 66.4, stage 3 2P 81.7 to 79.7, stage2_wave (450 logic frames)
+  86.3 to 80.9. In the wave's window (W/lfwin.py, 1966-2000) 115.2% to
+  106.0%; per logic frame over the stretch (V/lfdist.py) the peak from
+  143.4% to 136.2%, the highest 10-frame mean from 128 to 115, frames above
+  100%: 153 of 449 to 118, above 110%: 113 to 43. Stage 3 2P's burst
+  (logic frames 1300-1500 of its stretch, lfwin) 105.7% to 100.6%. The
+  drift test's stage 3 2P passes now (at most +3, its tolerance, at logic
+  frame 3082 before the sort's cache; W/sdrift.py -1 at 3200 where it was
+  +14, bsnes the same): no longer an expected failure. The waves are still
+  above 100% at their peaks: of the 106.0% in the window, the sprite path is
+  now about 20 (obj_draw and its fast part 7.2, the pieces 6, the NES loops'
+  transcript 3.7, the sort 2.7: the cache hits few frames in a wave, where
+  the enemies' order changes), the far calls about 9.6, the runtime's PPU,
+  IRQ and vblank work about 25 and the game's own logic (banks 1, 3, $0E
+  ...) about 35; what is left at the peaks grows with the enemies' count in
+  the game's own code.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1564,7 +1570,7 @@ in the called code must still return into the right view.
   lines' moves as a patch of the line counts (the full builds left: 0.05 a
   frame, about 30% of a frame each)). Stage 2 2P and the waves: the bands
   as HDMA values without records at all, the native draw_objects' per-object
-  part (about 2100 master cycles an object: obj_draw, fast, fast_done), the
+  part (about 1950 master cycles an object: obj_draw and fast), the
   far calls' remaps, the game's own enemy logic (banks 1 and 3). Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an
   assemble-time option.
