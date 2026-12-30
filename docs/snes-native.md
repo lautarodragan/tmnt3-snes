@@ -299,7 +299,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | native `flush_ppu_queue` (9.2) | 5e949da | 80.8 | 83.2 | 97.4 | 106.0 |
 | the start's vertical scroll patched; IRQ CHR writes in one call; the row scan and `row_palettes` (9.2) | (a-c) | 72.6 | 78.4 | 93.7 | 102.3 |
 | direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | cd726e3 | 70.2 | 77.4 | 93.7 | 102.6 |
-| an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | (this) | 68.4 | 77.4 | 93.8 | 102.4 |
+| an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | 683dd65 | 68.4 | 77.4 | 93.8 | 102.4 |
+| the queue's rows and attribute bytes (9.2) | (this) | 66.8 | 77.1 | 93.8 | 102.5 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -773,7 +774,15 @@ in the called code must still return into the right view.
   call of rt_ppu_write_2007 per byte: the box scenes' 32 palette bytes from
   about 35 lines to 9.
 
-  The plain build reaches the title menu at frame 1333 (cd726e3: 1350; the
+* **The queue's rows and attributes** (ppu.asm, `fq_put`): a string along
+  a row goes into the tilemap shadow in a 7-instruction loop (a run in 5),
+  and attribute bytes with increment 1 straight into RT_ATTR with the rows
+  of their blocks marked once (they took the slow path, rt_ppu_write_2007 and
+  nt_write's four `mark_row` calls a byte). The rain's NES NMI handler
+  prologue (two rows of 32 tiles and 8 attribute bytes a frame) went from
+  107 lines to 66, and the rain runs 50 logic frames per 50 (was 48-49).
+
+  The plain build reaches the title menu at frame 1330 (cd726e3: 1350; the
   NES 1246 + about 76 of later boot). Left: the box scenes still lag (48-49
   logic frames per 50: their frame end starts at line 212, after the last
   IRQ, and runs to 231-236, then the late flush, so the NES NMI handler

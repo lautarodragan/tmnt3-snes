@@ -1621,6 +1621,7 @@ fq_r1:      .res 2              ; (the last row)
 fq_cnt:     .res 2
 fq_last:    .res 2              ; (the last byte's offset in the nametable)
 fq_step:    .res 2
+fq_end:     .res 2              ; (the string's end in FQ)
 .segment "CODE"
 fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 
@@ -1765,7 +1766,10 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     jmp @slow
 @row:
     lda rt_off
-    clc
+    cmp #$03C0
+    bcc :+
+    jmp @attr
+:   clc
     adc fq_cnt
     dec a
     cmp #$03C0
@@ -1785,6 +1789,35 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     asl
     tax                     ; the tilemap byte
     ldy fq_src
+    lda fq_step
+    cmp #2
+    bne @loop               ; (down a column)
+    tya                     ; along a row: the string's end in FQ
+    clc
+    adc fq_n
+    sta fq_end
+    sep #$20
+    .a8
+    lda fq_kind
+    beq @row_run
+@row_str:
+    lda a:FQ,y
+    sta f:RT_TILEMAP,x
+    inx
+    inx
+    iny
+    cpy fq_end
+    bne @row_str
+    bra @marks
+@row_run:
+    ldy fq_n
+    lda fq_val
+:   sta f:RT_TILEMAP,x
+    inx
+    inx
+    dey
+    bne :-
+    bra @marks
 @loop:
     .a16
     sep #$20
@@ -1803,6 +1836,9 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     tax
     dec fq_n
     bne @loop
+@marks:
+    rep #$20
+    .a16
     lda rt_off              ; the rows from v's to the last byte's: dirty
     lsr
     lsr
@@ -1868,8 +1904,9 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 :   lda fq_val
 :   ldx rt_v
     cpx #$3F00
-    bcs @pal
-    jsl rt_ppu_write_2007
+    bcc :+
+    jmp @pal
+:   jsl rt_ppu_write_2007
 @next:
     rep #$20
     .a16
@@ -1882,17 +1919,98 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     .a8
     ldy fq_y
     rts
+@attr:                      ; attribute bytes with increment 1 that stay in the
+    .a16                    ; nametable's attributes: to RT_ATTR, as nt_write does
+    ldx rt_inc              ; them, and the rows of their blocks dirty once
+    cpx #1
+    beq :+
+@to_slow:
+    jmp @slow
+:   clc
+    adc fq_cnt
+    dec a
+    cmp #$0400
+    bcs @to_slow
+    sbc #$03C0 - 1          ; (C clear: the last byte's attribute index)
+    lsr
+    lsr
+    lsr
+    asl
+    asl                     ; its block row * 4
+    adc #4
+    cmp #31
+    bcc :+
+    lda #30                 ; (rows 30, 31 do not exist)
+:   sta fq_r1               ; the rows to mark: up to fq_r1 - 1
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    lda #$0400
+:   sta rt_phys
+    lsr
+    lsr
+    lsr
+    lsr                     ; $0400 -> $40
+    sta fq_r
+    lda rt_off
+    sec
+    sbc #$03C0
+    ora fq_r
+    tax                     ; RT_ATTR's index
+    lda rt_off
+    sec
+    sbc #$03C0
+    lsr
+    lsr
+    lsr
+    asl
+    asl
+    sta fq_last             ; the first row to mark
+    ldy fq_src
+    sep #$20
+    .a8
+@attr_byte:
+    lda fq_kind
+    beq :+
+    lda a:FQ,y
+    iny
+    bra :++
+:   lda fq_val
+:   sta f:RT_ATTR,x
+    inx
+    rep #$20
+    .a16
+    dec fq_n
+    sep #$20
+    .a8
+    bne @attr_byte
+    rep #$20
+    .a16
+    lda fq_last
+:   jsr mark_row
+    inc a
+    cmp fq_r1
+    bcc :-
+    lda rt_v
+    clc
+    adc fq_cnt
+    and #$3FFF
+    sta rt_v
+    jmp @out
 @palette:                   ; bytes from FQ into the palette with increment 1, all
     .a16                    ; below $4000: as pal_write does them, in a tight loop
     ldx rt_inc
     cpx #1
-    bne @slow
+    beq :+
+@pal_slow:
+    jmp @slow
+:
     lda fq_kind
     and #$00FF
-    beq @slow               ; (a run)
+    beq @pal_slow               ; (a run)
     lda fq_cnt
     cmp #$0100
-    bcs @slow
+    bcs @pal_slow
     lda rt_v
     and #$001F
     tax                     ; the first byte's palette index
@@ -1900,7 +2018,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     clc
     adc rt_v
     cmp #$4001
-    bcs @slow
+    bcs @pal_slow
     and #$3FFF
     sta rt_v                ; (v after the bytes)
     ldy fq_src
