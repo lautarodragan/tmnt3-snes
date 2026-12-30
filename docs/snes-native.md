@@ -346,3 +346,12 @@ in the called code must still return into the right view.
   line early (SNES line 57 in the sky colour above the TV). tools/snes/
   irq_sites.py now plays the story too ("story"); tests/test_snes_story.py
   compares the whole story with the NES picture by picture.
+* **Sprite jitter in lag frames** (reported on 03f1e85: Leo's and the
+  enemies' jumps going a frame ahead and back while the game lags): a frame
+  end left for the next NMI (`end_pending`: the frame's IRQs not yet run)
+  prepared the vblank's queue right before the next NES NMI handler, whose
+  `$4014` then handed that queue's object buffer to the drawing; the next
+  vblank showed the new frame's objects half or fully drawn, then the
+  older ones. The vblank's OAM DMA now takes `rt_oam_src` as it is at the
+  transfer (the page of the last `$4014`, as the NES shows).
+  tests/test_snes_oam.py checks every frame of a lagging stage-1 play.
