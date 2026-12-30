@@ -1338,6 +1338,13 @@ in the called code must still return into the right view.
     entry: equal) saved 0.9 points but moved the title wave's picture
     1203 (introcmp 1209 of 1210) and a stage 3 picture a frame later: the
     wave's rows depend on when the frame end takes the records.
+  * Tried and left out: the title wave's batch (rt_wave) deferred the same
+    way, to the IRQ of its last line (its lines read ram_0390, which the
+    game's logic writes): introcmp 1207 of 1210 (1202, 1204 and 1206 lost),
+    so there the NES reads the table before the logic writes it; the wave's
+    pictures stay timing-sensitive (any change in the frame end's speed can
+    move picture 1203), which is what holds back speed-ups of the shared
+    paths (the templates, hw_map_pair) more than their gain.
   Stage 3 2P's window (W/lfwin.py, the idle loop left out) from 108.8% to
   101.2%; per logic frame (V/lfdist.py) the last 150 from 115% to 107%;
   bench lag-free stage 3 75.1 to 67.6, stage 3 2P 89.1 to 81.5 (lag 11.2%
