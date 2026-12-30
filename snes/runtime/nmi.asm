@@ -125,8 +125,8 @@ SOUND_OWED_MAX = 8
     beq @later
     lda rt_in_irq           ; the game's IRQ handler: the NES NMI handler waits for
     bmi @later              ; it too (on the NES the IRQs are long done by the vblank)
-    lda rt_bank_select      ; hw_map_pair's remap (bank 31, bit 7): an NMI handler that
-    bmi @later              ; maps the pair being mapped would find rt_prg ahead of the view
+    lda rt_bank_select      ; hw_sound_bank's map (bank 31, bit 7): an NMI handler that
+    bmi @later              ; maps the bank being mapped would find rt_prg ahead of the view
     lda rt_nmi_depth        ; and an NMI in the NES NMI handler of a lagging frame
     cmp #2                  ; (one in the frame's own: its lagging path, nmi_lagged,
     bcc :+                  ; which on the NES is done long before the next vblank)

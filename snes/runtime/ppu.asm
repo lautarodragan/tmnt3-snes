@@ -54,7 +54,7 @@ rt_w:           .res 1      ; the write toggle
 rt_fine_x:      .res 1
 rt_readbuf:     .res 1
 rt_mirror:      .res 1      ; MMC3 $A000 bit 0: 0 vertical, 1 horizontal
-rt_bank_select: .res 1      ; (bit 7: hw_map_pair's remap under way, src/bank_1F.asm)
+rt_bank_select: .res 1      ; (bit 7: hw_sound_bank's map under way, src/bank_1F.asm)
 rt_chr:         .res 6      ; R0-R5
 rt_chr_dirty:   .res 1      ; bit n: Rn changed since the last vblank
 rt_prg:         .res 2      ; R6, R7
@@ -89,7 +89,7 @@ rt_cnt:         .res 2
 ; HDMA tables from the frame-start state and the records
 rt_split_on:    .res 1      ; set by rt_split_line: the writes now come from the splits
 band_rp:        .res 2
-rt_pair_bank:   .res 32     ; the view of each pair as its bank (hw_map_pair, bank 31)      ; rt_bands: the next record's offset
+rt_pair_bank:   .res 256    ; the view of each pair as its bank, by R7 (hw_map_pair, bank 31; R7 & $1F)      ; rt_bands: the next record's offset
 hud_frame:      .res 1      ; the status bar is the runtime's (rt_hud): its own writes
                             ; keep no records
 rt_hud_vofs:    .res 2      ; BG2's vertical scroll: the status bar (rt_hud)
@@ -154,6 +154,12 @@ rt_split_masks: .res 1      ; the frame-start mask ORed with the splits' PPUMASK
     sta rt_pair_bank,x
     dex
     bpl :-
+    ldx #32                 ; (the same for every R7 with those low 5 bits)
+:   lda rt_pair_bank - 32,x
+    sta rt_pair_bank,x
+    inx
+    cpx #256
+    bne :-
     rep #$20
     .a16
     ldx #0
