@@ -26,6 +26,7 @@
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .ifndef RT_TEST
 .export rt_ppu_write_2005_irq, rt_ppu_write_2005_x_irq, rt_ppu_write_2006_irq, rt_ppu_write_2006_x_irq, rt_ppu_write_2006_y_irq
+.export rt_parallax, rt_px_then
 .endif
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
 .ifndef RT_TEST
@@ -1307,6 +1308,814 @@ general:
     jmp rt_ppu_write_2005_irq::val
 general:
     IRQ_W_FIRST rt_ppu_write_2005_x
+.endproc
+
+; --- stage 3's parallax bands in one call -----------------------------------------
+; irq_parallax_bands (bank 31, irq_split_mode 5: the sea) takes seven IRQs
+; a frame, splits 0-6, then hands over to the status bar. Its writes carry
+; their own lines, so when they run only matters to the game's RAM, and
+; there the latest is the best: the bands read scroll_x and scroll_dx,
+; which the game's logic sets during the frame (on the lag-free NES the
+; IRQs come after the frame's work). So at split 0's IRQ (bank 31's
+; parallax_batch, at the handler's @split with irq_count 0, ram_03A6 and
+; ram_078F 0) nothing is done but the counter set for a later IRQ: the
+; status bar's when all seven splits and it come before line 240 (each
+; split's latch is known at split 0: only the handler's end changes
+; ram_0398 and ram_0399), else the last split's. At that IRQ this does the
+; seven splits as the handler and the runtime's stubs would, one after the
+; other: the game's RAM as the handler leaves it after each split, the
+; PPU's t, v, w and fine X, the CHR registers and the records
+; (rt_ppu_write_2005_irq, rt_ppu_write_2006_irq, rt_mmc3_data_irq: the same
+; records, keys and hash, each at its site's line, RT_SITE_DIRECT; the
+; frame's first write in a split the general way, site_first), and the MMC3
+; counter as the next IRQ finds it; then the handler's end (bank 31), and
+; for the status bar's IRQ its handler, entered as the IRQ enters it.
+;
+; X/Y (8 bits) = the table of bank 31 (parallax_sites: data_1FEE7F, then
+; the 14 sites). Out: C set if declined (nothing done), else A = 0: the
+; handler ends (nothing done, or the splits stopped before split 6), 1:
+; split 6 done, the handler goes on at its @last, 2: the same, then the
+; status bar's handler. The APU is polled once a split with writes (the
+; stubs poll at every PPUADDR and CHR write).
+.import irq_cur, irq_clk, irq_cnt, irq_frame_n
+.import rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count
+.segment "BSS"
+px_new:     .res 2
+px_ptr:     .res 2          ; the table px_s and px_d were taken from
+px_dat:     .res 2          ; data_1FEE7F
+px_s:       .res 2 * 14     ; the sites
+px_d:       .res 2 * 14     ; their delta | late << 8 (RT_SITE_DIRECT; none: 1)
+px_latch:   .res 2          ; the last split's latch (high byte 0)
+px_x:       .res 2
+px_runs:    .res 2          ; splits done
+px_line:    .res 2          ; a site's line (high byte 0)
+px_key:     .res 2
+px_bx:      .res 2          ; px_band's split
+px_off:     .res 2          ; the next record's offset in RT_SPLITS (0: none yet)
+px_sv:      .res 1          ; the last PPUSCROLL value
+px_defer:   .res 1          ; 1: the batch waits for the IRQ at px_last, 2: the
+                            ; status bar's
+px_defer_n: .res 1          ; irq_frame_n then
+px_l0:      .res 2          ; split 0's line
+px_last:    .res 2          ; the IRQ waited for
+px_l6:      .res 2          ; (px_lines: split 6's line, or the last split's)
+px_counted: .res 2          ; the splits' IRQs run_handler counted
+px_mode:    .res 1          ; 0: the batch at split 0's IRQ, else px_defer's
+rt_px_then: .res 1          ; (bank 31's parallax_batch: rt_parallax's A)
+.segment "CODE"
+PX_A3A = 0                  ; (px_s / px_d offsets)
+PX_A3B = 2
+PX_S3A = 4
+PX_S3B = 6
+PX_A5A = 8
+PX_A5B = 10
+PX_C5A = 12
+PX_C5B = 14
+PX_A6A = 16
+PX_A6B = 18
+PX_A7A = 20
+PX_A7B = 22
+PX_BSA = 24
+PX_BSB = 26
+
+; A8 = the line of the site at offset `ofs` (site_line: rt_split_cur,
+; rt_split_late); px_line
+.macro PX_LINE ofs
+    .local cap, ok
+    lda px_d + ofs + 1
+    sta rt_split_late
+    lda px_d + ofs
+    clc
+    adc irq_cur
+    bcs cap
+    cmp #240
+    bcc ok
+cap:
+    lda #240
+ok:
+    sta rt_split_cur
+    sta px_line
+.endmacro
+
+; the APU's next chunk, if one waits (A8 kept)
+.macro PX_POLL
+    .local skip
+    lda f:apu_chunk
+    ora f:apu_queued
+    beq skip
+    jsl rt_apu_poll
+skip:
+.endmacro
+
+; the next split's IRQ (px_next), or the batch's end
+.macro PX_NEXT
+    .local go
+    jsr px_next
+    bcc go
+    jmp px_stop
+go:
+.endmacro
+
+; a record (A16 = key, px_x = value; X = px_off): RT_SPLITS, px_off + 4
+.macro PX_PUT
+    ldx px_off
+    cpx #512 * 4
+    bcs :+
+    sta f:RT_SPLITS,x
+    lda px_x
+    sta f:RT_SPLITS + 2,x
+    inx
+    inx
+    inx
+    inx
+    stx px_off
+:
+.endmacro
+
+.proc rt_parallax
+    .a8
+    .i8
+    php
+    stx px_new
+    sty px_new + 1
+    stz px_mode
+    lda px_defer            ; the IRQ the batch waited for?
+    beq @fresh
+    stz px_defer
+    sta px_mode
+    lda irq_frame_n
+    cmp px_defer_n
+    bne @fresh0
+    rep #$30
+    .a16
+    .i16
+    lda irq_cur
+    cmp px_last
+    bne @fresh16
+    lda px_l0               ; (split 0's line: the splits' lines from there)
+    sta irq_cur
+    lda #1                  ; (run_handler's: split 0's, and this one unless it
+    ldx px_mode - 1         ; is the status bar's)
+    cpx #$0200
+    bcs :+
+    inc a
+:   sta px_counted
+    jmp px_batch
+@fresh16:
+    sep #$30
+    .a8
+    .i8
+@fresh0:
+    stz px_mode
+@fresh:
+    lda hud_frame
+    bne @no
+    lda irq_frame_n
+    cmp #32 - 8             ; (irq.asm's MAX_IRQS guard, with room)
+    bcc :+
+@no:
+    plp
+    sec
+    rtl
+:   rep #$30
+    .a16
+    .i16
+    lda px_new
+    cmp px_ptr
+    beq :+
+    jsr px_load
+:   jsr px_lines            ; A: the IRQ to wait for, X: 1 or 2 (px_defer)
+    cmp irq_cur
+    bne :+
+    lda #1                  ; (split 0 is the last: at once)
+    sta px_counted
+    jmp px_batch
+:   sta px_last
+    sec
+    sbc irq_cur
+    dec a
+    sep #$20
+    .a8
+    sta rt_irq_latch        ; (the counter: the next IRQ at px_last)
+    lda irq_frame_n
+    inc a
+    sta px_defer_n
+    txa
+    sta px_defer
+    rep #$20
+    .a16
+    lda irq_cur
+    sta px_l0
+    sep #$20
+    .a8
+    plp                     ; (the handler ends: no RAM changed)
+    lda #0
+    clc
+    rtl
+.endproc
+
+; the IRQ the batch waits for, from split 0 at irq_cur (A16, I16): A = the
+; status bar's line and X = 2 when the seven splits and it come before line
+; 240, else A = the last split's line (from irq_cur on, each the last + its
+; latch + 1: $2F, ram_0399, $79 - ram_0399, ram_0398, data_1FEE7F[ram_0398]
+; twice; split 6's: $0F - ram_0398 - 2 data_1FEE7F[ram_0398]) and X = 1
+.proc px_lines
+    .a16
+    .i16
+    lda $0398
+    and #$00FF
+    sta px_bx               ; (ram_0398)
+    clc
+    adc px_dat
+    tax
+    lda a:0,x
+    and #$00FF
+    sta px_key              ; (data_1FEE7F[ram_0398])
+    lda $0399
+    and #$00FF
+    sta px_x                ; (ram_0399)
+    ldx #1
+    lda irq_cur
+    tay
+    clc
+    adc #$2F + 1
+    cmp #240
+    bcs @last               ; split 1's line
+    adc px_x
+    inc a
+    cmp #240
+    bcs @l1
+    sta px_line             ; split 2's: split 1's + ram_0399 + 1; split 3's:
+    sec                     ; that + ($79 - ram_0399) + 1 (8 bits)
+    lda #$0079
+    sbc px_x
+    and #$00FF
+    sec
+    adc px_line
+    cmp #240
+    bcs @l2
+    tay                     ; (split 3's)
+    sec
+    adc px_bx               ; split 4's
+    cmp #240
+    bcs @last
+    tay
+    sec
+    adc px_key              ; split 5's
+    cmp #240
+    bcs @last
+    tay
+    sec
+    adc px_key              ; split 6's
+    cmp #240
+    bcs @last
+    sta px_l6
+    tay
+    sep #$20                ; the status bar's: + ($0F - ram_0398 - 2 data) + 1
+    .a8
+    lda #$0F
+    sec
+    sbc px_bx
+    sec
+    sbc px_key
+    sec
+    sbc px_key
+    rep #$20
+    .a16
+    and #$00FF
+    sec
+    adc px_l6
+    cmp #240
+    bcs @last
+    ldx #2
+    rts
+@l1:
+    tya
+    clc
+    adc #$2F + 1
+    rts
+@l2:
+    lda px_line
+    rts
+@last:
+    tya
+    rts
+.endproc
+
+; the table's sites and their deltas (A16, I16: the table)
+.proc px_load
+    .a16
+    .i16
+    sta px_ptr
+    tax
+    lda a:0,x               ; (bank 31: in every view, the data bank)
+    sta px_dat
+    inx
+    inx
+    ldy #0
+@site:
+    lda a:0,x
+    sta px_s,y
+    phx
+    tax
+    lda f:RT_SITE_DIRECT,x
+    bne :+
+    lda #1                  ; (not a site: the next line, not late, as site_line)
+:   sta px_d,y
+    plx
+    inx
+    inx
+    iny
+    iny
+    cpy #2 * 14
+    bne @site
+    rts
+.endproc
+
+; the seven splits (A16, I16; irq_cur split 0's line, px_counted set)
+.proc px_batch
+    .a16
+    .i16
+    stz px_runs
+    stz px_latch
+    stz px_line
+    lda #$FFFF
+    sta px_off              ; (no record yet)
+    sep #$20
+    .a8
+    ; split 0: the top bands' move, sprite_wave_y
+    lda #$2F
+    sta px_latch
+    lda $0397
+    beq @move
+    inc $0397
+    bne @count0
+@move:
+    lda z:$45               ; game_paused
+    bne @count0
+    lda $0395
+    sec
+    sbc #$D0
+    sta $0395
+    lda $0396
+    sbc #$02
+    sta $0396
+    sta $0397
+    lda $0399
+    clc
+    adc $078E
+    sta $078D               ; sprite_wave_y
+    beq @top_down
+    cmp #$09
+    bcc @count0
+    lda #$FF
+    sta $078E
+    lda #$08
+    sta $078D
+    bra @reset_top
+@top_down:
+    lda #$01
+    sta $078E
+    sta $078D
+@reset_top:
+    stz $0395
+    stz $0396
+    lda #$D0
+    sta $0397
+@count0:
+    inc z:$E6               ; irq_count
+    PX_NEXT
+    ; split 1
+    lda $0399
+    sta px_latch
+    inc z:$E6
+    PX_NEXT
+    ; split 2: the deck, from $20C0 at scroll_x
+    lda #$79
+    sec
+    sbc $0399
+    sta px_latch
+    lda rt_split_on         ; (the frame's first write in a split: its start
+    bne :+                  ; state, site_first)
+    rep #$20
+    .a16
+    lda px_s + PX_A3A
+    jsr site_first
+    sep #$20
+    .a8
+:   rep #$20                ; the records from here
+    .a16
+    lda rt_split_count
+    asl
+    asl
+    sta px_off
+    sep #$20
+    .a8
+    PX_POLL
+    lda #$20
+    sta rt_t + 1
+    lda #$C0
+    sta rt_t
+    PX_LINE PX_A3B
+    jsr px_addr
+    PX_LINE PX_S3A
+    lda z:$FD               ; scroll_x
+    jsr px_scroll
+    inc z:$E6
+    PX_NEXT
+    ; split 3
+    lda $0398
+    sta px_latch
+    inc z:$E6
+    PX_NEXT
+    ; split 4: the lower bands from $2800, CHR $FE in R2 and R3
+    jsr px_table
+    sta px_latch
+    PX_POLL
+    lda #$28
+    sta rt_t + 1
+    stz rt_t
+    PX_LINE PX_A5B
+    jsr px_addr
+    PX_LINE PX_C5A
+    ldx #2
+    jsr px_chr
+    PX_LINE PX_C5B
+    ldx #3
+    jsr px_chr
+    PX_LINE PX_BSA
+    ldx #4
+    jsr px_band
+    PX_NEXT
+    ; split 5: from $2820
+    jsr px_table
+    sta px_latch
+    PX_POLL
+    lda #$28
+    sta rt_t + 1
+    lda #$20
+    sta rt_t
+    PX_LINE PX_A6B
+    jsr px_addr
+    PX_LINE PX_BSA
+    ldx #5
+    jsr px_band
+    PX_NEXT
+    ; split 6: from $2840, the latch to the status bar
+    jsr px_table
+    sta px_x
+    lda #$0F
+    sec
+    sbc $0398
+    sec
+    sbc px_x
+    sec
+    sbc px_x
+    sta px_latch
+    PX_POLL
+    lda #$28
+    sta rt_t + 1
+    lda #$40
+    sta rt_t
+    PX_LINE PX_A7B
+    jsr px_addr
+    PX_LINE PX_BSA
+    ldx #6
+    jsr px_band
+    inc px_runs
+    jsr px_end
+    lda px_mode
+    cmp #2
+    bne :+
+    rep #$20                ; the status bar's IRQ, as run_handler clocks it
+    .a16
+    lda px_last
+    sta irq_cur
+    sta irq_clk
+    sep #$20
+    .a8
+    stz irq_cnt
+    plp
+    lda #2
+    clc
+    rtl
+:   plp
+    lda #1
+    clc
+    rtl
+.endproc
+.proc px_stop
+    .a8
+    jsr px_end
+    plp
+    lda #0
+    clc
+    rtl
+.endproc
+
+; A8 = data_1FEE7F[ram_0398]
+.proc px_table
+    .a8
+    .i16
+    rep #$21
+    .a16
+    lda $0398
+    and #$00FF
+    adc px_dat
+    tax
+    sep #$20
+    .a8
+    lda a:0,x
+    rts
+.endproc
+
+; after a split: the next split's IRQ, at the line the latch gives (as
+; run_handler's chain finds it); C set if there is none in the frame (past
+; line 239), irq_cur left at the last split's
+.proc px_next
+    .a8
+    .i16
+    inc px_runs
+    rep #$21
+    .a16
+    lda px_latch
+    adc irq_cur
+    inc a
+    cmp #240
+    bcs @none
+    sta irq_cur
+    sep #$20
+    .a8
+    clc
+    rts
+@none:
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; the batch's end: the records counted, t as the last PPUSCROLL writes leave
+; it, the MMC3 counter at the last split's line as its IRQ and handler
+; leave it, the IRQs counted, the bank select as the handler's exit leaves
+; it
+.proc px_end
+    .a8
+    .i16
+    rep #$20
+    .a16
+    lda px_off
+    cmp #$FFFF
+    beq :+                  ; (no write)
+    lsr
+    lsr
+    sta rt_split_count
+    lda px_sv               ; t: coarse X, fine Y and coarse Y of the last
+    and #$00F8              ; PPUSCROLL value (both writes: the same value)
+    lsr
+    lsr
+    lsr
+    sta px_x
+    lda rt_t
+    and #$FFE0
+    ora px_x
+    and #$8C1F
+    sta px_x
+    lda px_sv
+    and #$0007
+    xba
+    asl
+    asl
+    asl
+    asl
+    ora px_x
+    sta px_x
+    lda px_sv
+    and #$00F8
+    asl
+    asl
+    ora px_x
+    sta rt_t
+:   lda irq_cur
+    sta irq_clk
+    lda px_runs
+    sec                     ; (the IRQs run_handler counted are its own)
+    sbc px_counted
+    sta px_x
+    clc
+    adc rt_irq_count
+    sta rt_irq_count
+    sep #$20
+    .a8
+    lda px_x
+    clc
+    adc irq_frame_n
+    sta irq_frame_n
+    stz irq_cnt
+    stz rt_irq_reload
+    lda px_latch
+    sta rt_irq_latch
+    lda #1
+    sta rt_irq_enabled
+    lda z:$E9               ; bank_select_copy (the handler's exit)
+    sta rt_bank_select
+    rts
+.endproc
+
+; PPUSTATUS, PPUADDR t (set by the caller) twice: v = t and the kind 2
+; record at px_line (rt_ppu_write_2006_irq); rt_val the second byte
+.proc px_addr
+    .a8
+    .i16
+    stz rt_vbl              ; (rt_ppu_read_2002)
+    stz rt_w
+    lda rt_t
+    sta rt_val
+    lda px_line
+    cmp #230
+    bcs @out8
+    lda rt_fine_x           ; kind 2, fine X in bits 4-6, bit 3: not late
+    asl
+    asl
+    asl
+    asl
+    ora #$0A
+    ldy rt_split_late - 1
+    cpy #$0100
+    bcc :+
+    and #$F7
+:   xba
+    lda px_line
+    rep #$20
+    .a16
+    tay                     ; (the key)
+    lda rt_t
+    sta rt_v
+    sta rt_split_val
+    sta px_x
+    tya
+    PX_PUT
+    tya
+    and #$8FFF
+    sta px_key
+    lda rt_split_hash
+    asl
+    adc #0
+    clc
+    adc px_key
+    asl
+    adc #0
+    clc
+    adc px_x
+    sta rt_split_hash
+    sep #$20
+    .a8
+    rts
+@out8:
+    rep #$20
+    .a16
+    lda rt_t
+    sta rt_v
+    sta rt_split_val
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; a record of kind 1 or 6 (A16 = its key, px_x its value): RT_SPLITS, the
+; hash (the key: rec_k)
+.macro PX_RECK
+    tay
+    PX_PUT
+    tya
+    sta px_key
+    lda rt_split_hash
+    asl
+    adc #0
+    clc
+    adc px_key
+    sta rt_split_hash
+.endmacro
+
+; PPUSCROLL A8 twice (rt_ppu_write_2005_irq; w 0 before and after), the
+; line the first's site gives in px_line: fine X, the kind 6 and 1 records
+; (t: px_end, from the last value)
+.proc px_scroll
+    .a8
+    .i16
+    sta rt_val
+    sta px_sv
+    and #$07
+    sta rt_fine_x
+    lda px_line
+    ldy rt_split_late - 1
+    cpy #$0100
+    bcc @h
+    cmp #230
+    bcc :+
+    rts
+:   lda rt_fine_x           ; kind 6: fine X (rt_split_val's low byte)
+    sta rt_split_val
+    lda #6
+    xba
+    lda px_line
+    rep #$20
+    .a16
+    pha
+    lda rt_split_val
+    sta px_x
+    pla
+    PX_RECK
+    sep #$20
+    .a8
+    lda px_line             ; kind 1 a line later
+    inc a
+@h:
+    cmp #230
+    bcs @out
+    xba
+    lda rt_val              ; the value: coarse X * 8 + fine X, + 256 for t's
+    sta rt_split_val        ; nametable bit 0
+    lda rt_t + 1
+    and #$04
+    lsr
+    lsr
+    sta rt_split_val + 1
+    lda #1
+    xba
+    rep #$20
+    .a16
+    pha
+    lda rt_split_val
+    sta px_x
+    pla
+    PX_RECK
+    sep #$20
+    .a8
+@out:
+    rts
+.endproc
+
+; CHR register X (R2, R3) = $FE (rt_mmc3_data_irq), at px_line
+.proc px_chr
+    .a8
+    .i16
+    lda #$FE
+    sta rt_val
+    cmp rt_chr,x
+    beq @done
+    sta rt_chr,x
+    lda f:bits,x
+    ora rt_chr_dirty
+    sta rt_chr_dirty
+    lda px_line             ; (no record below the SNES picture)
+    cmp #230
+    bcs @done
+    rep #$20
+    .a16
+    txa
+    ora #$FE00              ; register, value
+    sta px_x
+    lda px_line
+    ora #$0400              ; line, kind 4
+    sta px_key
+    PX_PUT
+    lda rt_split_hash       ; hash_word of both
+    asl
+    adc #0
+    clc
+    adc px_key
+    asl
+    adc #0
+    clc
+    adc px_x
+    sta rt_split_hash
+    sep #$20
+    .a8
+@done:
+    rts
+.endproc
+
+; @band_scroll for split X (the first PPUSCROLL's line in px_line):
+; PPUSCROLL ram_0399,x twice, the band's move
+.proc px_band
+    .a8
+    .i16
+    stx px_bx
+    lda $0399,x
+    jsr px_scroll
+    lda z:$45               ; game_paused
+    bne :+
+    ldx px_bx
+    lda $0396,x
+    clc
+    adc $039C,x
+    sta $0396,x
+    lda $0399,x
+    adc $039F,x
+    adc z:$79               ; scroll_dx
+    sta $0399,x
+:   inc z:$E6               ; irq_count
+    rts
 .endproc
 .endif
 

@@ -1299,6 +1299,58 @@ in the called code must still return into the right view.
   16 lines are at one wave phase or the next depending on when the frame
   end takes the records (timing, not a wrong record); introcmp matches
   all 1210 NES pictures with the new build.
+* **Stage 3's parallax in one batch** (X). In stage 3 2P's overloaded
+  window (logic frames 1180-1500, W/lfwin.py) the seven parallax splits
+  cost 33 lines a frame (12.6%): about 12000 master cycles a band for three
+  records, the stubs' entry and exit, the site lookups and run_handler per
+  IRQ, while the game's own work there is spread thin (draw_objects 1.8%,
+  sort_draw_order 1.7, update_enemy_shadow 1.1, nothing above 2%: no single
+  routine worth a native rewrite yet). Now the SNES build's
+  irq_parallax_bands (bank 31, at its @split, by JSR in the room of a
+  redundant `lda #$01`: every site keeps its offset) calls
+  `parallax_batch`, which on the common path (irq_count 0, ram_03A6 and
+  ram_078F 0) has the runtime (ppu.asm `rt_parallax`) do the seven splits
+  in one call: the game's RAM as the handler leaves it after each split,
+  t, v, w and fine X, R2/R3, the records with their keys and the hash as
+  rt_ppu_write_2005_irq, rt_ppu_write_2006_irq and rt_mmc3_data_irq make
+  them (each at its site's line from RT_SITE_DIRECT, the sites passed in
+  `parallax_sites`; the frame's first write the general way, site_first),
+  the MMC3 counter at the last split's line, the IRQs counted; then the
+  handler's end (@last to @exit, the same code in parallax_batch).
+  * **When**: the bands read scroll_x and scroll_dx, which the game's logic
+    sets during the frame. Run at split 0's IRQ (line ~47) the batch read
+    them before the logic and stage 3's parity failed (the bands at
+    $039D-$039F off for 1600 frames). So split 0's IRQ only sets the
+    counter for a later IRQ (each split's latch is known at split 0: only
+    the handler's end changes ram_0398/ram_0399): the status bar's when the
+    seven splits and it come before line 240 (px_lines), and then the
+    batch runs at the start of that IRQ and enters irq_status_bar as its
+    IRQ would (the counter clocked to its line); else the last split's
+    IRQ. A deferral that does not come (another frame, another line) is
+    dropped (px_defer_n, px_last). Stage 3's parity is clean: the splits'
+    RAM work now comes no earlier than the NES's last split.
+  * Cost: 26 lines a frame for the first version (a call per write), about
+    20 now (inline lines and records, t computed once from the last
+    PPUSCROLL value, the APU polled once a split); the IRQs a frame from
+    eight to two.
+  * Tried and left out: the template's slow list kinds 2 and 6 compiled as
+    helper calls (TPL_HELP in bank $7E; checked against tpl_hx at every
+    entry: equal) saved 0.9 points but moved the title wave's picture
+    1203 (introcmp 1209 of 1210) and a stage 3 picture a frame later: the
+    wave's rows depend on when the frame end takes the records.
+  Stage 3 2P's window (W/lfwin.py, the idle loop left out) from 108.8% to
+  101.2%; per logic frame (V/lfdist.py) the last 150 from 115% to 107%;
+  bench lag-free stage 3 75.1 to 67.6, stage 3 2P 89.1 to 81.5 (lag 11.2%
+  to 5.0%), the others the same (intro 57.1, attract 64.7, stage 2 76.7,
+  stage 2 2P 83.9). The drift test's stage 3 2P from +126 to +17: still an
+  expected failure. stagecmp stage 3 1832 (1822), stage 3 2P 1827 (1823),
+  stage 2 1947; introcmp 1210 of 1210. Old against new (O/imgcmp,
+  oamcmp): stages 1, 2 2P, 5, attract and the intro identical; stage 3
+  and 3 2P show about 50 fewer distinct pictures in 1500 frames (the bands'
+  intermediate scrolls the per-split IRQs gave, which the NES pictures do
+  not have: stagecmp matches more). The boot is one frame later (the drift
+  test's offset +61, U/flips.py 64 frames without a new picture from 60 to
+  1310, the same sequence shifted by one).
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840

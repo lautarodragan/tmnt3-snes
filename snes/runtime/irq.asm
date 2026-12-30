@@ -41,7 +41,7 @@
 
 .export rt_mmc3_irq_C000, rt_mmc3_irq_C001, rt_mmc3_irq_E000, rt_mmc3_irq_E001
 .export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
-.export rt_irq_window, rt_irq_cnt, site_line, site_first
+.export rt_irq_window, rt_irq_cnt, site_line, site_first, irq_frame_n
 rt_irq_cnt = irq_cnt           ; (src/hw.inc, HW_STUB_IRQ)
 .export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, site_want, irq_tmp
 .import fe_win, nmi_pending
