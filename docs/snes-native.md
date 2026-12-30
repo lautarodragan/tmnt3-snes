@@ -790,8 +790,9 @@ in the called code must still return into the right view.
   prologue (two rows of 32 tiles and 8 attribute bytes a frame) went from
   107 lines to 66, and the rain runs 50 logic frames per 50 (was 48-49).
 
-  The plain build reaches the title menu at frame 1330 (cd726e3: 1350; the
-  NES 1246 + about 76 of later boot). Left: the box scenes still lag (48-49
+  The plain build reaches the title menu at frame 1334 (cd726e3: 1350; the
+  NES 1246 + about 76 of later boot; 1330 at d507fe8, before the lost
+  vblanks were counted by rt_nmi). Left: the box scenes still lag (46-48
   logic frames per 50: their frame end starts at line 212, after the last
   IRQ, and runs to 231-236, then the late flush, so the NES NMI handler
   starts at 241-248, and its prologue through the runtime takes 30-65 lines
