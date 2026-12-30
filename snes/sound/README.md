@@ -20,13 +20,23 @@ packet in the NMI) waits for the `src/hw.inc` pass.
 ## Protocol
 
 After the IPL upload (image at `$0200`, started there) the program writes
-`"O"`, `"K"` to ports 1 and 2. Each frame the 65816 sends a 27-byte packet
-as 9 transfers: bytes 3i..3i+2 to ports 1-3, then a new token (any value
-other than the previous one; the 65816 counts up from the value that
-started the program) to port 0; the program reads the three bytes and
+`"O"`, `"K"` to ports 1 and 2, then `"R"` on port 1 whenever it waits for a
+packet (the 65816 starts one only then). A packet goes as transfers of 3
+bytes: bytes 3i..3i+2 of its *wire form* to ports 1-3, then a new token
+(any value other than the previous one; the 65816 counts up from the value
+that started the program) to port 0; the program reads the three bytes and
 echoes the token on port 0, and the 65816 waits for the echo before the
-next transfer. After the ninth the program applies the packet (a few
-hundred SPC700 cycles) and waits for the next.
+next transfer. The program knows the length from the first transfer; after
+the last it applies the packet (a few hundred SPC700 cycles) and waits for
+the next.
+
+The wire form (`tools/snes/apu_packets.py`, `wire()`): bytes 20, 21 and 22
+of the packet below (bit 7 of the third set when bytes 23-25 follow), then
+bytes 23-25 if so (the 65816 sends them when the DMC command is not 0 or
+bytes 23 or 25 differ from the last ones sent), then the values of the
+registers written this frame, in register order. The program keeps the
+values of the registers not written and bytes 23 and 25 (the DMC command
+is 0 when not sent). A frame that writes 5 registers is 3 transfers.
 
 Packet (`tools/snes/apu_packets.py`):
 

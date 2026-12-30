@@ -10,8 +10,9 @@
 ;   rt_apu_x00..rt_apu_x03
 ;                        a store of A to $4000+n+X (the driver's sta SQ1_VOL,x)
 ;   rt_apu_frame         after each run of the sound driver (update_sound,
-;                        update_sound_lagged): queues the packet, starts the
-;                        next one
+;                        update_sound_lagged): queues the packet (its wire
+;                        form: the written registers only), starts the next
+;                        one
 ;   rt_apu_pump          from the NMI: the next queued packet, if it can go
 ;
 ; The shadow is tools/snes/apu_packets.py in 65816: the last value of each
@@ -50,12 +51,17 @@ apu_ptr:        .res 3
 apu_left:       .res 2
 apu_blocks:     .res 1
 apu_busy:       .res 1
-apu_chunk:      .res 1      ; the next chunk of apu_send to send (0: none on its way)
-apu_send:       .res PACKET
-apu_fifo:       .res 32 * 4      ; the queue (APU_QUEUE packets)
+apu_chunk:      .res 1      ; the next chunk of the packet on its way: its offset in
+                            ; apu_fifo (0: none on its way)
+apu_end:        .res 1      ;   the offset past its last chunk
+apu_fifo:       .res 32 * 8 ; the queue: 8 slots (at most APU_QUEUE queued and one on
+                            ; its way), each the length of the wire form (a multiple
+                            ; of 3), then the wire form
 apu_head:       .res 1
 apu_tail:       .res 1
 apu_queued:     .res 1
+apu_last_act:   .res 1      ; bytes 23 and 25 as the sound program has them
+apu_last_mute:  .res 1
 
 .segment "CODE"
 
@@ -284,28 +290,17 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 ; (rt_apu_poll, from the runtime's frequent entry points, and rt_apu_pump,
 ; from the NMI).
 
-APU_QUEUE = 4               ; packets (32 bytes apart)
+APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
 
-; the first chunk of apu_send (DB $80, 8-bit A, 16-bit X)
-.proc send_chunk0
-    .a8
-    .i16
-    lda apu_send
-    sta APUIO1
-    lda apu_send + 1
-    sta APUIO2
-    lda apu_send + 2
-    sta APUIO3
-    inc apu_token
-    lda apu_token
-    sta APUIO0
-    lda #3
-    sta apu_chunk
-    rts
-.endproc
+; The packets go in their wire form (snes/sound/README.md; tools/snes/
+; apu_packets.py, wire()): the three written masks (bit 7 of the third: the
+; running, DMC and mute bytes follow, sent when the DMC command is not 0 or
+; the others changed), then the values of the written registers in register
+; order; the sound program keeps the rest. Most packets are 2-3 transfers,
+; not 9.
 
-; the oldest queued packet to apu_send and its first chunk, if none is on its
-; way and the sound program is ready (DB $80, 8-bit A, 16-bit X; X, Y not kept)
+; the oldest queued packet's first chunk, if none is on its way and the
+; sound program is ready (DB $80, 8-bit A, 16-bit X; X, Y not kept)
 .proc start_next
     .a8
     .i16
@@ -319,28 +314,37 @@ APU_QUEUE = 4               ; packets (32 bytes apart)
     rep #$20
     .a16
     lda apu_tail
-    and #$00FF
+    and #$0007
     asl
     asl
     asl
     asl
     asl
-    adc #.loword(apu_fifo)  ; (carry clear: A < $100)
-    tax
-    ldy #.loword(apu_send)
-    lda #PACKET - 1
-    mvn #$7E, #$7E          ; (the runtime's variables: WRAM)
+    tax                     ; X: the slot's offset in apu_fifo
     sep #$20
     .a8
-    lda #$80
-    pha
-    plb
+    txa
+    sec                     ; (its length, + 1: past the length byte)
+    adc apu_fifo,x
+    sta apu_end
+    lda apu_fifo + 1,x
+    sta APUIO1
+    lda apu_fifo + 2,x
+    sta APUIO2
+    lda apu_fifo + 3,x
+    sta APUIO3
+    inc apu_token
+    lda apu_token
+    sta APUIO0
+    txa
+    clc
+    adc #4
+    sta apu_chunk
     lda apu_tail
     inc a
-    and #APU_QUEUE - 1
+    and #7
     sta apu_tail
     dec apu_queued
-    jsr send_chunk0
 @out:
     rts
 .endproc
@@ -374,26 +378,25 @@ APU_QUEUE = 4               ; packets (32 bytes apart)
     lda f:apu_token
     cmp f:APUIO0
     bne @out                ; (not yet)
-    rep #$10
-    .i16
-    phx
     lda f:apu_chunk
-    cmp #PACKET
+    cmp f:apu_end
     bcc :+
     lda #0                  ; all sent
     sta f:apu_chunk
-    bra @done
-:   rep #$20
+    bra @out
+:   rep #$30
     .a16
+    .i16
+    phx
     and #$00FF
     tax
     sep #$20
     .a8
-    lda f:apu_send,x
+    lda f:apu_fifo,x
     sta f:APUIO1
-    lda f:apu_send + 1,x
+    lda f:apu_fifo + 1,x
     sta f:APUIO2
-    lda f:apu_send + 2,x
+    lda f:apu_fifo + 2,x
     sta f:APUIO3
     lda f:apu_token
     inc a
@@ -403,7 +406,6 @@ APU_QUEUE = 4               ; packets (32 bytes apart)
     clc
     adc #3
     sta f:apu_chunk
-@done:
     plx
 @out:
     pla
@@ -461,11 +463,11 @@ APU_QUEUE = 4               ; packets (32 bytes apart)
     lda rt_apu_mute
     sta rt_apu_packet + 25
     stz rt_apu_packet + 26
-.ifndef RT_TEST
+    ; the wire form into the head slot (Y: its address; the bytes go at 1,y on)
     rep #$20
     .a16
     lda apu_head
-    and #$00FF
+    and #$0007
     asl
     asl
     asl
@@ -473,40 +475,102 @@ APU_QUEUE = 4               ; packets (32 bytes apart)
     asl
     adc #.loword(apu_fifo)  ; (carry clear: A < $100)
     tay
-    ldx #.loword(rt_apu_packet)
-    lda #PACKET - 1
-    mvn #$7E, #$7E
+    pha
     sep #$20
     .a8
-    lda #$80
-    pha
-    plb
+    lda rt_apu_packet + 20
+    sta a:1,y
+    lda rt_apu_packet + 21
+    sta a:2,y
+    lda rt_apu_packet + 24  ; the running, DMC and mute bytes: if the DMC has a
+    bne @extras             ; command or the others changed
+    lda rt_apu_packet + 23
+    cmp apu_last_act
+    bne @extras
+    lda rt_apu_packet + 25
+    cmp apu_last_mute
+    bne @extras
+    lda rt_apu_packet + 22
+    sta a:3,y
+    iny
+    iny
+    iny
+    bra @values
+@extras:
+    lda rt_apu_packet + 22
+    ora #$80
+    sta a:3,y
+    lda rt_apu_packet + 23
+    sta a:4,y
+    sta apu_last_act
+    lda rt_apu_packet + 24
+    sta a:5,y
+    lda rt_apu_packet + 25
+    sta a:6,y
+    sta apu_last_mute
+    rep #$20
+    .a16
+    tya
+    clc
+    adc #6
+    tay
+    sep #$20
+    .a8
+@values:
+    ldx #$FFFF
+    lda rt_apu_packet + 20
+    beq :+
+    jsr values
+:   ldx #7
+    lda rt_apu_packet + 21
+    beq :+
+    jsr values
+:   ldx #15
+    lda rt_apu_packet + 22
+    beq :+
+    jsr values
+:   rep #$20                ; the length, rounded up to whole transfers, in
+    .a16                    ; the slot's first byte
+    tya
+    sec
+    sbc 1,s
+    tax
+    ply                     ; (Y: the slot's address)
+    sep #$20
+    .a8
+    lda f:round3,x
+    sta a:0,y
+.ifndef RT_TEST
     lda apu_head
     inc a
-    and #APU_QUEUE - 1
+    and #7
     sta apu_head
     inc apu_queued
     jsr start_next
-    bra @sent
-.endif
-    ldx #0
+.else
+    ; (tests: sent at once)
+    sta apu_left
 @xfer:
-    lda rt_apu_packet,x
+    lda a:1,y
     sta APUIO1
-    lda rt_apu_packet + 1,x
+    lda a:2,y
     sta APUIO2
-    lda rt_apu_packet + 2,x
+    lda a:3,y
     sta APUIO3
     inc apu_token
     lda apu_token
     sta APUIO0
 :   cmp APUIO0
     bne :-
-    inx
-    inx
-    inx
-    cpx #PACKET
+    iny
+    iny
+    iny
+    lda apu_left
+    sec
+    sbc #3
+    sta apu_left
     bne @xfer
+.endif
 @sent:
 .ifdef RT_TEST
     ; tests: every packet sent, at RT_APU_LOG + 27 * (frame & 255)
@@ -560,6 +624,30 @@ APU_QUEUE = 4               ; packets (32 bytes apart)
     plp
     rtl
 .endproc
+
+; the values of the registers whose bits A8 has (X: the first's index - 1)
+; to the wire form at 1,y on (DB $80)
+.proc values
+    .a8
+    .i16
+@bit:
+    inx
+    lsr a
+    bcc @next
+    xba                     ; (the mask kept in B)
+    lda rt_apu_packet,x
+    sta a:1,y
+    iny
+    xba                     ; (Z: no bits left)
+@next:
+    bne @bit
+    rts
+.endproc
+
+round3:                     ; a length rounded up to whole transfers of 3 bytes
+.repeat 28, i
+    .byte (i + 2) / 3 * 3
+.endrepeat
 
 ; --- upload -------------------------------------------------------------------------
 .proc rt_apu_upload

@@ -5,7 +5,9 @@
 ;
 ; ROM data (tools/snes/apu_test.py): $C1:0000 a header (image size, load
 ; address, start address, number of packets: four words), the image from
-; $C1:0008; the packets (27 bytes each) from $C2:0000 on.
+; $C1:0008; the packets from $C2:0000 on, 27 bytes each: the wire form
+; (tools/snes/apu_packets.py, wire(): with the running, DMC and mute bytes
+; always, the mute at byte 5), byte 26 its length in transfers of 3 bytes.
 
 .p816
 .smart
@@ -21,7 +23,7 @@ PACKET = 27
 
 .segment "ZEROPAGE"
 go:      .res 1         ; $00: set by the harness to start the packets
-mute:    .res 1         ; $01: debug mute mask, put in every packet (byte 25)
+mute:    .res 1         ; $01: debug mute mask, put in every packet (wire byte 5)
 frame:   .res 2         ; $02: packets sent
 token:   .res 1         ; $04
 src:     .res 3         ; $05: long pointer to the next packet
@@ -139,7 +141,7 @@ reset:
     bmi :-
 :   lda HVBJOY
     bpl :-
-    ; the packet into buf, the mute mask into byte 25
+    ; the packet into buf, the mute mask into its byte 5
     ldy #0
 :   lda [src],y
     sta buf,y
@@ -147,8 +149,11 @@ reset:
     cpy #PACKET
     bne :-
     lda mute
-    sta buf + 25
-    ; 9 transfers of 3 bytes, each announced by a new token
+    sta buf + 5
+    ; transfers of 3 bytes, each announced by a new token
+    lda buf + 26
+    sta size
+    stz size + 1
     ldx #0
 @xfer:
     lda buf,x
@@ -165,7 +170,7 @@ reset:
     inx
     inx
     inx
-    cpx #PACKET
+    cpx size
     bne @xfer
     ; next packet
     rep #$20

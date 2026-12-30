@@ -35,6 +35,12 @@ def build_rom(packets, image, out):
     subprocess.check_call(["ca65", "--cpu", "65816", "-o", obj, "snes/sound/player.asm"], cwd=ROOT)
     subprocess.check_call(["ld65", "-C", "snes/sound/player.cfg", "-o", code, obj], cwd=ROOT)
     n = len(packets) // apu_packets.PACKET
+    P = apu_packets.PACKET
+    slots = bytearray()
+    for i in range(n):          # (player.asm: the wire form, its length in byte 26)
+        w = apu_packets.wire(packets[i * P:(i + 1) * P], extras=True)
+        slots += w + bytes(26 - len(w)) + bytes([-(-len(w) // 3) * 3])
+    packets = bytes(slots)
     size = 0x20000 + len(packets)
     total = 0x10000
     while total < size:

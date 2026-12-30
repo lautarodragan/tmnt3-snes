@@ -19,6 +19,13 @@ Packet, 27 bytes:
    25    debug: bit n mutes DSP voice n (0 pulse 1, 1 pulse 2, 2 triangle,
          3 noise, 4 DMC)
    26    0
+
+The wire form (wire(): what goes to the sound program, in transfers of 3
+bytes): the three written masks, bit 7 of the third set when bytes 23-25
+follow (sent when the DMC command is not 0 or bytes 23 or 25 differ from
+the last ones sent: the sound program keeps them), then the values of the
+written registers in register order. The sound program keeps the values
+of the registers not written.
 """
 
 PACKET = 27
@@ -49,6 +56,19 @@ class ApuShadow:
                     dmc = 1
         return bytes(self.regs) + bytes([mask & 0xFF, mask >> 8 & 0xFF, mask >> 16 & 0x0F,
                                          self.active, dmc, mute, 0])
+
+
+def wire(packet, last=None, extras=False):
+    """The wire form of a packet (bytes), after `last` (the last packet sent,
+    None: none yet); extras: always send bytes 23-25."""
+    m = packet[20] | packet[21] << 8 | packet[22] << 16
+    act0, mute0 = (0, 0) if last is None else (last[23], last[25])
+    ext = extras or packet[24] != 0 or packet[23] != act0 or packet[25] != mute0
+    out = bytearray([packet[20], packet[21], packet[22] | (0x80 if ext else 0)])
+    if ext:
+        out += packet[23:26]
+    out += bytes(packet[i] for i in range(0x14) if m >> i & 1)
+    return bytes(out)
 
 
 def packets(log, mute=0):

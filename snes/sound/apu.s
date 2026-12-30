@@ -3,7 +3,8 @@
 ; tools/snes/apu_build.py adds the tables and samples it uses and makes the
 ; image the 65816 uploads (build/snes/apu.bin, loaded at $0200).
 ;
-; Every frame the 65816 sends a 27-byte packet (snes/sound/README.md): the
+; Every frame the 65816 sends a packet (snes/sound/README.md; its wire form
+; carries only the registers written in the frame): the
 ; APU registers $4000-$4013 as last written, which of them were written
 ; this frame, the channels whose length counter is running, the DMC command
 ; and a debug mute mask. This program turns it into DSP settings:
@@ -74,6 +75,8 @@ pl          = $5B       ; pitch
 ph          = $5C
 k           = $5D       ; sample length level from the pitch table
 srcn        = $5E
+wire        = $60       ; the packet as received: at most 26 bytes (+ 2 of padding)
+wlen        = $7C       ; its length (wire_len)
 
 ; --- tables (tools/snes/apu_build.py) ----------------------------------------
 PULSE_VOL   = $0E00     ; [16] DSP volume by NES volume
@@ -125,8 +128,12 @@ dsp_init_done:
 	mov $F5, #$4F           ; "OK": ready for packets
 	mov $F6, #$4B
 
-; --- receive a packet: 9 x 3 bytes, each announced by a new token on port 0
-; and acknowledged by echoing it ---------------------------------------------
+; --- receive a packet: its wire form (snes/sound/README.md) in transfers of
+; 3 bytes, each announced by a new token on port 0 and acknowledged by
+; echoing it. The first transfer is the three written masks (bit 7 of the
+; third: the running, DMC and mute bytes follow); its bits say how many
+; bytes follow: those, then the values of the written registers in order.
+; The registers not written keep their last values in pkt ---------------
 main:
 	mov $F5, #$52           ; "R": waiting for a packet (the 65816 sends only then)
 	mov x, #0
@@ -136,19 +143,52 @@ recv:
 	beq recv
 	mov tok, a
 	mov a, $F5
-	mov pkt+x, a
+	mov wire+x, a
 	inc x
 	mov a, $F6
-	mov pkt+x, a
+	mov wire+x, a
 	inc x
 	mov a, $F7
-	mov pkt+x, a
+	mov wire+x, a
 	inc x
 	mov a, tok
 	mov $F4, a
-	cmp x, #27
-	bne recv
+	cmp x, #3
+	bne recv_more
+	call wire_len           ; (the masks: the length)
+recv_more:
+	cmp x, wlen
+	bcc recv
 	mov $F5, #0             ; busy with it
+
+	; the packet from the wire form
+	mov a, wire+0
+	mov MASK0, a
+	mov a, wire+1
+	mov MASK1, a
+	mov a, wire+2
+	and a, #$0F
+	mov MASK2, a
+	mov DMCCMD, #0
+	mov y, #3
+	bbc wire+2.7, recv_regs
+	mov a, wire+3
+	mov ACTIVE, a
+	mov a, wire+4
+	mov DMCCMD, a
+	mov a, wire+5
+	mov MUTE, a
+	mov y, #6
+recv_regs:
+	mov x, #0
+	mov a, MASK0
+	call scatter
+	mov x, #8
+	mov a, MASK1
+	call scatter
+	mov x, #16
+	mov a, MASK2
+	call scatter
 
 	mov kon, #0
 	mov kof, #0
@@ -577,6 +617,58 @@ set_pitch:
 	mov a, srcn
 	mov $F3, a
 	ret
+
+; wlen = the wire form's length from its masks (wire+0..2): 3, 3 more for
+; the running, DMC and mute bytes, one per written register
+wire_len:
+	mov a, #3
+	bbc wire+2.7, wire_len_1
+	mov a, #6
+wire_len_1:
+	mov wlen, a
+	mov a, wire+0
+	call pop_add
+	mov a, wire+1
+	call pop_add
+	mov a, wire+2
+	and a, #$0F
+pop_add:                    ; wlen += the bits set in a
+	mov tmp, a
+	and a, #$0F
+	mov y, a
+	mov a, !pop4+y
+	clrc
+	adc a, wlen
+	mov wlen, a
+	mov a, tmp
+	xcn a
+	and a, #$0F
+	mov y, a
+	mov a, !pop4+y
+	clrc
+	adc a, wlen
+	mov wlen, a
+	ret
+
+; the registers of mask a from register x on: the next wire bytes (from y)
+scatter:
+	mov tmp, a
+	beq scatter_done
+scatter_bit:
+	lsr tmp
+	bcc scatter_next
+	mov a, !wire+y
+	mov pkt+x, a
+	inc y
+scatter_next:
+	inc x
+	mov a, tmp
+	bne scatter_bit
+scatter_done:
+	ret
+
+pop4:
+	.byte 0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4
 
 voice_bits:
 	.byte $01, $02, $04, $08, $10, $20, $40, $80
