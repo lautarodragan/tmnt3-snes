@@ -34,7 +34,7 @@
 .export rt_frame_end, rt_vblank, rt_vblank_init
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
-.export hdma_front, frame_ready
+.export hdma_front, frame_ready, pal_ahead, fe_win
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
 .ifdef RT_TEST
@@ -42,7 +42,7 @@ irq_cur = 0                 ; (no IRQ model in the tests)
 .else
 .import irq_cur
 .endif
-.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
+.import rt_pal_ok, rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4800
@@ -57,6 +57,8 @@ Q_MAX   = 72
 vb_pshift:  .res 2          ; row_palettes: the quadrant's shift, groups left
 vb_pcnt:    .res 2
 vb_m:       .res 4          ; rt_frame_end: a nametable's dirty rows still to look at
+vb_rows:    .res 8          ;   the rows it sends (taken from rt_rows)
+fe_win:     .res 1          ;   in its window (fe_open)
 queue:      .res Q_SIZE * Q_MAX + 1
 q_end:      .res 2
 q_src:      .res 3
@@ -215,8 +217,11 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     pha
     plb
     TLOG 11
+    lda fe_win              ; (one in its window below this: rt_frame_end is
+    bne @left_out           ; not reentrant, this frame is left out)
     lda frame_ready
     beq :+
+@left_out:
     ; the last frame's queue has not been used (no vblank since): it stays,
     ; and this frame is left out (its changes are still marked for the next
     ; one; only its mid-frame records are dropped)
@@ -306,12 +311,12 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     jsr unreserve
     ldx want_bg2
     jsr unreserve
-    jmp @no_bg2
+    jsr fe_take_rows
+    jsr fe_open
+    jmp @rows
 @build:
     lda hud_frame
     sta last_hud
-    jsr build_picture
-    TLOG 17
     ldx rt_hud_vofs         ; (BG2: the status bar, from its last split)
     stx reg_bg2v
 
@@ -372,15 +377,26 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda #Q_CGRAM
     jsr q_add
 @no_bg2:
+    ; the objects and the palette are this frame's (and queued before the
+    ; picture's CHR blocks: the vblank sends them all). The rows to send are
+    ; taken out of rt_rows, then the picture: from the state the frame ends
+    ; with, kept by build_picture before it opens the window (fe_open: the
+    ; rest of the build and the rows with the IRQs on, the next frame's NES
+    ; NMI handler free to run; a template patched opens it after)
+    jsr fe_take_rows
+    jsr build_picture
+    TLOG 17
+    jsr fe_open
+@rows:
 
     ; tilemap rows, a run of dirty rows in one transfer
     TLOG 18
     rep #$20
     .a16
-    lda rt_rows             ; (none dirty: most frames)
-    ora rt_rows + 2
-    ora rt_rows + 4
-    ora rt_rows + 6
+    lda vb_rows             ; (none dirty: most frames)
+    ora vb_rows + 2
+    ora vb_rows + 4
+    ora vb_rows + 6
     bne :+
     jmp @nt_done
 :   stz vb_nt
@@ -391,9 +407,9 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     asl
     asl
     tax
-    lda rt_rows,x
+    lda vb_rows,x
     sta vb_m
-    lda rt_rows + 2,x
+    lda vb_rows + 2,x
     and #$3FFF
     sta vb_m + 2
     stz vb_row
@@ -445,12 +461,12 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     asl
     asl
     tay
-    lda rt_rows,y
+    lda vb_rows,y
     and f:rows_keep,x
-    sta rt_rows,y
-    lda rt_rows + 2,y
+    sta vb_rows,y
+    lda vb_rows + 2,y
     and f:rows_keep + 2,x
-    sta rt_rows + 2,y
+    sta vb_rows + 2,y
     lda vb_nt
     bne @nt_done
     inc vb_nt
@@ -478,8 +494,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     asl                     ; bit 2 (sprites left hidden) -> OBJ, bit 4
     ora reg_tmw
     sta reg_tmw
-    stz rt_split_on
-    stz hud_frame
+    jsr fe_close
     lda #1
     sta frame_ready
     jsr late_flush
@@ -491,6 +506,57 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     pla
     plp
     rtl
+.endproc
+
+; rt_frame_end's window: from the build's records on, the frame end reads
+; only what it has taken (the records' copy, the start state, the objects'
+; buffer, the palette converted, the rows to send in vb_rows), so the IRQs
+; may come in: an NMI meanwhile leaves the NES NMI handler to the timer IRQ
+; it sets (nmi.asm, rt_irq_soon), which then runs it in the window, on time,
+; instead of after the frame end. A frame end in that handler's frame is left
+; out (fe_win). Opened once (8-bit A), closed by fe_close
+.proc fe_open
+    .a8
+    lda fe_win
+    bne :+
+    stz rt_split_on         ; (the next frame's records from now on)
+    stz hud_frame
+    inc fe_win
+    cli
+:   rts
+.endproc
+
+.proc fe_close
+    .a8
+    .i16
+    sei
+    stz fe_win
+    rep #$20                ; the rows left (the budget): dirty again, with
+    .a16                    ; those the next frame marked meanwhile
+.repeat 4, k
+    lda vb_rows + 2 * k
+    ora rt_rows + 2 * k
+    sta rt_rows + 2 * k
+.endrepeat
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; the dirty rows into vb_rows (rt_rows cleared), before the window
+.proc fe_take_rows
+    .a8
+    .i16
+    rep #$20
+    .a16
+.repeat 4, k
+    lda rt_rows + 2 * k
+    sta vb_rows + 2 * k
+    stz rt_rows + 2 * k
+.endrepeat
+    sep #$20
+    .a8
+    rts
 .endproc
 
 ; a frame end that ran into the vblank (its NMI found no frame ready, the
@@ -720,6 +786,127 @@ rows_keep:
     .dword ($FFFFFFFF << n) & $FFFFFFFF
 .endrepeat
 
+; A16 = a row of nametable vb_nt: its palettes, unless rt_pal_ok has them
+; (ppu.asm: cleared by attribute writes and screen loads)
+.proc pal_need
+    .a16
+    .i16
+    phx
+    phy
+    pha
+    and #$0007
+    tax
+    lda 1,s
+    lsr
+    lsr
+    lsr
+    ldy vb_nt
+    beq :+
+    ora #4
+:   tay
+    sep #$20
+    .a8
+    lda f:bits,x
+    and rt_pal_ok,y
+    bne @kept
+    php                     ; (the window: an attribute write may come in)
+    sei
+    lda f:bits,x
+    ora rt_pal_ok,y
+    sta rt_pal_ok,y
+    plp
+    rep #$20
+    .a16
+    pla
+    jsr row_palettes
+    ply
+    plx
+    rts
+@kept:
+    rep #$20
+    .a16
+    pla
+    ply
+    plx
+    rts
+.endproc
+
+; from rt_vram_screen's wait for a vblank: the palettes of one dirty row that
+; rt_pal_ok does not have, if any (C set: one done). Keeps every register
+.proc pal_ahead
+    php
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    phy
+    lda vb_nt
+    pha
+    sep #$20
+    .a8
+    ldy #0
+@scan:
+    lda rt_pal_ok,y
+    eor #$FF
+    and rt_rows,y
+    cpy #3
+    beq @top
+    cpy #7
+    bne :+
+@top:
+    and #$3F                ; (rows 30, 31 do not exist)
+:   cmp #0
+    bne @found
+    iny
+    cpy #8
+    bne @scan
+    rep #$20
+    .a16
+    pla
+    sta vb_nt
+    ply
+    plx
+    pla
+    plp
+    clc
+    rts
+@found:
+    .a8
+    ldx #0
+:   lsr
+    bcs :+
+    inx
+    bra :-
+:   lda f:bits,x
+    ora rt_pal_ok,y
+    sta rt_pal_ok,y
+    rep #$20
+    .a16
+    tya
+    and #$0004
+    lsr
+    lsr
+    sta vb_nt
+    phx
+    tya
+    and #$0003
+    asl
+    asl
+    asl
+    ora 1,s
+    plx
+    jsr row_palettes
+    pla
+    sta vb_nt
+    ply
+    plx
+    pla
+    plp
+    sec
+    rts
+.endproc
+
 ; queues rows vb_run .. vb_row - 1 of nametable vb_nt
 ; A16 = a row (0-29) of nametable vb_nt: its tilemap words' high bytes, the
 ; palettes, from the attribute bytes (the NES writes only keep the tile
@@ -805,7 +992,7 @@ rows_keep:
 :   cmp vb_row
     bcs :+
     pha
-    jsr row_palettes
+    jsr pal_need
     pla
     inc a
     bra :-

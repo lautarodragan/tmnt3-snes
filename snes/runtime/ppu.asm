@@ -32,11 +32,11 @@
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table, rt_pair_view
 .ifndef RT_TEST
-.import rt_nmi_lost, rt_nmi_depth, rt_sound_owe
+.import rt_nmi_lost, rt_nmi_depth, rt_sound_owe, pal_ahead
 .endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
+.export rt_pal_ok, rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
 .import rt_chr_bg
 .export rt_nmi_prologue
 
@@ -62,6 +62,7 @@ rt_nmitimen:    .res 1      ; NMITIMEN's value (the NMI held off around a view s
 rt_pal:         .res 32     ; palette RAM
 rt_pal_dirty:   .res 1
 rt_rows:        .res 8      ; dirty tilemap rows: bytes 0-3 nametable 0, 4-7 nametable 1
+rt_pal_ok:      .res 8      ; rows whose tilemap high bytes (palettes) match RT_ATTR (as rt_rows)
 rt_val:         .res 1
 rt_ret:         .res 1
 rt_t:           .res 2
@@ -158,6 +159,7 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
     lda #$FF
     ldx #7
 :   sta rt_rows,x
+    stz rt_pal_ok,x
     dex
     bpl :-
     sta rt_pal_dirty
@@ -1155,9 +1157,16 @@ VS_T_PRE = 36 * 341 / 3
     php
     sep #$20
     .a8
+    TLOG 24
     rep #$10
     .i16
     stz vs_nt
+    ldx #6                  ; (fill_run writes the high bytes too: no row's
+:   stz rt_pal_ok,x         ; palettes are kept)
+    stz rt_pal_ok + 1,x
+    dex
+    dex
+    bpl :-
 .ifndef RT_TEST
     bit rt_ctrl             ; (the NMIs went off at draw_vram_screen's start:
     bpl :+                  ; rt_ppu_write_2000 noted the vblanks since then)
@@ -1323,12 +1332,13 @@ VS_T_PRE = 36 * 341 / 3
     beq @out
     bcs @owe
 @wait:                      ; fewer than the NES: the next vblank comes with
-    lda f:rt_nmi_lost       ; the game's NMIs still off
-    sec
+    lda f:rt_nmi_lost       ; the game's NMIs still off (meanwhile the rows'
+    sec                     ; palettes, one row at a time: vblank.asm)
     sbc vs_nmi0
     cmp vs_lost
-    bcc @wait
-    bra @out
+    bcs @out
+    jsr pal_ahead
+    bra @wait
 @owe:                       ; more: the runs the NES would have done, owed
     sbc vs_lost
     rep #$20
@@ -1852,6 +1862,7 @@ fq_r:       .res 2              ; (the nametable's first byte of rt_rows)
 fq_r1:      .res 2              ; (the last row)
 fq_cnt:     .res 2
 fq_last:    .res 2              ; (the last byte's offset in the nametable)
+fq_chg:     .res 1              ; (bit 7: an attribute byte changed)
 fq_step:    .res 2
 fq_end:     .res 2              ; (the string's end in FQ)
 .segment "CODE"
@@ -1863,10 +1874,12 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     rep #$10
     .a8
     .i16
+    TLOG 27
     ldy #0
 @entry:
     lda a:FQ,y
     bne :+
+    TLOG 28
     plp
     .i8
     rtl
@@ -2201,6 +2214,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     ldy fq_src
     sep #$20
     .a8
+    stz fq_chg
 @attr_byte:
     lda fq_kind
     beq :+
@@ -2208,8 +2222,12 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     iny
     bra :++
 :   lda fq_val
-:   sta f:RT_ATTR,x
-    inx
+:   cmp f:RT_ATTR,x
+    beq :+
+    sta f:RT_ATTR,x
+    lda #$80
+    tsb fq_chg
+:   inx
     rep #$20
     .a16
     dec fq_n
@@ -2218,11 +2236,14 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     bne @attr_byte
     rep #$20
     .a16
+    bit fq_chg - 1          ; (the same bytes as before: no row changes)
+    bpl @attr_kept
     lda fq_last
-:   jsr mark_row
+:   jsr mark_row_pal
     inc a
     cmp fq_r1
     bcc :-
+@attr_kept:
     lda rt_v
     clc
     adc fq_cnt
@@ -2257,6 +2278,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     lda #0                  ; (B = 0: TAX of an 8-bit A gives the index)
     sep #$20
     .a8
+    stz fq_chg
 @pal_loop:
     phx
     lda f:pal_dst,x
@@ -2264,17 +2286,23 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     lda a:FQ,y
     iny
     and #$3F
+    cmp rt_pal,x            ; (the same colour: nothing to convert or send)
+    beq :+
     sta rt_pal,x
-    plx
+    lda #$80
+    tsb fq_chg
+:   plx
     inx
     cpx #32
     bcc :+
     ldx #0
 :   dec fq_cnt
     bne @pal_loop
+    lda fq_chg
+    beq :+
     lda #1
     sta rt_pal_dirty
-    jmp @out
+:   jmp @out
 @pal:                       ; a palette byte (X = v): as ppu_write_2007_slow's
     .a8                     ; pal_write and advance, without the calls
     pha
@@ -2290,10 +2318,12 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     .a8
     pla
     and #$3F
+    cmp rt_pal,x
+    beq :+
     sta rt_pal,x
     lda #1
     sta rt_pal_dirty
-    rep #$21
+:   rep #$21
     .a16
     lda rt_v
     adc rt_inc
@@ -2371,10 +2401,12 @@ pal_dst:
     .a8
     lda rt_val
     and #$3F
+    cmp rt_pal,x            ; (the same colour: nothing to convert or send)
+    beq :+
     sta rt_pal,x
     lda #1
     sta rt_pal_dirty
-    rts
+:   rts
 .endproc
 
 ; the physical nametable of address X: rt_phys = 0 or $0400; A16 = X & $3FF
@@ -2435,7 +2467,10 @@ pal_dst:
     sep #$20
     .a8
     lda rt_val
-    sta f:RT_ATTR,x
+    cmp f:RT_ATTR,x
+    bne :+
+    rts                     ; (the same: no row changes)
+:   sta f:RT_ATTR,x
     ; its 4x4 tiles: rows (i >> 3) * 4 .. + 3, columns (i & 7) * 4 .. + 3
     rep #$20
     .a16
@@ -2463,7 +2498,7 @@ pal_dst:
     lsr
     lsr
     lsr
-    jsr mark_row
+    jsr mark_row_pal
     lda rt_off
     clc
     adc #32
@@ -2534,6 +2569,41 @@ pal_dst:
 .endproc
 
 ; A16 = row 0-29 of the nametable rt_phys: marks it dirty (A16 kept 16 bits)
+; mark_row, and the row's palettes to be computed again (an attribute byte)
+.proc mark_row_pal
+    .a16
+    .i16
+    phx
+    phy
+    pha
+    and #$0007
+    tax
+    pla
+    pha
+    lsr
+    lsr
+    lsr
+    ldy rt_phys
+    beq :+
+    ora #4
+:   tay
+    sep #$20
+    .a8
+    lda f:bits,x
+    ora rt_rows,y
+    sta rt_rows,y
+    lda f:bits,x
+    eor #$FF
+    and rt_pal_ok,y
+    sta rt_pal_ok,y
+    rep #$20
+    .a16
+    pla
+    ply
+    plx
+    rts
+.endproc
+
 .proc mark_row
     .a16
     .i16

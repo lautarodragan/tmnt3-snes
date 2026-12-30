@@ -963,19 +963,95 @@ in the called code must still return into the right view.
   VRAM with high-byte bits outside the palette's ($0C; row_palettes writes
   the whole byte before every row's upload, which is the only way rows reach
   VRAM).
-* **Next** (not done): the intro: a full build that would end past the
-  vblank must not hold the NES NMI handler back. Either the build is
-  deferred (the frame's records and start state kept aside, the NES NMI
-  handler run on time, the build done in the idle time after it, the
-  picture shown a frame later: the objects and CHR banks queued with it) or
-  it gets 2-3 times faster (it is about 30 lines of work: build_picture,
-  write_entries, set_channel, assign_images, tpl_compile, and the vblank's
-  DMA when it runs across the vblank); and the rows after a screen load
-  (their palettes computed in rt_vram_screen's NES time, or the tilemap's
-  high bytes as a plane of their own, the same for two rows); the
-  handler's prologue (rt_ppu_write_2006/2000, rt_flush_queue's scan of
-  each string for its $FF before fq_put). Stage 2 2P: the bands as HDMA
-  values without records at all, the sprite call setup (`rt_draw_pieces`:
-  the shadow by pair from a table, the per-call stores, shadow_done_n),
-  the far calls' remaps. Then bsnes against snes9x at lines 190-191, the
-  right-edge scroll column as an assemble-time option.
+* **The intro without lag** (T). Measured on the plain build per emulated
+  frame (scratch tools: snes9x's profiler one frame at a time, by part of
+  the frame end; whether `hdma_front` moved, a new picture; the logic frames
+  where the drift against the NES changes; its instruction trace for a
+  stretch of a frame), then with TLOG. Three causes:
+  * (a) **rt_frame_end's window** (vblank.asm `fe_open`, `fe_close`;
+    split.inc `rec_copy`). The frame end first takes what it reads of the
+    frame: the objects' queue entry (and `rt_oam_queued`), the palette
+    converted into cg_stage, BG2's palettes, `rt_hud_vofs`, the dirty rows
+    (out of rt_rows into `vb_rows`), and for a full build the start state
+    and the records, copied to `RT_SPLITS_C` ($7ED000; build_picture's
+    record pass and tpl_compile read the copy, the compiled code still
+    reads RT_SPLITS); then it clears rt_split_on and hud_frame and opens the
+    window (`cli`): the rest of the build (records, assign_images,
+    tpl_done, fix_table) and the rows run with the IRQs on. An NMI meanwhile
+    does the vblank (no frame ready) and leaves the NES NMI handler to the
+    timer IRQ (rt_irq_soon), which runs it in the window, on time, instead
+    of after the frame end: from `FE_LATE` (irq.asm: 30 lines after the
+    vblank's start, line 255; until then the frame end may still end first
+    and late_flush send its picture; a V-timer at line 261 never fires in
+    snes9x). A frame end called in the window (that handler's, from its IRQs
+    or from nmi_body) is left out, as when frame_ready is still set
+    (`fe_win`); nmi_body calls rt_frame_end with rt_nmi_depth one less, so
+    the handler that comes in is not taken for a nested (lagging) one.
+    `fe_close` (`sei`) gives the rows not sent back to rt_rows. A long
+    frame end's picture comes a frame later and the next one is dropped,
+    as before when a frame end ran past the vblank, but the logic frames go
+    on: after a screen load the chain of full builds (S's four) and the 60
+    rows no longer hold the NES NMI handler back.
+  * (b) **Rows and palettes** (ppu.asm, vblank.asm). `rt_pal_ok`, a bit per
+    row as rt_rows: set when row_palettes computes the row (`pal_need`),
+    cleared by an attribute byte that changes (`mark_row_pal`) and by every
+    screen load (fill_run writes the high bytes too); a row sent again with
+    the same attributes keeps its palettes. Attribute and palette bytes
+    written with the value they have change nothing (fq_put, nt_write,
+    pal_write: no row marked, no palette converted and sent; the rain
+    writes the same attribute bytes in most frames: row_palettes from 3.6
+    calls a frame to 0.55). rt_vram_screen's wait for a vblank the NES
+    loses computes rows' palettes meanwhile (`pal_ahead`). TLOG ids added: 24 rt_vram_screen's start, 27/28
+    rt_flush_queue's start and end.
+
+  * (c) **A deferred CHR block and the template** (split.inc, bg_block and
+    obj_block): a block left for the next vblank (the budget) marked its
+    image as holding nothing, but the picture built then became its
+    buffer's template with the new img_epoch, and a template patched assigns
+    no image: the block was never loaded (seen with (d) below: the rain's
+    city missing for 140 frames). Such a build is no template now
+    (`tpl_abort`): the next frame builds anew and loads it.
+  * (d) **Tried, not kept: the MMC3 counter with the picture off.** On the
+    NES, with background and sprites off, A12 does not rise and the counter
+    stands still: Mesen shows no IRQ in a screen load's frames from
+    draw_vram_screen's PPUMASK write on (NES line 15 in the box scenes),
+    where the model runs the box scenes' IRQs (13 lines each) after the
+    SNES's later draw (its NES NMI handler's prologue through the runtime
+    puts the screen 128 lines after the vblank, against 36). Stopping the
+    clocks from such a write to the frame's end took the remaining +1 of a
+    box scene away (title menu at 1307, or 1306 with the frames that start
+    with the picture off unclocked too), but the first picture after each
+    two-screen load then came later than the NES's (introcmp 1203 of 1210),
+    and stopping them in the frames that start with the picture off leaves
+    their IRQ handlers' CHR banks out of the forced blank's unlimited
+    budget (19 blocks deferred into the first pictures, which showed them
+    missing). Not done; a model of A12 that keeps the pictures is left.
+
+  The plain build reaches the title menu at frame 1308 (1322 before; the
+  NES 1246 plus the SNES's 60 frames of later boot): per logic frame the
+  SNES's emulated frame less the NES's (scratch lagdrift.py) is 59 from
+  logic frame 50, 60 from 300 (as before: the load at logic frame 262), 61
+  from 950 (one box scene's +1, logic frame 917: the IRQs of (d)) to the
+  title menu (was 59, 60, then +2 at each box scene and +6 in the last
+  stretch: 75). The window alone took the box scenes' chains and the last
+  stretch's +6 away. Pictures: 1137 new pictures in the 1248 frames from
+  frame 60 to the title menu (1162 in 1262 before): the rain shows every
+  other picture in two stretches (frames 478-532, 580-605; before
+  500-570), where its frame end (from line 213: the vertical scroll's
+  patch, tpl_apply_obj, the rows, about 45 lines) ends just past what
+  late_flush can still send.
+  tools/snes/bench.py (lag-free): intro 60.0%, attract 68.0, stage 2 82.1,
+  stage 2 2P 89.4 (59.9, 68.0, 81.7, 88.9 before: the copies of the rows,
+  rt_pal_ok, the records' copy of a full build); the bench's VERIFY intro
+  run reaches the title menu at 1308 frames (1318).
+* **Next** (not done): the rain's frame end (tpl_vscroll ~10 lines,
+  tpl_apply_obj ~5, the frame end's prologue ~7) under ~35 lines, so that
+  late_flush sends every picture; the NES NMI handler's prologue through
+  the runtime (the box scenes' queue: 26 lines for two palette strings and
+  four empty strings, fq_put's palette loop ~270 master cycles a byte, and
+  rt_ppu_write_2000/2006 for every entry; rt_read_pads ~3400 master cycles
+  a call). Stage 2 2P: the bands as HDMA values without records at all,
+  the sprite call setup (`rt_draw_pieces`: the shadow by pair from a
+  table, the per-call stores, shadow_done_n), the far calls' remaps. Then
+  bsnes against snes9x at lines 190-191, the right-edge scroll column as an
+  assemble-time option.

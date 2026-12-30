@@ -355,7 +355,13 @@ SOUND_OWED_MAX = 8
     lda #1                  ; IRQs to come: after the last one (irq.asm), or at the
     sta f:end_pending       ; next NMI
     bra @apu
-:   jsl rt_frame_end
+:   lda f:rt_nmi_depth      ; (the frame end's window lets the next NES NMI
+    dec a                   ; handler in: it is not nested in this one)
+    sta f:rt_nmi_depth
+    jsl rt_frame_end
+    lda f:rt_nmi_depth
+    inc a
+    sta f:rt_nmi_depth
 @apu:
     jsl rt_apu_pump
 done:

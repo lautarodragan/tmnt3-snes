@@ -42,6 +42,7 @@
 .export rt_mmc3_irq_C000, rt_mmc3_irq_C001, rt_mmc3_irq_E000, rt_mmc3_irq_E001
 .export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
 .export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, site_want, irq_tmp
+.import fe_win, nmi_pending
 .import rt_split_line, rt_split_line_late, rt_view_bank, rt_irq_end, rt_nmi_deferred, rt_nmitimen
 
 VTIMEL  = $4209
@@ -54,6 +55,11 @@ NONE    = $7FFF             ; irq_line: no IRQ due in the frame
 CHAIN_GAP = 48              ; an IRQ this close below the last runs right after it
 MAX_IRQS = 32               ; the IRQs run in a frame at most (a guard: the handlers
                             ; with long chains are batched in the SNES build)
+FE_LATE = 30                ; lines from the vblank's start: an NMI that comes in
+FE_LATE_V = (225 + FE_LATE) .MOD 262 ; rt_frame_end's window runs the NES NMI
+                            ; handler no earlier (rt_irq): until then the frame
+                            ; end may end first, and late_flush send its picture
+                            ; (a V-timer at line 261 never fires in snes9x)
 LAST_V  = 208               ; the latest SNES line an IRQ comes at: a handler is done
                             ; before the vblank (its writes carry their own lines)
 
@@ -628,6 +634,10 @@ zero_byte: .byte 0
     cmp #262
     bcc :+
     lda #0
+:   ldx fe_win - 1          ; (an NMI in rt_frame_end's window, vblank.asm: the
+    cpx #$0100              ; NES NMI handler at FE_LATE, rt_irq)
+    bcc :+
+    lda #FE_LATE_V
 :   sta f:VTIMEL
     sep #$20
     .a8
@@ -754,6 +764,23 @@ again:
     inc rt_irq_hw
     sep #$20
     .a8
+    lda fe_win              ; (in rt_frame_end's window, vblank.asm: the NES NMI
+    beq @deferred           ; handler not before FE_LATE, the frame end may be
+    lda nmi_pending         ; done in the vblank yet: late_flush)
+    beq @deferred
+    jsr beam_v
+    .a16
+    jsr frame_pos
+    cmp #FE_LATE
+    bcs :+
+    lda #FE_LATE_V
+    sta f:VTIMEL
+    sep #$20
+    .a8
+    bra @out
+:   sep #$20
+    .a8
+@deferred:
     jsl rt_nmi_deferred     ; (an NMI's work left for here, if any)
     lda #$80
     pha

@@ -228,7 +228,9 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     jsr emit_obsel
     jsr emit_tm
 
-    ; the records
+    ; the records, from a copy: the build runs with the next frame's NES NMI
+    ; handler free to come in (vblank.asm, rt_frame_end's window), and its
+    ; IRQs' records with it
     ldx #0
     stx b_rec
     ldx rt_split_count
@@ -236,12 +238,14 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bne :+
     ldx #0
 :   stx b_left
+    jsr rec_copy
+    jsr fe_open
 @record:
     ldx b_left
     bne :+
     jmp @records_done
 :   ldx b_rec
-    lda f:RT_SPLITS,x
+    lda f:RT_SPLITS_C,x
     sta b_line
     stz b_line + 1
     jsr flush_chr               ; a register set at an earlier line: its set now
@@ -258,13 +262,13 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     sep #$20
     .a8
     ldx b_rec
-    lda f:RT_SPLITS + 1,x
+    lda f:RT_SPLITS_C + 1,x
     and #$07                    ; (bits 3-6: kind 2's flags and fine X)
     cmp #1
     bne @not_h
     rep #$20                    ; horizontal scroll
     .a16
-    lda f:RT_SPLITS + 2,x
+    lda f:RT_SPLITS_C + 2,x
     sta b_hx
     lda b_rec                   ; (template: this record is its source)
     lsr
@@ -283,14 +287,14 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     lsr
     lsr
     sta hx_src
-    lda f:RT_SPLITS + 2,x
+    lda f:RT_SPLITS_C + 2,x
     sta b_tmp
     jsr v_to_y
     lda b_line
     sta b_lbase
     sep #$20
     .a8
-    lda f:RT_SPLITS + 1,x       ; bit 3: v set before the line's Y increment:
+    lda f:RT_SPLITS_C + 1,x       ; bit 3: v set before the line's Y increment:
     and #$08                    ; this line shows the next row
     rep #$20
     .a16
@@ -303,7 +307,7 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     sep #$20
     .a8
     ldx b_rec
-    lda f:RT_SPLITS + 1,x
+    lda f:RT_SPLITS_C + 1,x
     lsr
     lsr
     lsr
@@ -315,16 +319,16 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
 @not_v:
     cmp #3
     bne @not_mask
-    lda f:RT_SPLITS + 2,x
+    lda f:RT_SPLITS_C + 2,x
     sta b_mask
     jsr emit_tm
     jmp @next
 @not_mask:
     cmp #4
     bne @not_chr
-    lda f:RT_SPLITS + 3,x       ; value
+    lda f:RT_SPLITS_C + 3,x       ; value
     pha
-    lda f:RT_SPLITS + 2,x       ; register
+    lda f:RT_SPLITS_C + 2,x       ; register
     rep #$20
     .a16
     and #$0007
@@ -359,14 +363,14 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     .a8
     lda b_hx                    ; fine X only
     and #$F8
-    ora f:RT_SPLITS + 2,x
+    ora f:RT_SPLITS_C + 2,x
     sta b_hx
     jsr emit_scroll
     jmp @next
 @not_fine:
     cmp #5
     bne @not_mirror
-    lda f:RT_SPLITS + 2,x
+    lda f:RT_SPLITS_C + 2,x
     sta b_mirror
     jsr emit_bg1sc
     jmp @next
@@ -376,9 +380,9 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     jmp @next
 :   ; the status bar (ppu.asm, rt_hud): split 1 (the HUD's address) all six
     ; banks $FE and BG2 for BG1; split 2 the letters' $F0/$F2, 3 $FE
-    lda f:RT_SPLITS + 3,x
+    lda f:RT_SPLITS_C + 3,x
     bne @hud1
-    lda f:RT_SPLITS + 2,x
+    lda f:RT_SPLITS_C + 2,x
     cmp #1
     bne @hud3
     lda #$F0
@@ -474,6 +478,29 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bne :-
     jsr assign_images
     jmp tpl_done
+.endproc
+
+; the frame's b_left records to RT_SPLITS_C (8-bit A)
+RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
+.proc rec_copy
+    .a8
+    .i16
+    rep #$20
+    .a16
+    lda b_left
+    beq @none
+    asl
+    asl
+    dec a
+    phb
+    ldx #.loword(RT_SPLITS)
+    ldy #.loword(RT_SPLITS_C)
+    mvn #^RT_SPLITS, #^RT_SPLITS_C
+    plb
+@none:
+    sep #$20
+    .a8
+    rts
 .endproc
 
 ; the CHR sets changed by the records of the line pend_line, when the
@@ -1617,7 +1644,7 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     asl
     asl
     tay
-    lda .loword(RT_SPLITS),y
+    lda .loword(RT_SPLITS_C),y  ; (the build's copy)
     and #$0700
     cmp #$0100
     bne @slow
@@ -2350,6 +2377,8 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda #$FF
     sta bg_slot,x               ; (loaded later: the image holds neither)
     jsr defer
+    lda #1                      ; (and not by a template patched next frame,
+    sta tpl_abort               ; which assigns no image: a full build)
 @done:
     rts
 .endproc
@@ -2535,6 +2564,8 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda #$FF
     sta obj_slot,x
     jsr defer
+    lda #1                      ; (as bg_block)
+    sta tpl_abort
 @done:
     rts
 .endproc
