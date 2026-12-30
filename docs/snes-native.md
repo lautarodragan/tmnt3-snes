@@ -297,8 +297,9 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | leaner `rt_bands`; the template's scroll entries as code (9.2) | 51532f7 | 89.1 | 87.7 | 100.5 | 106.5 |
 | bank 12's sprite loop, the hiding loops, screen loads (9.2) | fc3b043 | 83.0 | 83.3 | 97.9 | 105.5 |
 | native `flush_ppu_queue` (9.2) | 5e949da | 80.8 | 83.2 | 97.4 | 106.0 |
-| the start's vertical scroll patched; IRQ CHR writes in one call; the row scan and `row_palettes` (9.2) | (P, a-c) | 72.6 | 78.4 | 93.7 | 102.3 |
-| direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | (this) | 70.2 | 77.4 | 93.7 | 102.6 |
+| the start's vertical scroll patched; IRQ CHR writes in one call; the row scan and `row_palettes` (9.2) | (a-c) | 72.6 | 78.4 | 93.7 | 102.3 |
+| direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | cd726e3 | 70.2 | 77.4 | 93.7 | 102.6 |
+| an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | (this) | 68.4 | 77.4 | 93.8 | 102.4 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -717,20 +718,66 @@ in the called code must still return into the right view.
   build, 16 a patched template, 20 after tpl_vscroll, 17 after
   build_picture, 18/19 the rows.
 
-  **Open: tests/test_snes_sound.py's driver runs fail by one** (3 vblanks
-  more than the NES at three sound starts late in the intro, the limit 2).
-  Understood, not fixed: in the box scenes a heavy frame (a part of the
-  screen drawn by `draw_vram_screen`, `fill_run`/`emit_fast`, with the
-  game's NMIs off inside the NES NMI handler, after its set_scroll) still
-  runs into the next vblank on the SNES, whose NES NMI handler starts
-  about 15 lines later than the NES's (line 250: the frame end from the
-  last IRQ at line 214), so that vblank has the NMIs off and no driver run
-  (lost, as on the NES, which is not that late). Before (a) the SNES
-  missed fewer there by other lag. The fix is speed or the phase in those
-  frames (the NES NMI handler starting at line ~235).
-  **Also open: tests/test_snes_oam_chr.py** fails at this state (stage 2
-  2P with or without the late flush, stage 1 only with it: frames whose
-  first OBSEL entry shows the status bar's banks or the last frame's, the
-  phase trap of `tpl_apply_obj` above); it passed with (a)-(d) and (f).
-  This state is on a branch, not on main, until both pass.
+  At this state two tests failed: tests/test_snes_sound.py's driver runs
+  (3 vblanks more than the NES at three sound starts late in the intro, the
+  limit 2) and tests/test_snes_oam_chr.py (stage 2 2P; stage 1 with the
+  late flush). Q's fixes, below.
+* **An NMI in the template code** (nmi.asm). The kind 1 entries compiled by
+  `tpl_compile` run in bank $7E (TPL_CODE_A/B, called from rt_frame_end);
+  rt_nmi took an NMI there for one outside the runtime (its bank test was
+  for $C0 only) and ran the NES NMI handler inside rt_frame_end: that
+  handler and every one after it ran nested (depth 2: no frame end) until
+  one of them ended before a vblank. In stage 2 2P the picture stood still
+  for 16 frames, then a frame end built from dropped records showed the
+  status bar's banks ($FE) at the picture's top with new objects (the
+  "first OBSEL entry with the status bar's banks" failure). Bank $7E is
+  the runtime too now.
+* **The OBJ blocks first** (split.inc, build_picture): the OBJ sets'
+  images are assigned before the BG sets', so a budget too short for every
+  CHR block a frame needs leaves a BG block for the next vblank, not an OBJ
+  block that goes with the objects (stage 1: a BG block and the objects took
+  the budget and R5's new block waited a frame; the stage 1 failure). And
+  BUDGET is 4800 (was 4608): two OBJ blocks, the objects' low table and the
+  palette (4096 + 512 + 192); the longest flush measured ends at line 256
+  (stage 2 2P, from line 226: 30 lines). tests/test_snes_oam_chr.py passes in
+  both plays.
+* **Screen loads take the NES's time** (ppu.asm, rt_vram_screen). The sound
+  test counts the vblanks without a sound driver run; on the NES those are
+  the vblanks that come while `draw_vram_screen` has the NMIs off. The NES
+  NMI handler draws its screens 26-59 lines after its vblank (Mesen,
+  through the intro: 36 typical) and each takes 175-177 lines (a single
+  screen: no vblank lost) or 177 + 127 (the two-screen loads: one lost);
+  the SNES started them 100-135 lines after its vblank (the frame end, the
+  NES NMI handler's prologue through the runtime) and drew them faster, so
+  which vblanks it lost was a matter of phase: one more in every box scene
+  (a single screen running past the next vblank) at cd726e3, one fewer at
+  the two-screen loads once the loads got faster. Now rt_vram_screen adds
+  up the NES loop's CPU cycles per command (its code: a run 9n + 65, a
+  literal 19n + 61, a sequence 17n + 81, a new address 103, the rest 245)
+  from 36 lines into the NES NMI handler (`vs_nes_t`, set where rt_nmi
+  starts a handler that is not nested; a second screen in the same handler
+  goes on from the first's end), and counts the frame boundaries passed:
+  the vblanks the NES loses. If the SNES lost fewer during the screen, it
+  waits for the next vblank with the game's NMIs still off; if it lost
+  more, each extra one owes a sound driver run (rt_sound_owe), as for the
+  other SNES-only causes (9.1). Through the intro and the story the driver
+  runs now match the NES at every sound start but two (one fewer, at the
+  story's loads; sound_ticks: 335 of 337 at +0).
+* **Faster loads and palette strings** (ppu.asm): `fill_run` writes runs
+  of 32 tiles or more by DMA (a fixed source, `fill_bytes` + value, to
+  WMDATA: both bytes of each tilemap word, the high byte is row_palettes'
+  for the rows the screen marks dirty; at most 128 tiles a DMA, so an NMI
+  waits 1.5 lines at most): the box scenes' two-nametable screen from 147
+  lines to 115. `fq_put` (flush_ppu_queue) writes a string to the palette
+  in a tight loop (pal_dst: the mirrors of $3F10/14/18/1C) instead of a
+  call of rt_ppu_write_2007 per byte: the box scenes' 32 palette bytes from
+  about 35 lines to 9.
+
+  The plain build reaches the title menu at frame 1333 (cd726e3: 1350; the
+  NES 1246 + about 76 of later boot). Left: the box scenes still lag (48-49
+  logic frames per 50: their frame end starts at line 212, after the last
+  IRQ, and runs to 231-236, then the late flush, so the NES NMI handler
+  starts at 241-248, and its prologue through the runtime takes 30-65 lines
+  against the NES's 7-14), and the intro's scenes come about 4 frames later
+  per scene than on the NES (a drift the lag-free comparison does not see).
 

@@ -10,12 +10,14 @@
 ;
 ; Budget: about 6 KB of DMA fit in the vblank of the 224-line mode at best;
 ; the queue takes BUDGET bytes (the rest of the vblank is the transfers'
-; set-up, the registers and the NMI's entry). Order: OAM, palette, CHR
-; banks (2 KB each), tilemap rows (64 bytes each; runs of rows in one
-; transfer); what does not fit stays dirty for the next frame. With the NES
-; picture off (PPUMASK bits 3, 4 clear: screen loads) the SNES is in forced
-; blank, VRAM is free and everything goes (the picture is black where the
-; NES shows its backdrop colour).
+; set-up, the registers and the NMI's entry): two OBJ blocks, the objects'
+; low table and the palette (4096 + 512 + 192), a flush of about 30 lines
+; from line 226. Order: OAM, palette, the CHR blocks (2 KB each: the OBJ
+; sets' first, they go with the objects), tilemap rows (64 bytes each; runs
+; of rows in one transfer); what does not fit stays dirty for the next
+; frame. With the NES picture off (PPUMASK bits 3, 4 clear: screen loads)
+; the SNES is in forced blank, VRAM is free and everything goes (the
+; picture is black where the NES shows its backdrop colour).
 ;
 ; Registers: BG mode 0; BG1 tilemaps at VRAM $3000, 64x32 for vertical
 ; mirroring and 32x64 for horizontal (the two nametables side by side or
@@ -32,7 +34,7 @@
 .export rt_frame_end, rt_vblank, rt_vblank_init
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
-.export hdma_front
+.export hdma_front, frame_ready
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
 .ifdef RT_TEST
@@ -43,7 +45,7 @@ irq_cur = 0                 ; (no IRQ model in the tests)
 .import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
-BUDGET  = 4608
+BUDGET  = 4800
 IRQ_SPLIT_ON = $00E1        ; the game's irq_split_on (src/ram.inc): its splits armed
 Q_VRAM  = 1
 Q_OAM   = 2

@@ -2083,6 +2083,11 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     bpl :-
     sep #$20
     .a8
+    ; the OBJ sets first: their blocks go with the objects (rt_frame_end
+    ; queues both for one vblank), so a budget too short for every block
+    ; leaves a BG block for the next vblank rather than an OBJ block
+    ; (tests/test_snes_oam_chr.py)
+    jsr assign_obj
     ldx #7
 :   stz slot_used,x
     dex
@@ -2114,7 +2119,6 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     inc img_epoch               ; (templates made before are stale)
 :   sep #$20
     .a8
-    jsr assign_obj
     ; the tables: index -> image value
     ldy #2
     jsr fix_table

@@ -22,6 +22,9 @@
 .include "rt.inc"
 
 .export rt_sound_take, rt_sound_owe, rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
+.export rt_nmi_depth
+.export end_pending, nmi_pending, nmi_pend_state, nmi_state_now   ; (for the debugging tools' labels)
+.import vs_nes_t, VS_T_PRE
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump
 .import rt_bank_select, rt_nmi_prologue
 .import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, hud_frame
@@ -106,10 +109,17 @@ SOUND_OWED_MAX = 8
     ; the runtime's) does the vblank's transfers only (they take a frame's
     ; work only once it is complete) and leaves the rest to an SNES IRQ
     ; taken as soon as the runtime is left, or to the end of the game's IRQ
-    ; handler (irq.asm)
+    ; handler (irq.asm). The runtime's code in WRAM (bank $7E: the
+    ; templates' scroll entries compiled by split.inc's tpl_compile, called
+    ; from rt_frame_end) is the runtime too: an NMI there that ran the NES
+    ; NMI handler would run it inside rt_frame_end, and every NES NMI handler
+    ; after it nested (no frame end until one of them ends before a vblank:
+    ; stage 2 2P showed no new picture for 16 frames)
     ldy #4
     lda (12,s),y            ; the interrupted code's bank (the interrupt's frame)
     cmp #^rt_nmi
+    beq @later
+    cmp #$7E
     beq @later
     lda rt_in_irq           ; the game's IRQ handler: the NES NMI handler waits for
     bmi @later              ; it too (on the NES the IRQs are long done by the vblank)
@@ -315,7 +325,16 @@ SOUND_OWED_MAX = 8
     jsl rt_verify_take_rng  ; (VERIFY builds: the harness's RNG for this frame)
     lda #1
     sta rt_nmi_prologue     ; (until a PPUCTRL write with the NMI bit, ppu.asm)
-    TLOG 13
+    lda f:rt_nmi_depth      ; (not nested: the NES's time from its vblank for
+    dec a                   ; the screens it draws, ppu.asm rt_vram_screen)
+    bne :+
+    rep #$20
+    .a16
+    lda #VS_T_PRE
+    sta f:vs_nes_t
+    sep #$20
+    .a8
+:   TLOG 13
     CALL_NES rt_nmi_vec, nmi_back
     sep #$20
     .a8

@@ -31,6 +31,9 @@
 .export rt_hud, rt_hud2, rt_hud3, rt_hud_vofs
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table, rt_pair_view
+.ifndef RT_TEST
+.import rt_nmis, rt_nmi_depth, rt_sound_owe
+.endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank
@@ -904,7 +907,21 @@ vs_room:   .res 2           ; emit_fast: tiles left before the attributes (0: un
 vs_x:      .res 2           ;   the tilemap offset of v (bit 15: RT_ATTR's)
 vs_n:      .res 2           ; emit's unrolled loops: the bytes left, the entry
 vs_jmp:    .res 2
+vs_nes_t:  .res 2           ; the NES's time in its NMI handler (CPU cycles, mod a frame)
+vs_lost:   .res 2           ; vblanks the NES's loop covers in this screen
+vs_nmi0:   .res 1           ; rt_nmis at the start
 .segment "CODE"
+; The NES's time (docs/snes-native.md 9.2): the NES loop's CPU cycles per
+; command (its code, src/bank_1E.asm: a run 9n + 65, a literal 19n + 61, a
+; sequence 17n + 81, a new address 103, the rest 245), from VS_T_PRE into
+; the NES NMI handler (rt_nmi sets vs_nes_t at its start: the NES starts the
+; screens it draws there 26-59 lines after its vblank, 36 typical); each
+; frame boundary passed is a vblank the NES has the NMIs off for. The SNES
+; screen then has as many: it waits for the vblanks the NES would lose and
+; owes a sound driver run (rt_sound_owe) for each one more it lost.
+VS_FRAME = 29781            ; NES CPU cycles a frame (262 x 341 / 3)
+VS_T_PRE = 36 * 341 / 3
+.export vs_nes_t, VS_T_PRE
 .proc rt_vram_screen
     php
     sep #$20
@@ -912,6 +929,18 @@ vs_jmp:    .res 2
     rep #$10
     .i16
     stz vs_nt
+.ifndef RT_TEST
+    lda f:rt_nmis
+    sta vs_nmi0
+.endif
+    ldx #0
+    stx vs_lost
+    rep #$20
+    .a16
+    lda #245
+    jsr nes_add
+    sep #$20
+    .a8
 @address:
     ldx #0
     stx vs_room
@@ -952,6 +981,13 @@ vs_jmp:    .res 2
     bne :+
     lda #$0100
 :   sta vs_left
+    asl                     ; (the NES: 9n + 65)
+    asl
+    asl
+    clc
+    adc vs_left
+    adc #65
+    jsr nes_add
     sep #$20
     .a8
     jsr emit_fast
@@ -964,9 +1000,11 @@ vs_jmp:    .res 2
     and #$00FF
     adc VS_PTR
     sta VS_PTR
+    lda #103                ; (the NES)
+    jsr nes_add
     sep #$20
     .a8
-    bra @address
+    jmp @address
 @literal:
     and #$7F
     sta VS_CNT
@@ -983,12 +1021,25 @@ vs_jmp:    .res 2
     bne :+
     lda #$00FF
 :   sta vs_left
+    asl                     ; (the NES: 19n + 61)
+    clc
+    adc vs_left
+    sta vs_k
+    lda vs_left
+    asl
+    asl
+    asl
+    asl
+    clc
+    adc vs_k
+    adc #61
+    jsr nes_add
     sep #$20
     .a8
     jsr emit_fast
     lda VS_CNT
     inc
-    bra @advance
+    jmp @advance
 @sequence:
     ldy #1                  ; n & $3F bytes b, b + 1 ... (0: 256)
     lda (VS_PTR),y
@@ -1002,6 +1053,14 @@ vs_jmp:    .res 2
     bne :+
     lda #$0100
 :   sta vs_left
+    asl                     ; (the NES: 17n + 81)
+    asl
+    asl
+    asl
+    clc
+    adc vs_left
+    adc #81
+    jsr nes_add
     sep #$20
     .a8
     jsr emit_fast
@@ -1021,8 +1080,52 @@ vs_jmp:    .res 2
     ldx #$FFFF
     stx rt_rows + 4
     stx rt_rows + 6
-:   plp
+:
+.ifndef RT_TEST
+    lda f:rt_nmi_depth      ; (in the NES NMI handler: the NES's vblanks)
+    beq @out
+    lda f:rt_nmis
+    sec
+    sbc vs_nmi0
+    cmp vs_lost
+    beq @out
+    bcs @owe
+@wait:                      ; fewer than the NES: the next vblank comes with
+    lda f:rt_nmis           ; the game's NMIs still off
+    sec
+    sbc vs_nmi0
+    cmp vs_lost
+    bcc @wait
+    bra @out
+@owe:                       ; more: the runs the NES would have done, owed
+    sbc vs_lost
+    rep #$20
+    .a16
+    and #$00FF
+    tax
+    sep #$20
+    .a8
+:   jsl rt_sound_owe
+    dex
+    bne :-
+.endif
+@out:
+    plp
     rtl
+.endproc
+
+; vs_nes_t += A16 (NES cycles); vs_lost + 1 for each frame boundary passed
+.proc nes_add
+    .a16
+    clc
+    adc vs_nes_t
+:   cmp #VS_FRAME
+    bcc :+
+    sbc #VS_FRAME
+    inc vs_lost
+    bra :-
+:   sta vs_nes_t
+    rts
 .endproc
 
 ; emit, with a fast path for a command that stays in the tiles of one
@@ -1326,23 +1429,52 @@ vs_jmp:    .res 2
     .i16
 @big:
     cpy #32
-    bcs :+
+    bcs @dma
     jmp @tail
-:
-.repeat 32, j
-    sta f:RT_TILEMAP + 2 * j,x
-.endrepeat
+    ; 32 tiles or more: a DMA of the value from fill_bytes to WRAM (WMDATA),
+    ; both bytes of each tilemap word (the high byte is row_palettes': the
+    ; rows written are dirty), 128 tiles at most at a time (an NMI waits
+    ; for a DMA: 2 KB of master cycles, 1.5 lines)
+@dma:
     pha
     rep #$21
     .a16
     txa
-    adc #64
+    adc #.loword(RT_TILEMAP)
+    sta f:WMADDL            ; (and WMADDM)
+    lda 1,s
+    and #$00FF
+    clc
+    adc #.loword(fill_bytes)
+    sta f:A1T0L
+    tya
+    cmp #128
+    bcc :+
+    lda #128
+:   sta vs_n
+    asl
+    sta f:DAS0L
+    txa
+    clc
+    adc vs_n
+    adc vs_n
     tax
     tya
-    sbc #32 - 1             ; (C clear: - 32)
+    sec
+    sbc vs_n
     tay
     sep #$20
     .a8
+    lda #^RT_TILEMAP
+    sta f:WMADDH
+    lda #$08                ; A to B, a fixed source, one register
+    sta f:DMAP0
+    lda #<WMDATA
+    sta f:BBAD0
+    lda #^fill_bytes
+    sta f:A1B0
+    lda #$01
+    sta f:MDMAEN
     pla
     jmp @big
 @tail:
@@ -1604,7 +1736,9 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 :   sta fq_cnt
     lda rt_v                ; in the tiles of one nametable all along?
     cmp #$3F00
-    bcs @slow_far
+    bcc :+
+    jmp @palette
+:
     cmp #$2000
     bcc @slow_far
     and #$03FF
@@ -1732,7 +1866,11 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     iny
     bra :++
 :   lda fq_val
-:   jsl rt_ppu_write_2007
+:   ldx rt_v
+    cpx #$3F00
+    bcs @pal
+    jsl rt_ppu_write_2007
+@next:
     rep #$20
     .a16
     dec fq_n
@@ -1744,7 +1882,93 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     .a8
     ldy fq_y
     rts
+@palette:                   ; bytes from FQ into the palette with increment 1, all
+    .a16                    ; below $4000: as pal_write does them, in a tight loop
+    ldx rt_inc
+    cpx #1
+    bne @slow
+    lda fq_kind
+    and #$00FF
+    beq @slow               ; (a run)
+    lda fq_cnt
+    cmp #$0100
+    bcs @slow
+    lda rt_v
+    and #$001F
+    tax                     ; the first byte's palette index
+    lda fq_cnt
+    clc
+    adc rt_v
+    cmp #$4001
+    bcs @slow
+    and #$3FFF
+    sta rt_v                ; (v after the bytes)
+    ldy fq_src
+    lda #0                  ; (B = 0: TAX of an 8-bit A gives the index)
+    sep #$20
+    .a8
+@pal_loop:
+    phx
+    lda f:pal_dst,x
+    tax
+    lda a:FQ,y
+    iny
+    and #$3F
+    sta rt_pal,x
+    plx
+    inx
+    cpx #32
+    bcc :+
+    ldx #0
+:   dec fq_cnt
+    bne @pal_loop
+    lda #1
+    sta rt_pal_dirty
+    jmp @out
+@pal:                       ; a palette byte (X = v): as ppu_write_2007_slow's
+    .a8                     ; pal_write and advance, without the calls
+    pha
+    rep #$20
+    .a16
+    txa
+    and #$001F
+    bit #$0003
+    bne :+
+    and #$000F              ; $3F10/$3F14/$3F18/$3F1C are $3F00/$3F04/...
+:   tax
+    sep #$20
+    .a8
+    pla
+    and #$3F
+    sta rt_pal,x
+    lda #1
+    sta rt_pal_dirty
+    rep #$21
+    .a16
+    lda rt_v
+    adc rt_inc
+    and #$3FFF
+    sta rt_v
+    sep #$20
+    .a8
+    jmp @next
 .endproc
+
+; fill_run's DMA sources: byte n at fill_bytes + n
+fill_bytes:
+.repeat 256, i
+    .byte i
+.endrepeat
+
+; palette RAM index -> rt_pal's (pal_write: $10, $14, $18, $1C are $00 ...)
+pal_dst:
+.repeat 32, i
+  .if i >= 16 && (i & 3) = 0
+    .byte i & $0F
+  .else
+    .byte i
+  .endif
+.endrepeat
 
 ; A8 = the command's next byte (vs_kind); Y not kept
 .proc next_byte
