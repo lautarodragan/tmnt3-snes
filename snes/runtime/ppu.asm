@@ -32,7 +32,7 @@
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table, rt_pair_view
 .ifndef RT_TEST
-.import rt_nmis, rt_nmi_depth, rt_sound_owe
+.import rt_nmi_lost, rt_nmi_depth, rt_sound_owe
 .endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
@@ -635,6 +635,17 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
 
 .proc rt_ppu_write_2000
     ENTER
+.ifndef RT_TEST
+    bit rt_ctrl             ; the game's NMIs going off: from this vblank on they
+    bpl :+                  ; are lost (rt_vram_screen counts them)
+    cmp #$80
+    bcs :+
+    pha
+    lda f:rt_nmi_lost       ; (before rt_ctrl: an NMI before the write is not lost)
+    sta vs_nmi0
+    pla
+:
+.endif
     sta rt_ctrl
     cmp #$80
     bcc :+
@@ -683,7 +694,11 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
 .endproc
 
 .proc rt_ppu_write_2005
-    ENTER
+    php                     ; (A kept; X and Y are used only in a split)
+    rep #$20
+    pha
+    sep #$20
+    .a8
     sta rt_val
     lda rt_w
     bne @second
@@ -706,12 +721,24 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     .a8
     lda #1
     sta rt_w
+    lda rt_split_on
+    bne @split
+@out:
+    rep #$20
+    pla
+    plp
+    rtl
+@split:
     ; in a split: fine X takes effect at once, coarse X when the PPU copies
     ; t at cycle 257: a write after that (rt_split_line_late) moves the
     ; coarse part a line later than the fine part
+    rep #$30
+    phx
+    phy
+    sep #$20
+    .a8
+    .i16
     lda rt_split_late
-    beq :+
-    lda rt_split_on
     beq :+
     lda rt_fine_x
     sta rt_split_val
@@ -720,10 +747,16 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     inc rt_split_cur
     jsr split_hscroll
     dec rt_split_cur
-    LEAVE
+    bra :++
 :   jsr split_hscroll
-    LEAVE
+:   rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
 @second:                    ; second: fine Y (bits 12-14), coarse Y (5-9)
+    .a8
     rep #$20
     .a16
     lda rt_val
@@ -747,24 +780,36 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     sep #$20
     .a8
     stz rt_w
-    LEAVE
+    bra @out
 .endproc
 
 .proc rt_ppu_write_2006
-    ENTER
-    APU_POLL
+    php                     ; (A kept; X and Y are used only for a record)
+    rep #$20
+    pha
+    sep #$20
+    .a8
     sta rt_val
-    lda rt_w
+    lda f:apu_chunk         ; (APU_POLL)
+    ora f:apu_queued
+    beq :+
+    jsl rt_apu_poll
+:   lda rt_w
     bne @second
     lda rt_val
     and #$3F
     sta rt_t + 1
     lda #1
     sta rt_w
-    LEAVE
+    rep #$20
+    pla
+    plp
+    rtl
 @second:
+    .a8
     lda rt_val
     sta rt_t
+    stz rt_w
     rep #$20
     .a16
     lda rt_t
@@ -772,7 +817,19 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     sta rt_split_val
     sep #$20
     .a8
-    stz rt_w
+    lda rt_split_on         ; (no split: no record, split_rec would return)
+    bne @rec
+    rep #$20
+    pla
+    plp
+    rtl
+@rec:
+    rep #$30
+    phx
+    phy
+    sep #$20
+    .a8
+    .i16
     lda rt_fine_x           ; kind 2 (v restarts the line's scroll), fine X in bits 4-6,
     asl                     ; bit 3: written before the line's Y increment (not
     asl                     ; rt_split_line_late), so the line shows v's row + 1
@@ -784,7 +841,12 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     bcs :+
     ora #8
 :   jsr split_rec
-    LEAVE
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
 .endproc
 
 ; PPUDATA: a nametable tile (most writes: whole screens are loaded so) in a
@@ -909,7 +971,7 @@ vs_n:      .res 2           ; emit's unrolled loops: the bytes left, the entry
 vs_jmp:    .res 2
 vs_nes_t:  .res 2           ; the NES's time in its NMI handler (CPU cycles, mod a frame)
 vs_lost:   .res 2           ; vblanks the NES's loop covers in this screen
-vs_nmi0:   .res 1           ; rt_nmis at the start
+vs_nmi0:   .res 1           ; rt_nmi_lost when the game's NMIs went off
 .segment "CODE"
 ; The NES's time (docs/snes-native.md 9.2): the NES loop's CPU cycles per
 ; command (its code, src/bank_1E.asm: a run 9n + 65, a literal 19n + 61, a
@@ -921,7 +983,7 @@ vs_nmi0:   .res 1           ; rt_nmis at the start
 ; owes a sound driver run (rt_sound_owe) for each one more it lost.
 VS_FRAME = 29781            ; NES CPU cycles a frame (262 x 341 / 3)
 VS_T_PRE = 36 * 341 / 3
-.export vs_nes_t, VS_T_PRE
+.export vs_nes_t, VS_T_PRE, vs_lost, vs_nmi0
 .proc rt_vram_screen
     php
     sep #$20
@@ -930,8 +992,11 @@ VS_T_PRE = 36 * 341 / 3
     .i16
     stz vs_nt
 .ifndef RT_TEST
-    lda f:rt_nmis
+    bit rt_ctrl             ; (the NMIs went off at draw_vram_screen's start:
+    bpl :+                  ; rt_ppu_write_2000 noted the vblanks since then)
+    lda f:rt_nmi_lost
     sta vs_nmi0
+:
 .endif
     ldx #0
     stx vs_lost
@@ -1084,14 +1149,14 @@ VS_T_PRE = 36 * 341 / 3
 .ifndef RT_TEST
     lda f:rt_nmi_depth      ; (in the NES NMI handler: the NES's vblanks)
     beq @out
-    lda f:rt_nmis
+    lda f:rt_nmi_lost
     sec
     sbc vs_nmi0
     cmp vs_lost
     beq @out
     bcs @owe
 @wait:                      ; fewer than the NES: the next vblank comes with
-    lda f:rt_nmis           ; the game's NMIs still off
+    lda f:rt_nmi_lost       ; the game's NMIs still off
     sec
     sbc vs_nmi0
     cmp vs_lost

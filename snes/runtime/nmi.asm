@@ -22,7 +22,7 @@
 .include "rt.inc"
 
 .export rt_sound_take, rt_sound_owe, rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
-.export rt_nmi_depth
+.export rt_nmi_depth, rt_nmi_lost
 .export end_pending, nmi_pending, nmi_pend_state, nmi_state_now   ; (for the debugging tools' labels)
 .import vs_nes_t, VS_T_PRE
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump
@@ -46,6 +46,7 @@ nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi
 nmi_state_now:  .res 1      ; the game's NMIs at the vblank nmi_body runs for (nmi_state)
 nmi_pend_state: .res 1      ; the same, of the vblanks a waiting one stands for
 rt_sound_owed:  .res 1      ; runs of the sound driver owed for vblanks whose NES NMI handler never ran
+rt_nmi_lost:    .res 1      ; vblanks with the game's NMIs off (ppu.asm rt_vram_screen counts them)
 SOUND_OWED_MAX = 8
 
 .segment "CODE"
@@ -136,7 +137,10 @@ SOUND_OWED_MAX = 8
     lda rt_game_on          ; lagging path, and either runs the sound driver:
     beq @pend               ; that run is owed (rt_sound_owed), if the game's
     jsr nmi_state           ; NMIs are on (or off only in the NES NMI handler's
-    beq @pend               ; start, rt_nmi_prologue)
+    bne @owe                ; start, rt_nmi_prologue)
+    inc rt_nmi_lost         ; (off: a vblank lost, as on the NES)
+    bra @pend
+@owe:
     jsr owe
 @pend:
     jsr nmi_state           ; (the deferred one runs the NES NMI handler if the
@@ -303,6 +307,7 @@ SOUND_OWED_MAX = 8
     ; back past the vblank is lost) and now
     lda nmi_state_now
     bne :+
+    inc rt_nmi_lost
     jmp done                ; off: no NES NMI, as on the NES
 :   bmi :+
     ; off, but in the NES NMI handler's start (from its PPUCTRL write without

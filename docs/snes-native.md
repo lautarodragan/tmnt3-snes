@@ -300,7 +300,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | the start's vertical scroll patched; IRQ CHR writes in one call; the row scan and `row_palettes` (9.2) | (a-c) | 72.6 | 78.4 | 93.7 | 102.3 |
 | direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | cd726e3 | 70.2 | 77.4 | 93.7 | 102.6 |
 | an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | 683dd65 | 68.4 | 77.4 | 93.8 | 102.4 |
-| the queue's rows and attribute bytes (9.2) | (this) | 66.8 | 77.1 | 93.8 | 102.5 |
+| the queue's rows and attribute bytes (9.2) | d507fe8 | 66.8 | 77.1 | 93.8 | 102.5 |
+| PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | (this) | 64.9 | 75.4 | 92.1 | 100.6 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -758,7 +759,11 @@ in the called code must still return into the right view.
   from 36 lines into the NES NMI handler (`vs_nes_t`, set where rt_nmi
   starts a handler that is not nested; a second screen in the same handler
   goes on from the first's end), and counts the frame boundaries passed:
-  the vblanks the NES loses. If the SNES lost fewer during the screen, it
+  the vblanks the NES loses. The SNES's own are counted by rt_nmi
+  (`rt_nmi_lost`: a vblank whose NES NMI handler does not run because the
+  game's NMIs are off), from the PPUCTRL write that turns them off (noted
+  before rt_ctrl changes: an NMI just before the write finds them on and
+  owes its run instead). If the SNES lost fewer during the screen, it
   waits for the next vblank with the game's NMIs still off; if it lost
   more, each extra one owes a sound driver run (rt_sound_owe), as for the
   other SNES-only causes (9.1). Through the intro and the story the driver
@@ -774,6 +779,9 @@ in the called code must still return into the right view.
   call of rt_ppu_write_2007 per byte: the box scenes' 32 palette bytes from
   about 35 lines to 9.
 
+* **PPUSCROLL and PPUADDR** (ppu.asm, rt_ppu_write_2005 and _2006): A kept
+  alone, X and Y saved only in a split (where a record is written), the
+  APU poll inline: the rain's prologue from 66 lines to 60.
 * **The queue's rows and attributes** (ppu.asm, `fq_put`): a string along
   a row goes into the tilemap shadow in a 7-instruction loop (a run in 5),
   and attribute bytes with increment 1 straight into RT_ATTR with the rows
@@ -789,4 +797,17 @@ in the called code must still return into the right view.
   starts at 241-248, and its prologue through the runtime takes 30-65 lines
   against the NES's 7-14), and the intro's scenes come about 4 frames later
   per scene than on the NES (a drift the lag-free comparison does not see).
+* **Next** (not done): the box scenes' frame end after a screen (a full
+  build, about 100 lines: build_picture, write_entries, set_channel,
+  assign_images) and their prologue (rt_ppu_write_2006/2000 and
+  rt_flush_queue's scan of each string for its $FF before fq_put); then
+  P's list: `hw_map_pair` (draw_metasprite maps pair 10 or 12 per object,
+  for the pointer tables `ptrs_metasprites_*` at $A000 and for the view
+  rt_draw_pieces takes its shadow from: an SNES version could read the
+  tables from the pair's view bank by long addressing, give rt_draw_pieces
+  that view, and map only the last pair at the end of draw_objects, so the
+  registers end as the NES leaves them; a lagging NMI's push_bank_pair in
+  between would read BANK_NUMBER_A000 from the old view, harmless if the
+  final map comes after it), the APU packets, the bands without records,
+  split_rec, the sprite call setup.
 
