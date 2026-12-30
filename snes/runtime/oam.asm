@@ -50,9 +50,6 @@ dp_tile:        .res 1
 dp_attr:        .res 2      ; (16 bits: the high byte 0, an index)
 dp_big:         .res 1      ; 8x16 sprites (PPUCTRL bit 5)
 w_base:         .res 2
-.segment "NDPAGE"
-nd:             .res 16     ; rt_draw_pieces' direct page (page-aligned: a cycle less
-                            ; per access): see ND_* below
 .segment "BSS"      ; the buffer the drawing writes: 0 (RT_OAM) or RT_OAM2 - RT_OAM
 w_fresh:        .res 1      ; nothing written to it since the DMA took the other
 w_dirty:        .res 1      ; written to since
@@ -644,214 +641,199 @@ done:
 .endproc
 
 ; rt_draw_pieces' fast loop (8x16 sprites, not clipped: every piece the
-; game draws during play), on its own direct page (nd) and with data bank
-; $7E: the pieces through a long pointer, the game's zero page and RT_OAM by
-; absolute addresses. B is kept 0 (TAX takes the whole accumulator)
-ND_PTR  = 0                 ; 3 bytes: the pieces (zp_10, zp_11, the view's bank)
-ND_Z40  = 3                 ; zp_1D & $40 (ORed into the tile)
-ND_X8   = 4                 ; zp_08 (EORed into the attributes)
-ND_CNT  = 5                 ; the pieces left
-ND_T0   = 6                 ; the top tile
-ND_Y9   = 7                 ; zp_09 (the object's Y, zp_1E taken off)
-ND_XA   = 8                 ; zp_0A (its X)
-ND_C    = 9                 ; zp_0C (the sprites left): back to zp_0C at the end
+; game draws during play). The pieces are read from a shadow of their view
+; (tools/snes/sprites.py: the same CPU addresses in another SNES bank, one per
+; variant: mirrored or not, player 2's palette or not), each piece already
+; converted: the tile's bit 0 clear, the SNES attributes, the X offset as the
+; NES adds it. The data bank is the shadow; the game's zero page by the
+; direct page (0), the objects by long addresses (RT_OAM's bank), the
+; loop's own variables absolute (the low WRAM, in every bank the shadows
+; are in). The objects are written as words: X and Y, then tile and
+; attributes, the bottom object's the same plus 8 lines and tile + 1.
+SHADOW_BANK = $80 + 17          ; (sprites.py: SHADOW_FIRST, SHADOWS)
+SPR_VIEW_A  = 8                 ; the view of the pair $10/$11 (sets 0, 1)
+SPR_VIEW_B  = 9                 ; the view of $12/$13 (sets 2, 3)
+OBJ_BANK    = RT_OAM & $FF0000
+.assert .loword(RT_OAM) + 3 * $400 < $10000, error, "RT_OAM's buffers in one bank"
 
-.macro FAST_LOOP hflip, p2
-    .local piece, attr, store, right, skipx, next, vflip, tiles
-piece:
-    iny
-    lda [ND_PTR],y
+.segment "RODATA"
+; the shadow of view (data bank & $1F) for variant (player 2) * 2 + (mirrored),
+; 32 views each: 0 = none (the general loop)
+shadow_tab:
+.repeat 4, v
+    .repeat 32, i
+        .if i = SPR_VIEW_A
+            .byte SHADOW_BANK + v
+        .elseif i = SPR_VIEW_B && v < 2
+            .byte SHADOW_BANK + 4 + v
+        .else
+            .byte 0
+        .endif
+    .endrepeat
+.endrepeat
+.segment "CODE"
+
+.macro SHADOW_LOOP z40
+    .local piece, neg, store, vflip, adv, next, full
+piece:                          ; Y: the piece, X: its objects (A 8, index 16 bits)
+    lda a:0,y                   ; Y offset
     clc
-    adc ND_Y9
+    adc z:ZP_09
     cmp #$C0
-    bcc :+
-    iny                     ; (below the picture: skipped)
-    iny
-    iny
-    jmp next
-:   sbc #4                  ; (C clear: - 5)
-    sta a:1,x
+    bcs next                    ; (below the picture: skipped)
+    sbc #4                      ; (C clear: - 5)
+    xba
+    lda a:3,y                   ; X offset
+    bmi neg
     clc
-    adc #8
-    sta a:5,x
-    iny
-    lda [ND_PTR],y
-    ora ND_Z40
-    and #$FE
-    sta ND_T0
-    iny
-    lda [ND_PTR],y
-.if p2
-    bit #$02                ; player 2: palette bit 0 set where bit 1 is clear
-    bne attr
-    ora #$01
-.endif
-attr:
-    eor ND_X8
-    phx
-    tax
-    lda a:oam_attr_low,x
-    plx
-    sta a:3,x
-    sta a:7,x
-    cmp #$80
-    bcs vflip
-    lda ND_T0
-    sta a:2,x
-    inc a
-    sta a:6,x
-    bra tiles
-vflip:
-    lda ND_T0
-    sta a:6,x
-    inc a
-    sta a:2,x
-tiles:
-.if p2
-    lda [ND_PTR],y          ; (C = bit 1 of the attributes, as on the NES)
-    lsr
-    lsr
-.endif
-    iny
-    lda [ND_PTR],y
-.if hflip
-    eor #$FF
-    clc
-    adc #$F9
-    clc
-.elseif .not p2
-    clc
-.endif
-    bpl right
-    adc ND_XA
-    bcc next
-    bra store
-right:
-    adc ND_XA
+    adc z:ZP_0A
     bcs next
-store:
-    sta a:0,x
-    sta a:4,x
-    rep #$21
+store:                          ; (C clear)
+    rep #$20
     .a16
+    sta f:OBJ_BANK,x            ; X, Y
+    adc #$0800
+    sta f:OBJ_BANK + 4,x
+    lda a:1,y                   ; tile, attributes
+.if z40
+    ora a:nd_z40
+.endif
+    eor a:nd_k
+    bmi vflip
+    sta f:OBJ_BANK + 2,x
+    inc a
+    sta f:OBJ_BANK + 6,x
+adv:
     txa
+    clc
     adc #8
     tax
-    lda #0                  ; (B = 0 again)
     sep #$20
     .a8
-    dec ND_C
-    bpl next
-    jmp full_out
+    dec z:ZP_0C
+    bmi full
 next:
-    dec ND_CNT
-    beq :+
-    jmp piece
-:   jmp done_out
+    iny
+    iny
+    iny
+    iny
+    dec z:ZP_0B
+    bne piece
+    jmp shadow_done
+full:
+    jmp shadow_full
+neg:
+    clc
+    adc z:ZP_0A
+    bcc next
+    clc
+    bra store
+vflip:
+    .a16
+    sta f:OBJ_BANK + 6,x
+    inc a
+    sta f:OBJ_BANK + 2,x
+    bra adv
+    .a8
 .endmacro
+
+.segment "BSS"
+nd_view:    .res 1
+nd_k:       .res 2              ; (high byte) oam_attr_tab[zp_08] ^ $20
+nd_z40:     .res 2              ; zp_1D & $40
+.segment "CODE"
 
 ; draw_metasprite's (A = 0) or draw_player2_metasprite's (A = 1) loop over
 ; the pieces at (zp_10): C set when the 64 sprites are used up (they then
-; return to their caller's caller, zp_1B as it was)
+; return to their caller's caller, zp_1B as it was). D = 0, the data bank
+; the view, A and index 8 bits
 .proc rt_draw_pieces
     .a8
     .i8
     bit ZP_1F
     bmi @slow               ; (clipped: never during play)
-    pha
+    sta a:dp_var
     lda f:rt_ctrl
     and #CTRL_SPR16
-    bne @fast
+    beq @slow_v
+    phb
     pla
+    and #$1F
+    sta a:nd_view
+    lda a:dp_var
+    asl
+    bit ZP_08
+    bvc :+
+    ora #1
+:   asl
+    asl
+    asl
+    asl
+    asl
+    ora a:nd_view
+    tax
+    lda f:shadow_tab,x
+    bne @fast
+@slow_v:
+    lda a:dp_var
 @slow:
     jml draw_pieces_slow
 @fast:
-    php                     ; (stack: P, the variant)
-    rep #$30
-    .a16
-    .i16
-    phd
-    phb
-    lda #.loword(nd)
-    tcd
-    sep #$20
-    .a8
-    phb
-    pla
-    sta ND_PTR + 2
-    lda #$7E
+    phb                     ; (the view, for the return)
     pha
-    plb
-    lda a:ZP_10
-    sta ND_PTR
-    lda a:ZP_11
-    sta ND_PTR + 1
-    lda a:ZP_1D
-    and #$40
-    sta ND_Z40
-    lda a:ZP_08
-    sta ND_X8
-    lda a:ZP_09
+    plb                     ; the data bank: the shadow
+    php
+    ldx ZP_08
+    lda a:oam_attr_low,x
+    eor #$20
+    sta a:nd_k + 1
+    stz a:nd_k
+    lda ZP_09
     sec
-    sbc a:ZP_1E
-    sta a:ZP_09
-    sta ND_Y9
-    lda a:ZP_0A
-    sta ND_XA
-    lda a:ZP_0C
-    sta ND_C
-    lda [ND_PTR]
-    sta a:ZP_0B
-    sta ND_CNT
+    sbc ZP_1E
+    sta ZP_09
     lda #1
     sta a:oam_native
     sta a:w_dirty
-    lda a:ZP_1B
+    rep #$10
+    .i16
+    lda ZP_1B
     beq :+
     lda a:w_fresh           ; (not from 0: the first write copies, nat_begin)
     beq :+
-    lda a:ZP_1B
+    lda ZP_1B
     jsr nat_begin
     bra :++
 :   stz a:w_fresh
-:   rep #$20
+:   rep #$21
     .a16
-    lda a:ZP_1B
+    lda ZP_1B
     and #$00FF
     asl
     adc a:w_base
     adc #.loword(RT_OAM)
-    tax                     ; X: the objects, absolute in bank $7E
-    lda #0                  ; (B = 0)
+    tax                     ; X: the objects, in OBJ_BANK
     sep #$20
     .a8
-    ldy #0
-    lda 5,s                 ; the variant (stack: B, D, P, variant)
-    bne @p2
-    bit ND_X8
-    bvs @h
-    jmp loop_n
-@h: jmp loop_h
-@p2:
-    bit ND_X8
-    bvs @p2h
-    jmp loop_p
-@p2h:
-    jmp loop_ph
+    ldy ZP_10
+    lda a:0,y               ; the count
+    sta ZP_0B
+    iny
+    lda ZP_1D
+    and #$40
+    bne :+
+    jmp loop_s
+:   sta a:nd_z40
+    stz a:nd_z40 + 1
+    jmp loop_sz
 .endproc
 
-loop_n:  FAST_LOOP 0, 0
-loop_h:  FAST_LOOP 1, 0
-loop_p:  FAST_LOOP 0, 1
-loop_ph: FAST_LOOP 1, 1
+loop_s:  SHADOW_LOOP 0
+loop_sz: SHADOW_LOOP 1
 
-done_out:
+shadow_done:                ; (zp_0B 0)
     .a8
     .i16
-    lda ND_C
-    sta a:ZP_0C
-    lda #0
-    sta a:ZP_0B
     rep #$20
     .a16
     txa
@@ -861,27 +843,16 @@ done_out:
     lsr
     sep #$20
     .a8
-    sta a:ZP_1B
-    tax
-    rep #$30
-    plb
-    pld
+    sta ZP_1B
     plp
-    pla                     ; (the variant)
+    .i8
+    tax                     ; (X: zp_1B, as the NES code leaves it)
+    plb
     clc
     rtl
-full_out:
-    .a8
-    .i16
-    lda ND_C
-    sta a:ZP_0C
-    lda ND_CNT
-    sta a:ZP_0B
-    rep #$30
-    plb
-    pld
+shadow_full:                ; (zp_0B: the pieces left, this one included)
     plp
-    pla
+    plb
     sec
     rtl
 

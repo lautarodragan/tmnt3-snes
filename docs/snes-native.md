@@ -293,6 +293,7 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | status bar on BG2, no known picture (**) | a7a0c29 | 88 | 88 | 103 | 113 |
 | the same on the new figure (***) | a7a0c29 | 88.1 | 88.7 | 106.8 | 115.3 |
 | sound driver runs per vblank, a packet per run (***) | 54297e9 | 89.3 | 90.0 | 108.3 | 116.4 |
+| sprite loop on pre-converted shadows, word stores (9.2) | (this) | 89.3 | 87.7 | 103.7 | 109.7 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -542,3 +543,29 @@ in the called code must still return into the right view.
   compares the status bar with the NES through stage 1's vertical part,
   lag-free and lagging (snes9x and bsnes did not show the reported
   pictures, Mesen did: the two fallbacks are the guesses at its cause).
+
+### 9.2 The frame budget (phase D)
+
+* **The sprite loop on shadows** (`rt_draw_pieces`, oam.asm;
+  tools/snes/sprites.py). The four loops per variant (mirrored or not,
+  player 2 or not) are one loop that reads the pieces from a *shadow* of
+  their view: the same CPU addresses in another SNES bank (banks $91-$96,
+  the upper halves of 64 KB banks 17-22), one per variant, each piece
+  already converted at build time: the tile's bit 0 clear, the SNES
+  attributes (oam_attr_tab, with player 2's palette for p and ph), the X
+  offset as the NES adds it (mirrored: $F8 - X; player 2: plus the
+  attribute's bit 1, the carry the NES's LSRs leave). The attribute table
+  is affine (T(a ^ b) = T(a) ^ T(b) ^ $20), so zp_08's flips go in with
+  one EOR of T(zp_08) ^ $20 per call. The loop switches only the data
+  bank, reads the pieces absolute (`lda a:n,y`, Y = zp_10), the game's
+  zero page with D = 0, and writes each object pair as four words (X|Y,
+  tile|attributes, and the bottom's: Y + 8, tile + 1). The metasprites are
+  the `metasprite_*` labels of the program's debug file (make snes builds
+  it with `-g`; 886 of them, no byte read in two roles, every pointer of
+  the four sets' tables that points into the pair is one of them); a view
+  or variant without a shadow (draw_player2 in sets 2-3 never happens),
+  8x8 sprites and clipping take the general loop. Per drawn piece about
+  790 master cycles, from about 1190. The objects shown are the same as
+  before in every frame of 1500 logic frames of stage 1, 1 (2P), 2 (2P),
+  3, 5 and the attract (overclocked VERIFY runs, old against new).
+

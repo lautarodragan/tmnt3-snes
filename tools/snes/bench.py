@@ -66,11 +66,12 @@ def verify_roms(tmp):
     o = os.path.join(tmp, "s.o")
     prg = os.path.join(tmp, "program.nes")
     sfc = os.path.join(tmp, "verify.sfc")
-    run("ca65", "-I", "src", "--bin-include-dir", "assets", "-D", "SNES", "-D", "VERIFY",
+    dbg = os.path.join(tmp, "program.dbg")
+    run("ca65", "-g", "-I", "src", "--bin-include-dir", "assets", "-D", "SNES", "-D", "VERIFY",
         "-I", "build/snes", "-I", "snes", "-o", o, "src/main.asm")
-    run("ld65", "-C", "snes/program.cfg", "-o", prg, o)
+    run("ld65", "-C", "snes/program.cfg", "--dbgfile", dbg, "-o", prg, o)
     run(sys.executable, "-m", "tools.snes.mkrom", "--prg", prg, "--views", "snes/views.txt",
-        "--runtime", "build/snes/runtime.bin", "--layout", "build/snes/layout.json",
+        "--runtime", "build/snes/runtime.bin", "--layout", "build/snes/layout.json", "--sprites", dbg,
         "--out", sfc, "--map", os.path.join(tmp, "views.map"))
     return nes, sfc
 

@@ -28,6 +28,9 @@ VIEWTAIL's: the SNES starts in the runtime, not in the NES reset handler. The he
 ROM size ($FFD7) and checksum ($FFDC-$FFDF) are set here, the same in
 every view.
 
+--sprites puts the metasprite shadows of the native sprite loop in the
+upper halves of banks 17 and up (tools/snes/sprites.py).
+
 --map writes a listing: ROM offset and SNES address of every view and bank.
 """
 import argparse
@@ -69,12 +72,12 @@ def overlay_tail(bank31, tail):
     return out
 
 
-def build(banks, views, runtime, layout_items=None):
+def build(banks, views, runtime, layout_items=None, shadows=()):
     if len(runtime) != RUNTIME_SIZE + 0x100:
         raise SystemExit("runtime: %d bytes, %d expected (snes/snes.cfg)" % (len(runtime), RUNTIME_SIZE + 0x100))
     tail = runtime[RUNTIME_SIZE:]
     b31 = overlay_tail(banks[31], tail)
-    nbanks = max(1, len(views))
+    nbanks = max([1, len(views)] + [b + 1 for b, _ in shadows])
     size = 0x10000
     while size < nbanks * 0x10000:
         size *= 2
@@ -104,6 +107,8 @@ def build(banks, views, runtime, layout_items=None):
         base = i * 0x10000 + 0x8000
         for w, data in enumerate((banks[30], banks[a], banks[c], b31)):
             rom[base + w * BANK:base + (w + 1) * BANK] = data
+    for b, data in shadows:
+        rom[b * 0x10000 + 0x8000:(b + 1) * 0x10000] = data
     total = sum(rom) & 0xFFFF
     for i in range(len(views)):
         at = i * 0x10000 + 0xFFDC
@@ -130,6 +135,8 @@ def main(argv):
     ap.add_argument("--out", required=True)
     ap.add_argument("--map")
     ap.add_argument("--layout", help="build/snes/layout.json: the runtime's data (tools/snes/layout.py)")
+    ap.add_argument("--sprites", metavar="DBG",
+                    help="the program's ld65 debug file: the metasprite shadows (tools/snes/sprites.py)")
     args = ap.parse_args(argv)
     banks = load_prg(args.prg)
     views, _ = read_views(args.views)
@@ -140,7 +147,11 @@ def main(argv):
     if args.layout:
         import json
         items = json.load(open(args.layout))
-    rom, total = build(banks, views, runtime, items)
+    shadows = ()
+    if args.sprites:
+        from tools.snes import sprites
+        shadows = sprites.all_shadows(banks, views, args.sprites)
+    rom, total = build(banks, views, runtime, items, shadows)
     with open(args.out, "wb") as f:
         f.write(rom)
     if args.map:
