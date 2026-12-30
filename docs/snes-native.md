@@ -263,6 +263,7 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | template patches, sprite images, bands | 4d61089 | 127 | 93 | 108 | 118 |
 | CHR registers, remaps, rows | 9ee8066 | 125 | 92 | 104 | 116 |
 | joypads | 342150b | 124 | 91 | 105 | 116 |
+| native `draw_vram_screen` | 7a79863 | 86 | 86 | 103 | 115 |
 
 (*) The sprite drawing and conversion went from 27% to 20% of a frame,
 but that run lagged more (49% of its frames against 31%), and the IRQ
@@ -301,3 +302,35 @@ without stubs (about 1.5); the NMI's PPU queue flush (about 2). Together
 about 15 points: just under 100%, with no margin. Flat far calls
 (section 5) do not save more than the remap itself costs, because an NMI
 in the called code must still return into the right view.
+
+### 9.1 Loads, parity (phase C)
+
+* **Screen loads.** `draw_vram_screen`'s RLE is decoded by the runtime
+  (`rt_vram_screen`, ppu.asm): the tiles go into the tilemap shadow in
+  tight loops (a run about 15 cycles a byte, a literal about 25), the
+  attribute bytes straight into `RT_ATTR`, the nametables' rows marked
+  dirty once; the PPU writes for the address, palette and anything outside
+  the nametables go the old way. The overclocked SNES now draws the intro's
+  two-screen frames in about one frame, as the lag-free NES (the normal NES
+  lags there too); the intro's lag-free work went from 124% to 86%.
+* **VERIFY pads.** Both VERIFY builds take the pads from a mailbox the
+  harness writes per logic frame (docs/snes-port.md 5.2).
+* **A real difference found by the parity test**: `init_enemy_type` adds
+  the bytes of `nmi_handler` (code read as data) to `random_hi`; the SNES
+  build's `nmi_handler` calls the runtime where the NES's reads PPUSTATUS,
+  so enemies entered from the other side. The SNES build reads a copy of
+  the NES's 8 bytes (`nmi_handler_nes_bytes`, bank 31). The CDL shows no
+  other code read as data in the bytes the SNES build changes.
+* **The long parity test** (tools/parity.py; opt-in
+  `SNES_PARITY=1 pytest tests/test_snes_parity.py`): lag-free NES against
+  lag-free SNES, 2400 logic frames of play of stage 2 (1 and 2 players),
+  stage 1 and stage 3. It looks for a constant offset per segment (cut at
+  the transitions) and for drift (the best offset of 200-frame windows),
+  and classifies the residual differences. At 7a79863 + the fix above:
+  no offset anywhere, no drift, no unexplained difference; the classified
+  ones are code addresses left in scratch (`dispatch_jump_table`'s
+  pointers, the same label in both builds), stage 2's water band 4 for 3
+  frames (a logic write to it and the first split's move in the other
+  order) and stage 3's sprite wave (`irq_parallax_bands`' first split sets
+  `sprite_wave_y` before `draw_objects` on the SNES, after it on the
+  lag-free NES).
