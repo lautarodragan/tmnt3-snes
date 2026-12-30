@@ -24,6 +24,9 @@
 .export rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2005_x, rt_ppu_write_2006_x, rt_ppu_write_2006_y, rt_ppu_write_2007, rt_flush_queue
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
+.ifndef RT_TEST
+.export rt_ppu_write_2005_irq, rt_ppu_write_2005_x_irq, rt_ppu_write_2006_irq, rt_ppu_write_2006_x_irq, rt_ppu_write_2006_y_irq
+.endif
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
 .ifndef RT_TEST
 .export rt_mmc3_data_irq, rt_mmc3_data_x_irq, rt_mmc3_data_y_irq, rt_story_chr
@@ -77,6 +80,7 @@ rt_ntmask:      .res 2      ; the address bit that selects the physical nametabl
 rt_phys:        .res 2      ; 0 or $0400: the physical nametable, in tilemap words
 rt_off:         .res 2
 rt_tmp:         .res 2
+rec_key:        .res 2      ; (rec_k, rec_2)
 rt_tmp2:        .res 2
 rt_cnt:         .res 2
 ; mid-frame writes (IRQ replay; docs/snes-port.md 3.6): split.asm builds the
@@ -1018,6 +1022,293 @@ val:
     tya
     jmp rt_ppu_write_2006::val
 .endproc
+
+.ifndef RT_TEST
+; --- the IRQ handlers' PPUSCROLL and PPUADDR writes ------------------------------
+; Called by the stubs (src/hw.inc, HW_STUB_SITE_CHR) in the game's IRQ handler
+; in place of rt_site and the entry point: the site (5-6,s at the call, the
+; stub's JSR return) is looked up only by the writes that keep a record (the
+; second PPUADDR write, the first PPUSCROLL write), and their records are
+; written here (split_rec's work, the checks it makes, inline). A frame's
+; first write in a split (rt_split_on clear: its start state) goes the
+; general way, rt_site's work then the entry point. A, X, Y and P kept.
+.import site_line, site_first
+
+; the record (A16 = its key: line | kind << 8; value rt_split_val) appended
+; and hashed as split_rec does kinds 1 and 6: the key only (A16, I16; X)
+.proc rec_k
+    .a16
+    .i16
+    sta rec_key
+    lda rt_split_count
+    cmp #512
+    bcs @out
+    inc rt_split_count
+    asl
+    asl
+    tax
+    lda rt_split_val
+    sta f:RT_SPLITS + 2,x
+    lda rec_key
+    sta f:RT_SPLITS,x
+    lda rt_split_hash
+    asl
+    adc #0
+    clc
+    adc rec_key
+    sta rt_split_hash
+@out:
+    rts
+.endproc
+
+; the same for kind 2: the key without fine X (bits 12-14), and the value
+.proc rec_2
+    .a16
+    .i16
+    sta rec_key
+    lda rt_split_count
+    cmp #512
+    bcs @out
+    inc rt_split_count
+    asl
+    asl
+    tax
+    lda rt_split_val
+    sta f:RT_SPLITS + 2,x
+    lda rec_key
+    sta f:RT_SPLITS,x
+    and #$8FFF
+    sta rec_key
+    lda rt_split_hash
+    asl
+    adc #0
+    clc
+    adc rec_key
+    asl
+    adc #0
+    clc
+    adc rt_split_val
+    sta rt_split_hash
+@out:
+    rts
+.endproc
+
+.macro IRQ_W_ENTER
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    sep #$20
+    .a8
+.endmacro
+
+.macro IRQ_W_FIRST orig        ; (the frame's first record: the general way)
+    rep #$20
+    .a16
+    lda 12,s                    ; (the site: after 7 bytes pushed)
+    jsr site_first
+    ply
+    plx
+    pla
+    plp
+    jmp orig
+.endmacro
+
+.proc rt_ppu_write_2006_irq
+    IRQ_W_ENTER
+    lda rt_split_on
+    beq general
+    lda 5,s                     ; (A as entered)
+val:
+    sta rt_val
+    lda f:apu_chunk             ; (APU_POLL)
+    ora f:apu_queued
+    beq :+
+    jsl rt_apu_poll
+:   lda rt_w
+    bne @second
+    lda rt_val
+    and #$3F
+    sta rt_t + 1
+    inc rt_w
+    bra @leave
+@second:
+    lda rt_val
+    sta rt_t
+    stz rt_w
+    rep #$20
+    .a16
+    lda rt_t
+    sta rt_v
+    sta rt_split_val
+    lda 12,s                    ; the site
+    jsr site_line               ; A8: its line (rt_split_cur, rt_split_late)
+    .a8
+    cmp #230                    ; (split_rec: none below the SNES picture)
+    bcs @leave
+    lda hud_frame
+    bne @leave
+    lda rt_fine_x               ; kind 2, fine X in bits 4-6, bit 3: not late
+    asl
+    asl
+    asl
+    asl
+    ora #$0A
+    ldy rt_split_late - 1       ; (high byte: rt_split_late)
+    cpy #$0100
+    bcc :+
+    and #$F7
+:   xba
+    lda rt_split_cur
+    rep #$20
+    .a16
+    jsr rec_2
+@leave:
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
+general:
+    .a8
+    IRQ_W_FIRST rt_ppu_write_2006
+.endproc
+
+.proc rt_ppu_write_2006_x_irq
+    IRQ_W_ENTER
+    lda rt_split_on
+    beq general
+    txa
+    jmp rt_ppu_write_2006_irq::val
+general:
+    IRQ_W_FIRST rt_ppu_write_2006_x
+.endproc
+
+.proc rt_ppu_write_2006_y_irq
+    IRQ_W_ENTER
+    lda rt_split_on
+    beq general
+    tya
+    jmp rt_ppu_write_2006_irq::val
+general:
+    IRQ_W_FIRST rt_ppu_write_2006_y
+.endproc
+
+.proc rt_ppu_write_2005_irq
+    IRQ_W_ENTER
+    lda rt_split_on
+    bne :+
+    jmp general
+:   lda 5,s                     ; (A as entered)
+val:
+    sta rt_val
+    lda rt_w
+    bne @second
+    ; first: fine X, coarse X into t; in a split the horizontal scroll's
+    ; records (rt_ppu_write_2005: kind 1, or for a late write kind 6 at the
+    ; line, kind 1 at the next)
+    lda rt_val
+    and #$07
+    sta rt_fine_x
+    lda rt_val
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    lda rt_t
+    and #$E0
+    ora rt_tmp
+    sta rt_t
+    inc rt_w
+    rep #$20
+    .a16
+    lda 12,s                    ; the site
+    jsr site_line               ; A8: its line (rt_split_cur, rt_split_late)
+    .a8
+    ldy hud_frame - 1           ; (high byte: hud_frame)
+    cpy #$0100
+    bcs @leave
+    ldy rt_split_late - 1
+    cpy #$0100
+    bcc @h
+    cmp #230
+    bcs @leave
+    lda rt_fine_x               ; kind 6: fine X (the value's low byte)
+    sta rt_split_val
+    lda #6
+    xba
+    lda rt_split_cur
+    rep #$20
+    .a16
+    jsr rec_k
+    sep #$20
+    .a8
+    lda rt_split_cur            ; kind 1 a line later
+    inc a
+@h:
+    cmp #230
+    bcs @leave
+    xba
+    lda rt_val                  ; the value (split_hscroll): coarse X * 8 + fine
+    sta rt_split_val            ; X, + 256 for t's nametable bit 0
+    lda rt_t + 1
+    and #$04
+    lsr
+    lsr
+    sta rt_split_val + 1
+    lda #1
+    xba
+    rep #$20
+    .a16
+    jsr rec_k
+@leave:
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
+@second:                        ; second: fine Y (bits 12-14), coarse Y (5-9)
+    .a8
+    stz rt_w
+    rep #$20
+    .a16
+    lda rt_val
+    and #$0007
+    xba
+    asl
+    asl
+    asl
+    asl
+    sta rt_tmp
+    lda rt_val
+    and #$00F8
+    asl
+    asl
+    ora rt_tmp
+    sta rt_tmp
+    lda rt_t
+    and #$8C1F
+    ora rt_tmp
+    sta rt_t
+    bra @leave
+general:
+    .a8
+    IRQ_W_FIRST rt_ppu_write_2005
+.endproc
+
+.proc rt_ppu_write_2005_x_irq
+    IRQ_W_ENTER
+    lda rt_split_on
+    beq general
+    txa
+    jmp rt_ppu_write_2005_irq::val
+general:
+    IRQ_W_FIRST rt_ppu_write_2005_x
+.endproc
+.endif
 
 ; PPUDATA: a nametable tile (most writes: whole screens are loaded so) in a
 ; few instructions, the rest as before (ppu_write_2007_slow): the tile
@@ -2700,23 +2991,29 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 
 ; --- register reads ---------------------------------------------------------------
 .proc rt_ppu_read_2002
-    ENTER
-    jsr status
-    rep #$30
-    ply
-    plx
-    pla
+    php                     ; (status: X, Y and the high byte of A kept)
+    sep #$20
+    .a8
+    lda rt_vbl
+    and #$80
+    sta rt_ret
+    stz rt_vbl
+    stz rt_w
     plp
     lda rt_ret              ; A, N and Z as the NES load sets them (absolute:
     rtl                     ; any data bank $00-$3F/$80-$BF sees this RAM)
 .endproc
 
 .proc rt_ppu_read_2002_y
-    ENTER
-    jsr status
-    rep #$30
-    ply
-    plx
+    php
+    sep #$20
+    .a8
+    pha
+    lda rt_vbl
+    and #$80
+    sta rt_ret
+    stz rt_vbl
+    stz rt_w
     pla
     plp
     ldy rt_ret
@@ -3358,56 +3655,15 @@ story_delta: .byte 2, 2, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3
     jsl rt_apu_poll
 :   rep #$20
     .a16
-    lda 12,s                    ; the site: at $E000 and up, the direct table
-    cmp #$E000
-    bcc @hash
-    tax
-    lda f:RT_SITE_DIRECT,x
-    and #$00FF
-    beq @default
-    bit #$0080
-    beq :+
-    eor #$0180                  ; (late: the flag in the high byte)
-:   sta chr_site
-    and #$00FF
-    bra @line
-@hash:
-    sta chr_site                ; rt_site's lookup (irq.asm, site_hash)
-    asl
-    xba
-    eor chr_site
-    and #$00FF
-    asl
-    asl
-    tax
-@find:
-    lda f:RT_SITE_HASH,x
-    beq @default                ; an empty slot: not in the table
-    cmp chr_site
-    beq @found
-    txa
-    clc
-    adc #4
-    and #$03FC
-    tax
-    bra @find
-@default:
-    stz chr_site                ; the next line, not late
-    lda #1
-    bra @line
-@found:
-    lda f:RT_SITE_HASH + 2,x    ; the delta, the late flag
-    sta chr_site
-    and #$00FF
-@line:
-    clc
-    adc f:irq_cur
-    cmp #240
-    bcc :+
-    lda #240
-:   sep #$20
+    lda 12,s                    ; the site (irq.asm, site_line: rt_split_cur,
+    jsr site_line               ; rt_split_late)
     .a8
+    rep #$20
+    .a16
+    and #$00FF
     tay                         ; (Y: the line)
+    sep #$20
+    .a8
     lda rt_split_on             ; the common case: in a split, above line 230,
     beq @to_slow                ; no status bar, R0-R5
     lda hud_frame
@@ -3421,11 +3677,6 @@ story_delta: .byte 2, 2, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3
 @to_slow:
     jmp @slow
 @fast:
-    sty rt_split_cur            ; (split_line_common, the split on)
-    lda chr_site + 1
-    beq :+
-    lda #1
-:   sta f:rt_split_late
     rep #$20
     .a16
     lda rt_bank_select
@@ -3479,8 +3730,8 @@ story_delta: .byte 2, 2, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3
 @slow:
     .a8
     tya                         ; (rt_site's call)
-    ldx chr_site
-    cpx #$0100                  ; (the late flag)
+    ldx rt_split_late - 1       ; (the late flag)
+    cpx #$0100
     bcs :+
     jsl rt_split_line
     bra :++

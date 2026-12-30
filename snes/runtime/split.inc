@@ -100,6 +100,9 @@ np_scrolls: .res 2          ; tpl_compile: a scroll entry from a record
 vs_h:       .res 2          ; tpl_vscroll: HOFS, the pending entry's VOFS and line
 vs_v:       .res 2
 vs_line:    .res 2
+to_sig:     .res 2          ; tpl_other: this buffer's signature, the other buffer, offsets
+to_buf:     .res 2
+to_n:       .res 2
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -1066,6 +1069,7 @@ TPL_OBJ_B  = $A600
 TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
 TPL_OBJIMG = $322               ; (in the signature) the OBJ sets' images its OBSEL entries have
 TPL_SCROLLS = $2FE              ; (in the signature) nonzero: a scroll entry from a record
+TPL_CHLEN  = $32A               ; (in the signature) the channels' ch_ptr as built: their ends
 TPL_FAST_A = $A800              ; per buffer: its patch list compiled (tpl_compile):
 TPL_FAST_B = $AE00              ;   kind 1 sources (count, then HOFS and record value
 TPL_SLOW   = $400               ;   addresses), and at +TPL_SLOW the other entries
@@ -1169,7 +1173,10 @@ SRC_FIXED  = $FFFE
     rts
 @new:
     .a16
-    TLOG 15
+    jsr tpl_other               ; (the other buffer's template, if it has this shape)
+    bcc :+
+    jmp @same
+:   TLOG 15
     ; keep this frame's shape; the build records its scroll entries
     jsr tpl_hash_x
     lda tpl_n
@@ -1233,6 +1240,248 @@ SRC_FIXED  = $FFFE
     .a8
     clc
     rts
+.endproc
+
+; tpl_check's @new: the other buffer's template has this frame's shape (the
+; same count, CHR images, start and records' hash: a new shape is built into
+; one buffer, and the next frame, which goes into the other, has it too):
+; that template copied into this buffer instead of a full build: the
+; tables' used lengths (TPL_CHLEN), the signature's header and its tail
+; (TPL_SCROLLS to TPL_CHLEN; the records' copy is not read), the patch and
+; OBSEL lists (offsets from the buffer) and the compiled entries (TPL_SLOW
+; as it is, TPL_CODE with its HOFS addresses moved to this buffer). C set if
+; done (then patched as any template: tpl_check's @same). A16, I16
+.proc tpl_other
+    .a16
+    .i16
+    lda tpl_sig
+    sta to_sig
+    eor #TPL_SIG_A ^ TPL_SIG_B
+    tax                         ; X: the other signature
+    lda f:$7E0000,x
+    cmp tpl_n
+    bne @no
+    lda f:$7E0002,x
+    cmp img_epoch
+    bne @no
+    stx tpl_sig
+    jsr tpl_start_bytes         ; (against the other's start)
+    bne @restore
+    lda to_sig
+    sta tpl_sig
+    jsr tpl_hash_x
+    txa
+    eor #2
+    tax                         ; (the other's hash)
+    lda tpl_n
+    beq :+
+    lda rt_split_hash
+:   cmp tpl_hash,x
+    bne @no
+    ; its tables' ends, each within its channel's room (a template from the
+    ; start's zeroed RAM has none)
+    phb
+    sep #$20
+    .a8
+    lda #$7E
+    pha
+    plb
+    rep #$20
+    .a16
+    lda to_sig
+    eor #TPL_SIG_A ^ TPL_SIG_B
+    sta to_n
+    ldx #0
+@check:
+    txa
+    clc
+    adc to_n
+    tay
+    lda a:TPL_CHLEN,y
+    cmp f:ch_base,x
+    bcc @no_b
+    cmp f:ch_end,x
+    bcs @no_b
+    inx
+    inx
+    cpx #10
+    bne @check
+    plb
+    bra @go
+@no_b:
+    plb
+    bra @no
+@restore:
+    lda to_sig
+    sta tpl_sig
+@no:
+    clc
+    rts
+@go:
+    TLOG 21
+    jsr tpl_hash_x              ; this buffer's hash: the frame's (the other's)
+    lda tpl_n
+    beq :+
+    lda rt_split_hash
+:   sta tpl_hash,x
+    lda b_buf
+    eor #.loword(RT_HDMA_A) ^ .loword(RT_HDMA_B)
+    sta to_buf                  ; the other buffer
+    phb
+    ; the signature's header and tail
+    lda to_sig
+    tay
+    eor #TPL_SIG_A ^ TPL_SIG_B
+    tax
+    lda #14
+    jsr copy7e
+    lda to_sig
+    eor #TPL_SIG_A ^ TPL_SIG_B
+    clc
+    adc #TPL_SCROLLS
+    tax
+    lda to_sig
+    clc
+    adc #TPL_SCROLLS
+    tay
+    lda #TPL_CHLEN + 10 - TPL_SCROLLS
+    jsr copy7e
+    ; the patch list, the OBSEL list
+    lda tpl_patch
+    tay
+    eor #TPL_PAT_A ^ TPL_PAT_B
+    tax
+    jsr copy_list
+    lda tpl_obj
+    tay
+    eor #TPL_OBJ_A ^ TPL_OBJ_B
+    tax
+    jsr copy_list
+    ; the compiled lists: no fast entries (tpl_compile's count), the slow list
+    ldy #TPL_FAST_A
+    lda tpl_patch
+    cmp #TPL_PAT_A
+    beq :+
+    ldy #TPL_FAST_B
+:   tyx
+    lda #0
+    sta f:$7E0000,x
+    tya
+    eor #TPL_FAST_A ^ TPL_FAST_B
+    clc
+    adc #TPL_SLOW
+    tax
+    tya
+    clc
+    adc #TPL_SLOW
+    tay
+    jsr copy_list
+    ; the code: 9 bytes an entry (lda value; and #$03FF; sta HOFS), then RTL
+    ldy #.loword(TPL_CODE_A)
+    lda tpl_patch
+    cmp #TPL_PAT_A
+    beq :+
+    ldy #.loword(TPL_CODE_B)
+:   tya
+    eor #.loword(TPL_CODE_A) ^ .loword(TPL_CODE_B)
+    tax
+    sep #$20
+    .a8
+    lda #$7E
+    pha
+    plb
+    rep #$20
+    .a16
+@code:
+    lda a:$0000,x
+    and #$00FF
+    cmp #$006B
+    beq @code_end
+    lda a:$0000,x
+    sta a:$0000,y
+    lda a:$0002,x
+    sta a:$0002,y
+    lda a:$0004,x
+    sta a:$0004,y
+    lda a:$0006,x               ; ($8D, then the HOFS address: in this buffer)
+    sta a:$0006,y
+    lda a:$0007,x
+    sec
+    sbc to_buf
+    clc
+    adc b_buf
+    sta a:$0007,y
+    txa
+    clc
+    adc #9
+    tax
+    tya
+    clc
+    adc #9
+    tay
+    bra @code
+@code_end:
+    sep #$20
+    .a8
+    sta a:$0000,y               ; (rtl)
+    rep #$20
+    .a16
+    ; the tables, as far as they are used (to their end marks)
+    ldx #0
+@table:
+    stx to_n
+    lda f:ch_base,x
+    sta b_tmp
+    txa
+    clc
+    adc to_sig
+    tax
+    lda f:$7E0000 + TPL_CHLEN,x ; (copied: the other's)
+    sec
+    sbc b_tmp
+    inc a
+    pha
+    lda b_tmp
+    clc
+    adc to_buf
+    tax
+    lda b_tmp
+    clc
+    adc b_buf
+    tay
+    pla
+    jsr copy7e
+    ldx to_n
+    inx
+    inx
+    cpx #10
+    bne @table
+    plb
+    sec
+    rts
+.endproc
+
+ch_end:  .word CH_BG1SC, CH_NBA, CH_OBSEL, CH_TM, $1000 ; (tpl_other: each table's room)
+
+; A16 = bytes (1 or more) from X to Y, in bank $7E (the data bank becomes $7E)
+.proc copy7e
+    .a16
+    .i16
+    dec a
+    mvn #$7E, #$7E
+    rts
+.endproc
+
+; the list at X (count, then 4 bytes an entry) to Y, in bank $7E
+.proc copy_list
+    .a16
+    .i16
+    lda f:$7E0000,x
+    asl
+    asl
+    inc a
+    inc a
+    jmp copy7e
 .endproc
 
 ; the frame-start state but its horizontal scroll, 10 bytes at tpl_sig + 4:
@@ -1437,6 +1686,11 @@ SRC_FIXED  = $FFFE
     sta a:$0000,y               ; the end mark
     rep #$20
     .a16
+    tya                         ; (the table's end: tpl_other)
+    sec
+    sbc b_buf
+    ldx tpl_sig
+    sta a:TPL_CHLEN,x
     ; the compiled lists (tpl_compile): no kind 1 entries, all from the start
     ldx #TPL_FAST_A
     lda #.loword(TPL_CODE_A)
@@ -1975,8 +2229,9 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     .a8
     .i16
     lda tpl_rec
-    beq @out
-    stz tpl_rec
+    bne :+
+    jmp @out
+:   stz tpl_rec
     rep #$20
     .a16
     ldx tpl_sig
@@ -2010,6 +2265,10 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
 .repeat 4, k
     lda cfg_slot + 8 + 2 * k
     sta f:$7E0000 + TPL_OBJIMG + 2 * k,x
+.endrepeat
+.repeat 5, k                    ; (the tables' ends: tpl_other copies them)
+    lda ch_ptr + 2 * k
+    sta f:$7E0000 + TPL_CHLEN + 2 * k,x
 .endrepeat
 :   sep #$20
     .a8

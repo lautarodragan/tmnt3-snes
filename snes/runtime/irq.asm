@@ -41,7 +41,7 @@
 
 .export rt_mmc3_irq_C000, rt_mmc3_irq_C001, rt_mmc3_irq_E000, rt_mmc3_irq_E001
 .export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
-.export rt_irq_window, rt_irq_cnt
+.export rt_irq_window, rt_irq_cnt, site_line, site_first
 rt_irq_cnt = irq_cnt           ; (src/hw.inc, HW_STUB_IRQ)
 .export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, site_want, irq_tmp
 .import fe_win, nmi_pending
@@ -103,6 +103,8 @@ site_mid:       .res 2
     sta f:rt_irq_line
     lda #$FFFE
     sta f:irq_clk
+    lda #$00E3                  ; (the game's IRQ vector ($FFFE): its JMP in RAM)
+    sta f:irq_vec
     ; the site table hashed: slot (address ^ address >> 7) & $FF, the next
     ; free one on a collision (256 slots for at most 255 sites)
     ldx #0
@@ -167,22 +169,14 @@ site_mid:       .res 2
     lda f:SITES + 3,x       ; delta, late
     plx
     sta f:RT_SITE_HASH + 2,x
-    pha                     ; (the direct table: delta | $80 if late)
+    pha                     ; (the direct table: the word delta | late << 8)
     lda f:site_want
     cmp #$E000
     bcc @not_direct
     phx
     tax
     lda 3,s
-    cmp #$0100
-    and #$007F
-    bcc :+
-    ora #$0080
-:   sep #$20
-    .a8
     sta f:RT_SITE_DIRECT,x
-    rep #$20
-    .a16
     plx
 @not_direct:
     pla
@@ -255,7 +249,23 @@ zero_byte: .byte 0
     .a8
     pha
     lda f:rt_in_irq
+    bmi :+
+    ; the NES NMI handler's vblank part (its frame's first IRQ set up): the
+    ; slow way's catch_up clocks nothing there (the frame not begun: irq_clk
+    ; -2) and its schedule turns the timer off: when it is off already, only
+    ; the register's state changes too
+    lda f:rt_nmi_writes
     bpl slow
+    lda f:rt_nmitimen
+    and #$20
+    bne slow
+    lda f:irq_clk + 1
+    inc a
+    bne slow
+    lda f:irq_clk
+    cmp #$FE
+    bne slow
+:
 .endmacro
 
 .proc rt_mmc3_irq_C000
@@ -723,7 +733,6 @@ zero_byte: .byte 0
 .proc run_handler
     .a8
     .i16
-again:
     rep #$20
     .a16
     lda rt_irq_line
@@ -740,20 +749,20 @@ again:
     sec
     adc irq_clk
     cmp irq_cur
-    bne @general
+    bne rh_general
     sta irq_clk
     sep #$20
     .a8
     stz irq_cnt
     stz rt_irq_reload
-    bra @clocked
-@general:
+    bra rh_clocked
+rh_general:
     .a16
     lda irq_cur
     sep #$20
     .a8
     jsr advance
-@clocked:
+rh_clocked:
     lda #$80
     sta rt_in_irq
     stz rt_nmi_writes
@@ -762,15 +771,13 @@ again:
     rep #$20
     .a16
     inc rt_irq_count
-    lda #$00E3              ; the game's IRQ vector ($FFFE): its JMP in RAM
-    sta irq_vec
     sep #$20
     .a8
-    lda rt_view_bank
-    sta irq_vec + 2
+    lda rt_view_bank            ; (irq_vec: the game's IRQ vector ($FFFE), its JMP
+    sta irq_vec + 2             ; in RAM at $00E3, rt_irq_init; in the view)
     pha
     plb
-    CALL_NES irq_vec, back  ; (the handler's RTI comes back)
+    CALL_NES irq_vec, back      ; (the handler's RTI comes back)
     sep #$20
     .a8
     lda #$80
@@ -780,26 +787,47 @@ again:
     TLOG 6
     ; the next IRQ close below (a chain of splits: the status bar's three):
     ; run at once, without going back to the interrupted code and the timer
-    ; (the handler's writes carry their own lines)
-    jsr next_line
-    rep #$20
+    ; (the handler's writes carry their own lines). next_line inline: the
+    ; first clock's line, + c1 for c1 > 0
+    lda rt_irq_enabled
+    beq rh_sched
+    lda irq_frame_n
+    cmp #MAX_IRQS
+    bcs rh_sched                  ; (too many for the frame: the rest are left out)
+    lda rt_irq_reload
+    bne :+
+    lda irq_cnt
+    beq :+
+    dec a
+    bra :++
+:   lda rt_irq_latch
+:   rep #$20
     .a16
-    cmp #NONE
-    beq @sched
+    and #$00FF
+    sec
+    adc irq_clk
+    cmp #240
+    bpl rh_sched16
+    sta rt_irq_line
     sec
     sbc irq_cur
     cmp #CHAIN_GAP + 1
-    bcs @sched
+    bcs rh_sched16
+    ; the chain: the counter is 0 at that line after its clocks, as next_line
+    ; computed it (the general check above is not needed)
+    lda rt_irq_line
+    sta irq_cur
+    sta irq_clk
     sep #$20
     .a8
-    lda irq_frame_n
-    cmp #MAX_IRQS
-    bcs @sched
-    jmp again
-@sched:
+    stz irq_cnt
+    stz rt_irq_reload
+    jmp rh_clocked
+rh_sched16:
     sep #$20
+rh_sched:
     .a8
-    jmp schedule
+    jmp schedule                ; (next_line again: rt_irq_line, or NONE)
 .endproc
 
 ; after an IRQ: if none is left in the frame, the frame's records are done
@@ -954,27 +982,75 @@ again:
     pha
     phx
     lda 10,s                ; the site's JSR return address (after 5 bytes pushed here)
+    jsr site_first
+    plx
+    pla
+    plp
+    rtl
+.endproc
+
+; rt_site's work for site A16 (its JSR return address): site_line, and for
+; the frame's first record its start state (rt_split_line); A16, I16 on return
+.proc site_first
+    .a16
+    .i16
+    jsr site_line
+    .a8
+    lda rt_split_on
+    beq @first
+@out:
+    rep #$30
+    rts
+@first:
+    lda rt_split_late       ; the frame's first record: its start state too
+    bne :+
+    lda rt_split_cur
+    jsl rt_split_line
+    bra @out
+:   lda rt_split_cur
+    jsl rt_split_line_late
+    bra @out
+.endproc
+
+; A16 = a site's JSR return address (16-bit index): its line (the IRQ's line
+; + the site's delta, at most 240) in rt_split_cur and A (8-bit on return),
+; its late flag (0, 1) in rt_split_late, as rt_split_line keeps them; X
+; used. The data bank: one the low WRAM is in (the callers': a view). Also
+; the IRQ handlers' fused writes (ppu.asm, rt_ppu_write_2005_irq ...) and
+; rt_mmc3_data_irq
+.proc site_line
+    .a16
+    .i16
     cmp #$E000
     bcc @hash
     tax
-    lda f:RT_SITE_DIRECT,x  ; delta | $80 if late; 0: not a site
-    and #$00FF
+    lda f:RT_SITE_DIRECT,x  ; delta | late << 8; 0: not a site
     beq @default
-    cmp #$0080
-    bcs @late
-    ldx #0
-    bra @line
-@late:
-    and #$007F
-    ldx #1
-    bra @line
+@have:
+    sep #$20
+    .a8
+    xba
+    sta rt_split_late
+    xba
+    clc
+    adc irq_cur
+    bcs :+
+    cmp #240
+    bcc :++
+:   lda #240
+:   sta rt_split_cur
+    rts
+@default:
+    .a16
+    lda #1                  ; not in the table: the next line, not late
+    bra @have
 @hash:
-    sta f:site_want
+    sta site_want
     jsr site_hash
 @find:
     lda f:RT_SITE_HASH,x
     beq @default            ; an empty slot: not in the table
-    cmp f:site_want
+    cmp site_want
     beq @found
     txa
     clc
@@ -982,47 +1058,9 @@ again:
     and #$03FC
     tax
     bra @find
-@default:
-    lda #1                  ; not in the table: the next line, not late
-    ldx #0
-    bra @line
 @found:
-    lda f:RT_SITE_HASH + 3,x ; the late flag
-    and #$00FF
-    pha
-    lda f:RT_SITE_HASH + 2,x ; the delta
-    and #$00FF
-    plx
-@line:
-    clc
-    adc f:irq_cur
-    cmp #240
-    bcc :+
-    lda #240
-:   sep #$20
-    .a8
-    sta f:rt_split_cur      ; (rt_split_line, split_line_common)
-    pha
-    txa
-    sta f:rt_split_late
-    lda f:rt_split_on
-    beq @first
-    pla
-@out:
-    rep #$30
-    plx
-    pla
-    plp
-    rtl
-@first:
-    .a8
-    pla                     ; the frame's first record: its start state too
-    cpx #0
-    bne :+
-    jsl rt_split_line
-    bra @out
-:   jsl rt_split_line_late
-    bra @out
+    lda f:RT_SITE_HASH + 2,x ; the delta, the late flag
+    bra @have
 .endproc
 
 ; TLOG: A = id

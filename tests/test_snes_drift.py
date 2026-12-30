@@ -22,7 +22,7 @@ PLAYS = os.environ.get("SNES_DRIFT_PLAYS", "stage1 stage2 stage2_2p stage3 stage
 FRAMES = 1500
 BOOT = 300          # the logic frame the offset is taken at (after the boot)
 TOLERANCE = 3       # frames (stage 1: +2 at the story's loads)
-KNOWN = {"stage3_2p": "stage 3 in two players: 102% of a frame lag-free in its last part (9.2)"}
+KNOWN = {"stage3_2p": "stage 3 in two players: 107% of a frame lag-free in its last part (9.2)"}
 
 
 @pytest.fixture(scope="module")

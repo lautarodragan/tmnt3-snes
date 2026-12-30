@@ -307,7 +307,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | 172bab4 | 59.9 | 68.0 | 81.7 | 88.9 |
 | rt_frame_end's window, rows' palettes kept (9.2) | 918c7e0 | 60.0 | 68.0 | 82.1 | 89.4 |
 | the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | 1a077c2 | 59.7 | 67.9 | 81.0 | 88.3 |
-| the window runs a waiting NMI's handler during a full build; the IRQ handlers' sites, clocks, MMC3 IRQ stubs, delay_y (9.2) | (this) | 59.3 | 67.6 | 79.9 | 87.2 |
+| the window runs a waiting NMI's handler during a full build; the IRQ handlers' sites, clocks, MMC3 IRQ stubs, delay_y (9.2) | a2f2386 | 59.3 | 67.6 | 79.9 | 87.2 |
+| the IRQ handlers' PPUSCROLL/PPUADDR writes fused with their sites; the other buffer's template; the IRQ chain, the NMI's IRQ registers (9.2) | (this) | 57.0 | 64.7 | 76.7 | 83.9 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -1202,6 +1203,9 @@ in the called code must still return into the right view.
   | stage 3 2P | +748 | +315 |
   | stages 4, 5, 6, 7 | | +65 each |
 
+  (W, below: stage 3 2P, the test's own figure from logic frame 300
+  (where the offset is +60): +238 at a2f2386, +126 now.)
+
   Stage 3 in two players is still behind: its last part (logic frames
   ~2800-3300, both players and many enemies) takes 102% of a frame lag-free
   (lagfree_profile stage3_2p --frames 1700: hw_map_pair 5.0%, split_rec 4.7,
@@ -1216,6 +1220,85 @@ in the called code must still return into the right view.
   the window too; 72 frames without a new picture
   from frame 60 to 1310 (111 before: scratch U/flips.py). bench.py's default
   stretches include stage 3.
+* **Stage 3 in two players** (W). Measured over its last part only
+  (scratch W/lfwin.py: lagfree_profile's method counting logic frames
+  1180-1500 of the 1500-frame stretch, the idle loop left out): 119.2% of a
+  frame at a2f2386 (the whole stretch 102.4%, as V measured), and per logic
+  frame (V/lfdist.py) a mean of 106% over logic frames 1180-1350 and 115%
+  over 1350-1500 now, the median 111%: the last 150 logic frames (both
+  players, five or six enemies) are over a frame on average, not in spikes.
+  Against stage 3 1P's same stretch (85%) the extra is the game's own work
+  (+20 points: banks 1E, 01, 03), the far calls' remaps (`hw_map_pair` +5:
+  46 calls a frame, 41 of them switch the view, about 630 master cycles
+  each, about the NES's own cost of map_bank_pair at the SNES's speed) and
+  the sprites (+8). The runtime's IRQ work was 39% of that frame (33% the
+  runtime's, 6% the handlers' own code). snes9x's "light" overclock (WRAM
+  at 6 master cycles) still drifts +66 there; "compatible" is flat. Changed
+  (all generic):
+  * **The IRQ handlers' PPUSCROLL and PPUADDR writes** (ppu.asm
+    `rt_ppu_write_2005_irq`, `_2006_irq` and their _x/_y; src/hw.inc
+    `HW_STUB_SITE_CHR`, tools/snes/hw_sites.py): in the game's IRQ handler
+    the stub makes one call, which looks the site up only for the writes
+    that keep a record (the second PPUADDR write, the first PPUSCROLL
+    write) and writes the records itself (`rec_k`, `rec_2`: split_rec's
+    checks, record and hash inline); the first PPUADDR write and the
+    second PPUSCROLL write change t only. A frame's first write in a split
+    (rt_split_on clear: its start state) goes the general way (rt_site's
+    work, `site_first`, then the entry point). Per band of stage 3's
+    parallax (a PPUSTATUS read, two PPUADDR and two PPUSCROLL writes) from
+    about 8300 master cycles to about 5000 (V/irqtr.py). `rt_ppu_read_2002`
+    without ENTER/LEAVE.
+  * **The site table** (irq.asm `site_line`; rt_irq_init): the direct
+    table's entries are words (delta | late << 8; sites are 3 bytes apart
+    at least), the line computed in 8 bits; rt_site, the fused writes and
+    rt_mmc3_data_irq share it.
+  * **The IRQ chain** (irq.asm `run_handler`): after a handler, the next
+    IRQ's line is computed inline; a chained IRQ (within CHAIN_GAP) skips
+    run_handler's check of the counter (next_line computed the line from
+    the state), and irq_vec's address is set once (rt_irq_init).
+  * **The MMC3 IRQ registers in the NES NMI handler's vblank part**
+    (irq.asm `IRQ_FAST`): there the slow way's catch_up clocks nothing
+    (irq_clk -2) and its schedule turns the timer off; when the timer is off
+    already, the writes only change the register's state, as in an IRQ
+    handler (eight writes a frame in stage 3, about 1.6% of a frame).
+  * **The other buffer's template** (split.inc `tpl_other`, called from
+    tpl_check's @new): when a frame's shape is not its buffer's template
+    but is the other buffer's (a new shape is built into one buffer; the
+    next frame goes into the other: stage 3's band heights bob every few
+    frames), that template is copied in instead of a full build: the five
+    tables as far as they are used (`TPL_CHLEN`, the channels' ends kept
+    by tpl_done and tpl_vscroll, checked against each channel's room), the
+    signature's header and tail, the patch and OBSEL lists (offsets from the
+    buffer), the compiled slow list as it is and the compiled code with its
+    HOFS addresses moved to this buffer; then it is patched as any template.
+    Full builds in stage 3 2P's last part from 0.10 to 0.05 a logic frame.
+  * `hw_map_pair` and `hw_sound_bank` without the rt_views_on test (the
+    views are on before the game starts).
+  Stage 3 2P's last part from 119.2% to 107.4% (lag-free, W/lfwin.py), the
+  whole stretch from 98.9% to 89.1% (bench stage3_2p: lag 16.8% to 11.2%);
+  the test's drift from +238 to +126 (bsnes +127), flat now to logic frame
+  ~3000 (+2), the rest in the last 300 logic frames. Still an expected
+  failure: the last 150 logic frames need about 15 points more. The other
+  stretches (bench, lag-free): intro 59.3 to 57.0, attract 67.6 to 64.7,
+  stage 2 79.9 to 76.7, stage 2 2P 87.2 to 83.9, stage 3 84.7 to 75.1.
+  Pictures: introcmp 1210 of 1210 (1208: 1202 and 1205 are matched now),
+  stagecmp stage 3 1822 (1819; no NES picture matched before is lost),
+  stage 2 1947 (two pictures at logic frames 1644 and 1653 come a frame
+  later, two of the intro's are matched now), stage 3 2P 1821 (1820); the
+  plain build's intro has 63 frames without a new picture from frame 60 to
+  1310 (72). Old against new (O/imgcmp, oamcmp; overclocked VERIFY):
+  more distinct pictures in every stretch (a picture a frame earlier where
+  the old build repeated one) and single frames that differ: one checked
+  in stage 3 (frame 2595) and one in stage 3 2P (1971) show the deck at
+  another scroll in one picture, as the frame end now ends at another time;
+  the OAM sequences differ from frame 63 on in the OBJ images the sets get
+  (a copied template's OBSEL entries go through tpl_apply_obj, as any
+  patch; the pictures are the same there). The intro's title menu at frame
+  1307 (bsnes 1308). The "replace at index 545" every stretch showed old
+  against new (V): frame 1271, the title's wave, where pairs of rows every
+  16 lines are at one wave phase or the next depending on when the frame
+  end takes the records (timing, not a wrong record); introcmp matches
+  all 1210 NES pictures with the new build.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1226,7 +1309,12 @@ in the called code must still return into the right view.
   queue: 26 lines for two palette strings and four empty strings, fq_put's
   palette loop ~270 master cycles a byte, and rt_ppu_write_2000/2006 for
   every entry). Stage 3 in two players
-  (102% lag-free, above). Stage 2 2P: the bands as HDMA values without records at all,
+  (now 107% lag-free in its last part, above: the far calls' remaps, the
+  sprite calls' setup, the slow template list's kinds 2 and 6 (tpl_hx: a
+  scan back per kind 6 entry, about 1700 master cycles an entry: compiled
+  as the kind 1 entries are), split_rec for rt_set_chr's records, the band
+  lines' moves as a patch of the line counts (the full builds left: 0.05 a
+  frame, about 30% of a frame each)). Stage 2 2P: the bands as HDMA values without records at all,
   the sprite call setup (`rt_draw_pieces`: the shadow by pair from a
   table, the per-call stores, shadow_done_n), the far calls' remaps. Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an

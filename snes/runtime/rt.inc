@@ -24,7 +24,7 @@ RT_SPLITS    = $7E5000      ; 512 records of the frame's mid-frame writes (4 byt
 RT_HDMA_A    = $7E6000      ; HDMA tables, double-buffered (split.asm)
 RT_HDMA_B    = $7E7000
 RT_SITE_HASH = $7E8000      ; 256 x 4 bytes: irq_sites.inc by address hash (irq.asm)
-RT_SITE_DIRECT = $7F0000    ; sites at $E000-$FFFF by address: delta | $80 if late, 0 none
+RT_SITE_DIRECT = $7F0000    ; sites at $E000-$FFFF by address: the word delta | late << 8, 0 none
 
 ; --- VRAM (byte addresses; docs/snes-port.md 3.4) ----------------------------
 VRAM_OBJ     = $0000        ; OBJ image: 256 4bpp tiles, R2-R5 in 4 blocks of 2 KB

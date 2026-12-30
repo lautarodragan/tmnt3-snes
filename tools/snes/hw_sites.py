@@ -153,7 +153,7 @@ def stubs_text(sites):
     def kind(n):
         if n.startswith("ppu_read_"):
             return "HW_STUB_READ_Y" if n.endswith("_y") else "HW_STUB_READ"
-        if n.startswith("mmc3_data"):
+        if n.startswith("mmc3_data") or re.match(r"ppu_write_200[56]", n):
             return "HW_STUB_SITE_CHR"
         if re.fullmatch(r"mmc3_irq_(C000|C001|E000|E001)", n):
             return "HW_STUB_IRQ"
