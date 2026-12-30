@@ -33,27 +33,23 @@ def test_displayed_sprites_are_complete():
         pytest.skip("no snes9x core or no build/tmnt3-snes.sfc")
     src_addr = label("rt_oam_src")
     c = snes.Console(SFC)
-    handed = {}             # OAM content -> the frames it was the handed-over page
-    seen = []               # per frame: the frames the shown content was handed over
+    handed = {}             # OAM content -> the last frame it was the handed-over page
+    seen = []
 
     def on(cc):
         src = int.from_bytes(cc.ram(src_addr, 2), "little")
-        handed.setdefault(bytes(cc.ram(src, 544)), []).append(len(seen))
-        seen.append(list(handed.get(bytes(cc.oam())[:544], [])))
+        handed[bytes(cc.ram(src, 544))] = len(seen)
+        seen.append(handed.get(bytes(cc.oam())[:544]))
 
     p = plays.PLAYS["stage1"]
     p = plays.Play(p.name, p.stage, 900, p.seed, players=1, aim=True)
     for _ in plays.run(c, p, every=1 << 30, on_frame=on):
         pass
     c.close()
-    # (the same page can be handed over more than once: a still picture with
-    # the draw order of the same parity; the earliest handover not older
-    # than the last shown is taken)
     bad, last = [], -1
-    for f, hs in enumerate(seen[200:], 200):     # (from the stage on)
-        later = [h for h in hs if h >= last]
-        if not later:
-            bad.append((f, hs[-4:], last))
-            continue
-        last = min(later)
+    for f, h in enumerate(seen[200:], 200):     # (from the stage on)
+        if h is None or h < last:
+            bad.append((f, h, last))
+        if h is not None:
+            last = max(last, h)
     assert not bad, "frames showing objects not handed over, or older than shown before: %s" % bad[:8]

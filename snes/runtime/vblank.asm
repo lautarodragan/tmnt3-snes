@@ -40,7 +40,7 @@ irq_cur = 0                 ; (no IRQ model in the tests: rt_np_hud says no ther
 .else
 .import irq_cur
 .endif
-.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
+.import rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4608
@@ -210,7 +210,6 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz rt_oam_dirty
     ldx rt_oam_src          ; (oam.asm's buffer of the last DMA)
     stx q_src
-    stx rt_oam_queued       ; (oam.asm draws elsewhere until the vblank has sent it)
     lda #^RT_OAM
     sta q_src + 2
     ldx #0
@@ -691,7 +690,16 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz OAMADDL
     stz OAMADDH
     lda #<OAMDATA
-    bra @chan2
+    sta BBAD0 + $20
+    ; the objects of the last OAM DMA as they are now (rt_oam_src), not
+    ; the buffer the queue was prepared with: a frame end left for the next
+    ; NMI (end_pending, nmi.asm) prepares the queue just before the next NES
+    ; NMI handler's $4014 hands that buffer to the drawing; the NES shows
+    ; the page of its last $4014
+    ldy rt_oam_src
+    sty A1T0L + $20
+    lda #^RT_OAM
+    bra @chan2_bank
 @cgram:
     lda queue + 1,x
     sta CGADD
@@ -701,6 +709,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ldy queue + 3,x
     sty A1T0L + $20
     lda queue + 5,x
+@chan2_bank:
     sta A1B0 + $20
     ldy queue + 6,x
     sty DAS0L + $20
@@ -718,8 +727,6 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     bra @next
 @done:
     stz queue
-    stz rt_oam_queued
-    stz rt_oam_queued + 1
     ; the frame's HDMA tables (split.inc): channels 3-7
     ldx b_buf
     stx hdma_front
