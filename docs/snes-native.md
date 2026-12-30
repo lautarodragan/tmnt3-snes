@@ -1421,6 +1421,27 @@ in the called code must still return into the right view.
   old against new (O/imgcmp, oamcmp) identical but for one more distinct
   title-wave picture in the stage 2 2P and stage 5 plays; stage 3 2P drift
   +15 (bsnes +15), still an expected failure.
+* **Stage 2's surfing waves** (Y; the owner's report: a picture every
+  two frames for runs of about 60 frames when foot soldiers jump out of the
+  water). Reproduced by a new play, `stage2_wave` (plays.py: stage 2, one
+  player, aim on, seed 24): from about 1850 logic frames into the play the
+  waves bring up to 12 enemies and their splashes. The NES lags there too,
+  and more: per 100 logic frames NES 37/37/43/32 lagged frames where the
+  SNES has 34/35/28/32 (drift -3 to -228 over the play: the SNES ahead).
+  So the report matches the NES itself; the target stays the lag-free NES,
+  which does not lag there. Lag-free per logic frame (V/lfdist.py) the
+  waves are 110-143% (stretches of 30-50 logic frames above 100%); in a
+  window inside a wave (W/lfwin.py, logic frames 1966-2000 of the play)
+  about 115% without the idle loop: the sprite loop `loop_n` 12.7,
+  `hw_map_pair` 9.9 (+ push/pop 2.1), `rt_draw_pieces` 5.5, sort_draw_order
+  3.6, rt_vblank 2.9, rt_bands 2.9, draw_objects 2.9, draw_metasprite 1.8,
+  update_enemy_shadow 1.7, shadow_done_n 1.6. Covered now: bench.py's
+  `stage2_wave` stretch (counted from 1850 logic frames in, bench.SKIP;
+  `--frames 450`: lag-free 86.3% on average, the peaks above) and the
+  drift test (passes: the SNES lags less than the NES). Getting the waves
+  under 100% needs about 40 points at the peaks: the sprite path (per
+  piece about 30 instructions in loop_n) and the far calls (47 remaps a
+  frame in stage 3 2P, about 590 master cycles each) are where the time is.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840

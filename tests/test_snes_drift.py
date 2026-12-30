@@ -5,7 +5,8 @@ stretch). Per logic frame the SNES's emulated frame less the NES's: after
 the boot (the SNES starts about 62 frames later) it may not grow by more
 than TOLERANCE frames. A SNES that lags less than the NES (stage 2 in two
 players: the NES lags there) passes; one that loses vblanks the NES does not
-lose drifts (stage 3 lost 14 frames per 100 logic frames before the frame
+lose drifts (stage2_wave: stage 2's surfing waves, where the NES lags a
+third of its frames, from 1850 logic frames into the play, bench.SKIP; stage 3 lost 14 frames per 100 logic frames before the frame
 end's window ran the next NES NMI handler during a full build:
 docs/snes-native.md 9.2).
 
@@ -18,7 +19,7 @@ import pytest
 
 from tools.emu import snes
 
-PLAYS = os.environ.get("SNES_DRIFT_PLAYS", "stage1 stage2 stage2_2p stage3 stage3_2p stage4 stage5 stage6 stage7").split()
+PLAYS = os.environ.get("SNES_DRIFT_PLAYS", "stage1 stage2 stage2_2p stage2_wave stage3 stage3_2p stage4 stage5 stage6 stage7").split()
 FRAMES = 1500
 BOOT = 300          # the logic frame the offset is taken at (after the boot)
 TOLERANCE = 3       # frames (stage 1: +2 at the story's loads)

@@ -8,6 +8,8 @@ each takes for the same game work, in five stretches.
   stage2     stage 2 in 1 player (plays.py's script), N logic frames
   stage2_2p  the same in 2 players
   stage3     stage 3 in 1 player (its parallax bands: eight IRQs a frame)
+  stage2_wave  stage 2 in 1 player going for the enemies (plays.py's aim), N
+             logic frames from 1850 into the play: the surfing waves (SKIP)
 
 For each: emulated frames on the NES (Mesen) and on the SNES (snes9x) for
 the same logic frames, the SNES's lag (frames without a new logic frame),
@@ -132,6 +134,12 @@ class Counter:
             self.step()
 
 
+# plays measured from a later point of the play: logic frames of play left
+# out before the counting starts (stage2_wave: stage 2's surfing waves, up to
+# 12 foot soldiers and their splashes, from about 1850 logic frames in)
+SKIP = {"stage2_wave": 1850}
+
+
 def stretch(c, name, n, begin=lambda: None):
     """(emulated frames, logic frames) of stretch `name` on console c;
     begin() is called where the counting starts."""
@@ -148,13 +156,16 @@ def stretch(c, name, n, begin=lambda: None):
         k.until_logic(n, 30 * n)
         return k.frames, k.logic
     play = plays.PLAYS[name]
-    p = plays.Play(play.name, play.stage, n, play.seed, players=play.players, menu=play.menu,
+    skip = SKIP.get(name, 0)
+    p = plays.Play(play.name, play.stage, n + skip, play.seed, players=play.players, menu=play.menu,
                    aim=play.aim, scroll=play.scroll)
     marks = {}
 
     def on_frame(cc):
-        if "start" not in marks and cc.peek(game.PLAY_STATE) == game.PLAY_STATE_PLAYING \
+        if "play" not in marks and cc.peek(game.PLAY_STATE) == game.PLAY_STATE_PLAYING \
                 and cc.peek(game.GAME_MODE) == 6:
+            marks["play"] = counter.logic
+        if "start" not in marks and "play" in marks and counter.logic - marks["play"] >= skip:
             marks["start"] = (counter.frames, counter.logic)
             begin()
         counter.step(0)
