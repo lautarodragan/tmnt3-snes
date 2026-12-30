@@ -35,14 +35,17 @@
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
 .export hdma_front, frame_ready, pal_ahead, fe_win
+.ifndef RT_TEST
+.export rt_pal_idle
+.endif
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
 .ifdef RT_TEST
 irq_cur = 0                 ; (no IRQ model in the tests)
 .else
-.import irq_cur
+.import irq_cur, rt_irq_line
 .endif
-.import rt_pal_ok, rt_pal, rt_pal_dirty, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
+.import rt_pal_ok, rt_pal_col, rt_pal, rt_pal_dirty, rt_pal_chg, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4800
@@ -54,8 +57,7 @@ Q_SIZE  = 8                 ; kind, destination (word), source (3 bytes), size (
 Q_MAX   = 72
 
 .segment "BSS"
-vb_pshift:  .res 2          ; row_palettes: the quadrant's shift, groups left
-vb_pcnt:    .res 2
+vb_cols:    .res 2          ; row_palettes_cols: the columns (rt_pal_col)
 vb_m:       .res 4          ; rt_frame_end: a nametable's dirty rows still to look at
 vb_rows:    .res 8          ;   the rows it sends (taken from rt_rows)
 fe_win:     .res 1          ;   in its window (fe_open)
@@ -415,7 +417,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz vb_row
 @scan:
     lda vb_m
-    bne @bit
+    bne @byte
     lda vb_m + 2            ; 16 clean rows at once
     beq @all                ; (none left)
     sta vb_m
@@ -424,6 +426,25 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     clc
     adc #16
     sta vb_row
+    lda vb_m
+@byte:
+    bit #$00FF              ; 8 clean rows at once
+    bne @bit
+    xba                     ; (the low byte is 0: vb_m >> 8)
+    sta vb_m
+    lda vb_m + 2
+    xba
+    tax
+    and #$FF00
+    tsb vb_m
+    txa
+    and #$00FF
+    sta vb_m + 2
+    lda vb_row
+    clc
+    adc #8
+    sta vb_row
+    bra @scan
 @bit:
     lsr vb_m + 2
     ror vb_m
@@ -561,7 +582,10 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 
 ; a frame end that ran into the vblank (its NMI found no frame ready, the
 ; picture would wait a frame): the transfers now, if the rest of the vblank
-; holds them (the queue's bytes at 170 a line, counted as 128, and 6 lines)
+; holds them. rt_vblank's time: the queue's bytes at 8 master cycles each
+; (170 a line: bytes >> 7 less bytes >> 9, bytes / 170.7), about
+; 600 master cycles an entry (counted as half a line), and 3 lines for the
+; rest (the HDMA channels, the registers), plus a line of margin
 .proc late_flush
     .a8
     .i16
@@ -580,15 +604,30 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda #BUDGET
     sec
     sbc budget
+    bcc @out                ; (forced blank: no budget, no late flush)
     lsr
     lsr
     lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    pha
+    lsr
+    lsr
+    eor #$FFFF
+    sec
+    adc 1,s                 ; bytes >> 7 - bytes >> 9
+    sta 1,s
+    lda q_end               ; entries / 2: q_end / Q_SIZE / 2
     lsr
     lsr
     lsr
     lsr
     clc
-    adc #6
+    adc 1,s
+    plx
+    adc #4
     adc vb_tmp
     cmp #261
     bcs @out
@@ -647,23 +686,34 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     rts
 .endproc
 
-; the 32 palette RAM bytes into cg_stage, as colour does one (unrolled)
+; the palette RAM bytes that changed (rt_pal_chg) into cg_stage, as colour
+; does one (unrolled, by pairs: a frame that changes one colour, the
+; backdrop's flash, converts two)
 .proc colours
     .a8
     .i16
     rep #$20
     .a16
-.repeat 32, n
+.repeat 16, p
+  .scope
+    lda rt_pal_chg + 2 * p
+    beq skip
+    stz rt_pal_chg + 2 * p
+  .repeat 2, k
+    n .set 2 * p + k
     lda rt_pal + n
     and #$003F
     asl
     tax
     lda f:rt_nes_palette,x
-  .if n < 16
+    .if n < 16
     sta cg_stage + 2 * n
-  .else
+    .else
     sta cg_stage + 2 * (16 + 16 * ((n - 16) >> 2) + ((n - 16) & 3))
-  .endif
+    .endif
+  .endrepeat
+skip:
+  .endscope
 .endrepeat
     sep #$20
     .a8
@@ -814,11 +864,15 @@ rows_keep:
     lda f:bits,x
     ora rt_pal_ok,y
     sta rt_pal_ok,y
+    rep #$20
+    .a16
+    lda 2,s                 ; (the row)
+    jsr take_cols
     plp
     rep #$20
     .a16
     pla
-    jsr row_palettes
+    jsr row_palettes_cols
     ply
     plx
     rts
@@ -831,6 +885,48 @@ rows_keep:
     rts
 .endproc
 
+; after the NES NMI handler, when the frame's IRQs are still to come (its
+; frame end waits for the last one): the palettes of the dirty rows now,
+; one row at a time while the next IRQ is at least ROOM lines away, so
+; that the frame end has them (the rows the NES draws, a vertical scroll's
+; new rows: about 2 lines each). Not in rt_frame_end's window (it may be
+; computing one), nor in a nested NMI
+.ifndef RT_TEST             ; (nmi.asm's: not in the tests)
+PAL_ROOM = 5
+.proc rt_pal_idle
+    php
+    sep #$20
+    .a8
+    .i16
+    lda fe_win
+    bne @out
+@row:
+    sei
+    lda STAT78
+    lda SLHV
+    lda OPVCT
+    xba
+    lda OPVCT
+    and #$01
+    xba
+    rep #$20
+    .a16
+    clc
+    adc #PAL_ROOM + 6       ; (the NES line the beam shows, ROOM lines later)
+    cmp f:rt_irq_line       ; (NONE: $7FFF)
+    bcs @out
+    jsr pal_ahead
+    bcc @out
+    sep #$20
+    .a8
+    cli
+    bra @row
+@out:
+    plp
+    rtl
+.endproc
+.endif
+
 ; from rt_vram_screen's wait for a vblank: the palettes of one dirty row that
 ; rt_pal_ok does not have, if any (C set: one done). Keeps every register
 .proc pal_ahead
@@ -842,6 +938,8 @@ rows_keep:
     phx
     phy
     lda vb_nt
+    pha
+    lda vb_cols             ; (a row_palettes_cols it came in is using it)
     pha
     sep #$20
     .a8
@@ -863,6 +961,8 @@ rows_keep:
     bne @scan
     rep #$20
     .a16
+    pla
+    sta vb_cols
     pla
     sta vb_nt
     ply
@@ -896,7 +996,10 @@ rows_keep:
     asl
     ora 1,s
     plx
-    jsr row_palettes
+    jsr take_cols
+    jsr row_palettes_cols
+    pla
+    sta vb_cols
     pla
     sta vb_nt
     ply
@@ -904,6 +1007,115 @@ rows_keep:
     pla
     plp
     sec
+    rts
+.endproc
+
+; A16 = a row of nametable vb_nt (kept): its columns to compute
+; (rt_pal_col) into vb_cols, rt_pal_col's cleared (with rt_pal_ok's bit set:
+; under SEI, or in the NES's own code)
+.proc take_cols
+    .a16
+    .i16
+    pha
+    ldx vb_nt
+    beq :+
+    ora #32
+:   tax
+    lda rt_pal_col,x
+    and #$00FF
+    sta vb_cols
+    sep #$20
+    .a8
+    stz rt_pal_col,x
+    rep #$20
+    .a16
+    pla
+    rts
+.endproc
+
+; A16 = a row of nametable vb_nt: its palettes, the columns in vb_cols
+; (0: all of them, row_palettes)
+.proc row_palettes_cols
+    .a16
+    .i16
+    ldx vb_cols
+    bne :+
+    jmp row_palettes
+:   phx
+    phy
+    phb
+    pha
+    and #$001C
+    asl                     ; (row >> 2) * 8: the attribute row
+    ldx vb_nt
+    beq :+
+    ora #$0040
+:   clc
+    adc #.loword(RT_ATTR)
+    tay                     ; Y = the first attribute byte (bank $7E)
+    lda 1,s
+    xba
+    lsr
+    lsr                     ; row * 64: bytes in a nametable
+    ldx vb_nt
+    beq :+
+    ora #$0800
+:   tax                     ; X = the row's first word in RT_TILEMAP
+    lda 1,s
+    sep #$20
+    .a8
+    pha
+    lda #^RT_TILEMAP
+    pha
+    plb
+    pla
+    and #$02                ; quadrant: rows 2, 3 of a block take bits 4-7
+    beq :+
+    jmp @high
+:
+.repeat 8, k
+    lsr a:vb_cols
+    bcc :+
+    lda a:k,y               ; the palette of the left pair: bits 0-1
+    asl
+    asl
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 1,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 3,x
+    lda a:k,y               ; the right pair: bits 2-3
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 5,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 7,x
+:
+.endrepeat
+    jmp @done
+@high:
+.repeat 8, k
+    lsr a:vb_cols
+    bcc :+
+    lda a:k,y               ; bits 4-5
+    lsr
+    lsr
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 1,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 3,x
+    lda a:k,y               ; bits 6-7
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 5,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 7,x
+:
+.endrepeat
+@done:
+    rep #$20
+    .a16
+    pla
+    plb
+    ply
+    plx
     rts
 .endproc
 

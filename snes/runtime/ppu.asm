@@ -36,7 +36,7 @@
 .endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.export rt_pal_ok, rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
+.export rt_pal_ok, rt_pal_col, rt_pal, rt_pal_dirty, rt_pal_chg, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
 .import rt_chr_bg
 .export rt_nmi_prologue
 
@@ -61,8 +61,12 @@ rt_vlog:        .res 1
 rt_nmitimen:    .res 1      ; NMITIMEN's value (the NMI held off around a view switch; irq.asm's timer)
 rt_pal:         .res 32     ; palette RAM
 rt_pal_dirty:   .res 1
+rt_pal_chg:     .res 32     ; per palette RAM byte: nonzero when it changed (vblank.asm, colours)
 rt_rows:        .res 8      ; dirty tilemap rows: bytes 0-3 nametable 0, 4-7 nametable 1
 rt_pal_ok:      .res 8      ; rows whose tilemap high bytes (palettes) match RT_ATTR (as rt_rows)
+rt_pal_col:     .res 64     ; per row (nametable * 32 + row) not in rt_pal_ok: its attribute
+                            ; columns (bit k: tiles 4k..4k+3) to compute again, 0: all of them
+rt_col_bit:     .res 1      ; mark_row_col: the column's bit
 rt_val:         .res 1
 rt_ret:         .res 1
 rt_t:           .res 2
@@ -163,6 +167,14 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
     dex
     bpl :-
     sta rt_pal_dirty
+    ldx #31
+:   sta rt_pal_chg,x
+    dex
+    bpl :-
+    ldx #63
+:   stz rt_pal_col,x
+    dex
+    bpl :-
     plp
     rtl
 .endproc
@@ -1167,6 +1179,12 @@ VS_T_PRE = 36 * 341 / 3
     dex
     dex
     bpl :-
+    ldx #62
+:   stz rt_pal_col,x        ; (all their columns)
+    stz rt_pal_col + 1,x
+    dex
+    dex
+    bpl :-
 .ifndef RT_TEST
     bit rt_ctrl             ; (the NMIs went off at draw_vram_screen's start:
     bpl :+                  ; rt_ppu_write_2000 noted the vblanks since then)
@@ -1862,7 +1880,7 @@ fq_r:       .res 2              ; (the nametable's first byte of rt_rows)
 fq_r1:      .res 2              ; (the last row)
 fq_cnt:     .res 2
 fq_last:    .res 2              ; (the last byte's offset in the nametable)
-fq_chg:     .res 1              ; (bit 7: an attribute byte changed)
+fq_chg:     .res 1              ; (palettes: bit 7, a byte changed; attributes: the columns changed)
 fq_step:    .res 2
 fq_end:     .res 2              ; (the string's end in FQ)
 .segment "CODE"
@@ -2225,8 +2243,13 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 :   cmp f:RT_ATTR,x
     beq :+
     sta f:RT_ATTR,x
-    lda #$80
+    phx                     ; (its column's bit: the columns that changed)
+    txa
+    and #$07
+    tax
+    lda f:bits,x
     tsb fq_chg
+    plx
 :   inx
     rep #$20
     .a16
@@ -2236,10 +2259,16 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     bne @attr_byte
     rep #$20
     .a16
-    bit fq_chg - 1          ; (the same bytes as before: no row changes)
-    bpl @attr_kept
+    lda fq_chg              ; (the same bytes as before: no row changes)
+    and #$00FF
+    beq @attr_kept
+    sep #$20
+    .a8
+    sta rt_col_bit          ; (the columns of every attribute row of the
+    rep #$20                ; string: a column more is computed for nothing)
+    .a16
     lda fq_last
-:   jsr mark_row_pal
+:   jsr mark_row_col
     inc a
     cmp fq_r1
     bcc :-
@@ -2290,6 +2319,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     beq :+
     sta rt_pal,x
     lda #$80
+    sta rt_pal_chg,x
     tsb fq_chg
 :   plx
     inx
@@ -2323,6 +2353,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     sta rt_pal,x
     lda #1
     sta rt_pal_dirty
+    sta rt_pal_chg,x
 :   rep #$21
     .a16
     lda rt_v
@@ -2406,6 +2437,7 @@ pal_dst:
     sta rt_pal,x
     lda #1
     sta rt_pal_dirty
+    sta rt_pal_chg,x
 :   rts
 .endproc
 
@@ -2483,6 +2515,14 @@ pal_dst:
     sta rt_off
     lda rt_tmp
     and #$0007
+    tax
+    lda f:bits,x
+    sep #$20
+    .a8
+    sta rt_col_bit          ; (its column's palettes)
+    rep #$20
+    .a16
+    txa
     asl
     asl                     ; column
     ora rt_off
@@ -2498,7 +2538,7 @@ pal_dst:
     lsr
     lsr
     lsr
-    jsr mark_row_pal
+    jsr mark_row_col
     lda rt_off
     clc
     adc #32
@@ -2569,8 +2609,11 @@ pal_dst:
 .endproc
 
 ; A16 = row 0-29 of the nametable rt_phys: marks it dirty (A16 kept 16 bits)
-; mark_row, and the row's palettes to be computed again (an attribute byte)
-.proc mark_row_pal
+; as mark_row, and its palettes to be computed again for an attribute
+; byte's column (rt_col_bit): a row whose palettes are right but for it gets
+; only that column computed (one that has columns to compute gets it with
+; them; one to compute whole stays so)
+.proc mark_row_col
     .a16
     .i16
     phx
@@ -2593,14 +2636,41 @@ pal_dst:
     ora rt_rows,y
     sta rt_rows,y
     lda f:bits,x
-    eor #$FF
     and rt_pal_ok,y
+    beq @stale              ; (already to compute)
+    eor rt_pal_ok,y
     sta rt_pal_ok,y
+    rep #$20
+    .a16
+    jsr @index
+    sep #$20
+    .a8
+    lda rt_col_bit
+    sta rt_pal_col,x
+    bra @out
+@stale:
+    rep #$20
+    .a16
+    jsr @index
+    sep #$20
+    .a8
+    lda rt_pal_col,x
+    beq @out                ; (the whole row)
+    ora rt_col_bit
+    sta rt_pal_col,x
+@out:
     rep #$20
     .a16
     pla
     ply
     plx
+    rts
+@index:                     ; X = the row's rt_pal_col index
+    lda 3,s
+    ldx rt_phys
+    beq :+
+    ora #32
+:   tax
     rts
 .endproc
 

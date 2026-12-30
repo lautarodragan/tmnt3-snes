@@ -304,7 +304,9 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | d9bda89 | 64.9 | 75.4 | 92.1 | 100.6 |
 | the sprite pair mapped once per draw_objects; leaner remaps, APU stores, sound bank maps, sprite loop (9.2) | bc362d0 | 64.0 | 74.2 | 89.4 | 96.4 |
 | map_bank_pair and pop_bank_pair jump to hw_map_pair (9.2) | 4d3055d | 63.9 | 73.2 | 88.5 | 95.5 |
-| APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | (this) | 59.9 | 68.0 | 81.7 | 88.9 |
+| APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | 172bab4 | 59.9 | 68.0 | 81.7 | 88.9 |
+| rt_frame_end's window, rows' palettes kept (9.2) | 918c7e0 | 60.0 | 68.0 | 82.1 | 89.4 |
+| the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | (this) | 59.7 | 67.9 | 81.0 | 88.3 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -1044,13 +1046,83 @@ in the called code must still return into the right view.
   stage 2 2P 89.4 (59.9, 68.0, 81.7, 88.9 before: the copies of the rows,
   rt_pal_ok, the records' copy of a full build); the bench's VERIFY intro
   run reaches the title menu at 1308 frames (1318).
-* **Next** (not done): the rain's frame end (tpl_vscroll ~10 lines,
-  tpl_apply_obj ~5, the frame end's prologue ~7) under ~35 lines, so that
-  late_flush sends every picture; the NES NMI handler's prologue through
-  the runtime (the box scenes' queue: 26 lines for two palette strings and
-  four empty strings, fq_put's palette loop ~270 master cycles a byte, and
-  rt_ppu_write_2000/2006 for every entry; rt_read_pads ~3400 master cycles
-  a call). Stage 2 2P: the bands as HDMA values without records at all,
+* **The rain at a picture a frame** (U). The rain's frame end (from line
+  214, after its last IRQ at 211) ended at 243-250 and the late flush's
+  estimate (bytes at 128 a line, + 6 lines) put the transfers past line
+  261 by a line or two; in the other frames its rows' palettes ran into
+  the window's NES NMI handler (line 255). Then the next frame end found
+  the picture still waiting (frame_ready) and was left out: a new picture
+  every other frame. Measured per part with the instruction trace (scratch
+  U/fetr.py: the routines between rt_frame_end's entry and late_flush, by
+  line): prologue 3 lines, tpl_check 2.5, tpl_vscroll 5.4, tpl_apply_obj
+  5 + assign_obj 1.8, the rows' scan 4.3, four row_palettes 8.7 (a
+  vertical scroll's new rows: the attribute rows are written whole), the
+  rows' queue 1.3. Changed (all generic, none of it the rain's):
+  * **late_flush's estimate** (vblank.asm): the queue's bytes at 8 master
+    cycles (bytes >> 7 less bytes >> 9, a line of 170), half a line per
+    entry, 3 lines for the rest and one of margin, against bytes / 128 + 6.
+    The tests' rt_vblank_maxline <= 261 and no overruns hold.
+  * **The rows' scan** skips 8 clean rows at once (it went bit by bit
+    within a word: 4.3 lines for 60 rows).
+  * **tpl_apply_obj** copies the template's n_obj sets only (it copied 32
+    bytes with long loads: 2 lines), and the template keeps the OBJ sets'
+    images its OBSEL entries have (`TPL_OBJIMG`, stored by tpl_done and by
+    the entries' pass): when assign_obj gives the same images (most
+    frames) the entries are not written again (2.6 lines for 5 entries).
+  * **colours** converts the palette bytes that changed only
+    (`rt_pal_chg`, a byte per palette RAM byte set by pal_write, fq_put's
+    palette strings and its single bytes), by pairs: a frame that changes
+    one colour (the backdrop's flashes) converts two instead of 32 (3.7
+    lines). The transfer stays the whole palette (160 bytes of DMA).
+  * **A row's palettes by attribute column** (`rt_pal_col`, ppu.asm,
+    `mark_row_col`; vblank.asm `take_cols`, `row_palettes_cols`): an
+    attribute byte that changes marks its four rows with its column's bit;
+    a row whose palettes were right gets only those columns computed again
+    (a row already to compute whole stays whole; screen loads clear the
+    columns: whole rows). fq_put's attribute strings mark the columns of
+    the bytes that changed (a column more in a string of two attribute
+    rows). The rain's rows are new rows written whole (all eight columns),
+    so this does not help there; it does where a single attribute byte
+    changes.
+  * **The palettes in the idle time** (`rt_pal_idle`, vblank.asm, from
+    nmi_body after the NES NMI handler when the frame's IRQs are still to
+    come): the dirty rows' palettes are computed then, a row at a time
+    (pal_ahead, under SEI) while the next IRQ's NES line (rt_irq_line) is
+    at least PAL_ROOM (5) lines below the beam's, not in the frame end's
+    window (fe_win), so the frame end finds them done (rt_pal_ok). That
+    time came from the game's idle loop (it stirs the random number there:
+    the plain build's numbers change with any timing change, as before).
+  The plain build (scratch U/flips.py): 1176 new pictures in the 1250
+  frames from frame 60 to frame 1310 (1139 before, counted the same way);
+  every rain frame
+  has its picture; the frames without one are the screen loads (the
+  picture off), the chains of full builds after them (".|.|.|", item 2
+  below) and the title's. The title menu at frame 1308 as before; the
+  drift per logic frame as before (lagdrift: 59, 60, 61; the box scene's
+  +1 moves between scenes with the timing: it is the post-load vblank, see
+  below). VERIFY pictures (introcmp) 1208 of 1210, stagecmp 1947 / 1818,
+  as at 918c7e0.
+* **Checked** (U): the backdrop's flashes and other palette-only frames
+  build no picture: the 44 full builds of the intro (TLOG 15) are the
+  screen loads' four each; the palette is not in a template's signature.
+  Stage plays, VERIFY NES against VERIFY SNES, per logic frame the
+  emulated frame (scratch U/stagedrift.py, from power-on): stage 1 +66
+  and stage 2 +64 at the end (of which 62 at the start, the boot), stage
+  2 2P +49 (the NES lags more there), stage 3 +273: the SNES lags about
+  14 frames per 100 logic frames in stage 3 (bench: lag 11.7%, lag-free
+  90.7%, work per logic frame 100.9%), 280 at 918c7e0. Stage 3's lag is
+  timing, not the CPU's total (the lag-free figure is under 91): left.
+* **Next** (not done): the chains of full builds after a screen load
+  (T's (a) and (b): the other buffer's template copied, the start's mask
+  and CHR as partial paths); the post-load vblank (60 rows, about 3840
+  bytes, so rt_vblank runs about 28 lines and the NES NMI handler starts
+  at line 2: the box scenes' +1 comes from there, at 917 or at 1029
+  depending on the timing; in a forced blank the rows could go at once);
+  the NES NMI handler's prologue through the runtime (the box scenes'
+  queue: 26 lines for two palette strings and four empty strings, fq_put's
+  palette loop ~270 master cycles a byte, and rt_ppu_write_2000/2006 for
+  every entry; rt_read_pads ~3400 master cycles a call). Stage 3's lag
+  (above). Stage 2 2P: the bands as HDMA values without records at all,
   the sprite call setup (`rt_draw_pieces`: the shadow by pair from a
   table, the per-call stores, shadow_done_n), the far calls' remaps. Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an

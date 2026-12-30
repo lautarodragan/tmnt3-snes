@@ -1064,6 +1064,7 @@ TPL_PAT_B  = $A000
 TPL_OBJ_A  = $A400              ; per buffer: count, then offset and set per OBSEL entry
 TPL_OBJ_B  = $A600
 TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
+TPL_OBJIMG = $322               ; (in the signature) the OBJ sets' images its OBSEL entries have
 TPL_SCROLLS = $2FE              ; (in the signature) nonzero: a scroll entry from a record
 TPL_FAST_A = $A800              ; per buffer: its patch list compiled (tpl_compile):
 TPL_FAST_B = $AE00              ;   kind 1 sources (count, then HOFS and record value
@@ -1886,15 +1887,19 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     tax
     lda f:$7E0000,x
     sta n_obj
+    asl
+    asl
+    sta b_tmp                   ; (the sets' bytes: the rest is not read)
     ldy #0
+    bra :++
 :   lda f:$7E0002,x
     sta obj_cfg,y
     inx
     inx
     iny
     iny
-    cpy #32
-    bne :-
+:   cpy b_tmp
+    bcc :--
     lda rt_split_on - 1
     and #$FF00
     beq :+
@@ -1912,6 +1917,19 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     jsr assign_obj
     rep #$20
     .a16
+    ; the sets' images as the entries have them (most frames): nothing to write
+    ldx tpl_sig
+.repeat 4, k
+    lda cfg_slot + 8 + 2 * k
+    cmp f:$7E0000 + TPL_OBJIMG + 2 * k,x
+    bne @images
+.endrepeat
+    rts
+@images:
+.repeat 4, k
+    lda cfg_slot + 8 + 2 * k
+    sta f:$7E0000 + TPL_OBJIMG + 2 * k,x
+.endrepeat
     ldx tpl_obj
     lda f:$7E0000,x
     beq @done
@@ -1988,6 +2006,11 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     iny
     cpy #32
     bne @cfg
+    ldx tpl_sig                 ; (the OBJ sets' images the OBSEL entries got)
+.repeat 4, k
+    lda cfg_slot + 8 + 2 * k
+    sta f:$7E0000 + TPL_OBJIMG + 2 * k,x
+.endrepeat
 :   sep #$20
     .a8
 @out:

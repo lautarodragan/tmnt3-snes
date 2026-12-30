@@ -25,7 +25,7 @@
 .export rt_nmi_depth, rt_nmi_lost
 .export end_pending, nmi_pending, nmi_pend_state, nmi_state_now   ; (for the debugging tools' labels)
 .import vs_nes_t, VS_T_PRE
-.import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump
+.import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump, rt_pal_idle
 .import rt_bank_select, rt_nmi_prologue
 .import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, hud_frame
 .import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
@@ -354,6 +354,7 @@ SOUND_OWED_MAX = 8
     bcc :+
     lda #1                  ; IRQs to come: after the last one (irq.asm), or at the
     sta f:end_pending       ; next NMI
+    jsl rt_pal_idle         ; (meanwhile the dirty rows' palettes, vblank.asm)
     bra @apu
 :   lda f:rt_nmi_depth      ; (the frame end's window lets the next NES NMI
     dec a                   ; handler in: it is not nested in this one)
