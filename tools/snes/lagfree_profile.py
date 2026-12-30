@@ -23,6 +23,9 @@ def main(argv):
     ap.add_argument("play")
     ap.add_argument("--frames", type=int, default=1000)
     ap.add_argument("--top", type=int, default=40)
+    ap.add_argument("--procs", action="store_true",
+                    help="the runtime by proc (macro and local labels folded into theirs)")
+    ap.add_argument("--save", metavar="NPZ", help="keep the per-address work (np.savez)")
     args = ap.parse_args(argv)
     import numpy as np
     from tools.emu import snes
@@ -48,7 +51,11 @@ def main(argv):
     w = np.minimum(ct2 / max(1, n1), ct / max(1, n0)) * avg
     views, _ = read_views()
     rt = profile.runtime_labels()
+    if args.procs:
+        rt = [(a, n) for a, n in rt if "MACRO" not in n and "::" not in n]
     ra = [a for a, _ in rt]
+    if args.save:
+        np.savez_compressed(args.save, w=w)
     prog = profile.program_labels()
     totals = {}
     for pc in np.nonzero(w)[0]:

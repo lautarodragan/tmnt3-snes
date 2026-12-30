@@ -17,7 +17,8 @@ The sites are written as label + offset (the SNES build keeps bank 31's
 code at other addresses but each routine's bytes the same size), each
 entry the return address of the site's JSR (what the runtime sees), the
 delta and the late flag. Plays: "attract" (power-on, no input: the intro,
-the title, the demo) and those of tools/emu/plays.py.
+the title, the demo), "story" (a new game, the story before stage 1, with
+no input) and those of tools/emu/plays.py.
 """
 import argparse
 import collections
@@ -30,8 +31,9 @@ sys.path.insert(0, ROOT)
 from tools.snes.runtime_test import BG_FETCH, H_COPY, effective_line  # noqa: E402
 
 OUT = os.path.join(ROOT, "snes", "irq_sites.inc")
+STORY_FRAMES = 4000         # the game-start story, after the turtle is chosen
 PICTURE_REGS = (0x2000, 0x2001, 0x2005, 0x2006, 0x8001, 0xA000)
-DEFAULT_PLAYS = ["attract", "stage1", "stage2", "stage3", "stage4", "stage5", "stage6",
+DEFAULT_PLAYS = ["attract", "story", "stage1", "stage2", "stage3", "stage4", "stage5", "stage6",
                  "stage7", "stage8", "stage3_2p"]
 
 
@@ -74,6 +76,15 @@ def collect(play, frames, sites):
     c.run = run
     if play == "attract":
         c.run(frames)
+    elif play == "story":
+        # a new game from the title, no input after: the story scenes
+        # (Shredder on the TV, the island lifted: sub_1FF4C6 and others)
+        from tools.emu import game
+        while (c.peek(game.GAME_MODE), c.peek(game.GAME_SUBMODE)) != (2, 3):
+            c.run(1)
+        c.press("start", frames=3, after=200)
+        c.press("start", frames=3, after=10)
+        c.run(STORY_FRAMES)
     else:
         p0 = plays.PLAYS[play]
         p = plays.Play(p0.name, p0.stage, frames, p0.seed, players=p0.players,

@@ -334,3 +334,15 @@ in the called code must still return into the right view.
   order) and stage 3's sprite wave (`irq_parallax_bands`' first split sets
   `sprite_wave_y` before `draw_objects` on the SNES, after it on the
   lag-free NES).
+* **Sound dropouts at the intro's loads** (reported on 03f1e85): the
+  sound driver runs in the NES NMI, which is off while a screen loads, so
+  the music holds its last packet (the SPC700 program sustains it, checked
+  by stalling the packets for 30 frames mid-song); the loads took 12-18
+  frames on the SNES and the hold fell on quiet notes. With the native
+  decoder they take 3-4 frames (the NES: 1-2).
+* **The island scene's line** (reported on 03f1e85): `sub_1FF4C6` (the
+  island lifted out of the sea) was missing from snes/irq_sites.inc, whose
+  plays never reached the game-start story; its R0 write then took effect a
+  line early (SNES line 57 in the sky colour above the TV). tools/snes/
+  irq_sites.py now plays the story too ("story"); tests/test_snes_story.py
+  compares the whole story with the NES picture by picture.

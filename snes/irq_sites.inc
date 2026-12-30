@@ -5,12 +5,12 @@
 ; the effective line - the IRQ's line, and 1 for a late write. A site below
 ; 100% agreement writes at more than one line (a loop in one IRQ).
 ;
-; plays (3000 frames each): attract, stage1, stage2, stage3, stage4, stage5,
-;   stage6, stage7, stage8, stage3_2p
+; plays (3000 frames each): attract, story, stage1, stage2, stage3, stage4,
+;   stage5, stage6, stage7, stage8, stage3_2p
 ;
 ;   site                         register  writes  agree
 
-    .byte 72
+    .byte 77
     .addr irq_status_bar + 24        ; $A000   12840   99.9%
     .byte 2, 0
     .addr irq_status_bar + 47        ; $8001   12840  100.0%
@@ -59,9 +59,9 @@
     .byte 5, 0
     .addr irq_scroll_bands + 126     ; $2005     113  100.0%
     .byte 5, 1
-    .addr irq_line_wave + 38         ; $2005   39420   99.9%
+    .addr irq_line_wave + 38         ; $2005   42294   99.9%
     .byte 2, 0
-    .addr irq_line_wave + 73         ; $2005     320  100.0%
+    .addr irq_line_wave + 73         ; $2005     352  100.0%
     .byte 2, 0
     .addr irq_parallax_bands + 311   ; $2006    2464  100.0%
     .byte 3, 0
@@ -107,37 +107,37 @@
     .byte 2, 1
     .addr irq_nametable_bands + 137  ; $2006     210  100.0%
     .byte 2, 1
-    .addr sub_1FF151 + 16            ; $8001      70  100.0%
+    .addr sub_1FF151 + 16            ; $8001    2980  100.0%
     .byte 2, 0
-    .addr sub_1FF151 + 24            ; $2006      70  100.0%
+    .addr sub_1FF151 + 24            ; $2006    2980  100.0%
     .byte 2, 0
-    .addr sub_1FF151 + 29            ; $2006      70  100.0%
+    .addr sub_1FF151 + 29            ; $2006    2980  100.0%
     .byte 2, 0
-    .addr sub_1FF151 + 37            ; $2005      70  100.0%
+    .addr sub_1FF151 + 37            ; $2005    2980  100.0%
     .byte 2, 0
-    .addr sub_1FF151 + 40            ; $2005      70  100.0%
+    .addr sub_1FF151 + 40            ; $2005    2980  100.0%
     .byte 2, 0
-    .addr irq_story_chr + 35         ; $8001    9085  100.0%
+    .addr irq_story_chr + 35         ; $8001    9980  100.0%
     .byte 2, 0
-    .addr irq_story_chr + 46         ; $8001    9085  100.0%
+    .addr irq_story_chr + 46         ; $8001    9980  100.0%
     .byte 2, 0
-    .addr irq_story_chr + 57         ; $8001    9085  100.0%
+    .addr irq_story_chr + 57         ; $8001    9980  100.0%
     .byte 3, 0
-    .addr irq_story_chr + 67         ; $8001    9085  100.0%
+    .addr irq_story_chr + 67         ; $8001    9980  100.0%
     .byte 3, 0
-    .addr irq_story_chr + 77         ; $8001    9085  100.0%
+    .addr irq_story_chr + 77         ; $8001    9980  100.0%
     .byte 3, 0
-    .addr irq_story_chr + 87         ; $8001   18160  100.0%
+    .addr irq_story_chr + 87         ; $8001   19949  100.0%
     .byte 3, 0
-    .addr irq_story_chr + 114        ; $8001    9075  100.0%
+    .addr irq_story_chr + 114        ; $8001    9969  100.0%
     .byte 2, 0
-    .addr irq_story_chr + 122        ; $8001    9075  100.0%
+    .addr irq_story_chr + 122        ; $8001    9969  100.0%
     .byte 2, 0
-    .addr irq_story_chr + 130        ; $8001    9075   75.4%
+    .addr irq_story_chr + 130        ; $8001    9969   75.4%
     .byte 2, 0
-    .addr irq_story_chr + 137        ; $8001    9075  100.0%
+    .addr irq_story_chr + 137        ; $8001    9969  100.0%
     .byte 3, 0
-    .addr irq_story_chr + 144        ; $8001    9075  100.0%
+    .addr irq_story_chr + 144        ; $8001    9969  100.0%
     .byte 3, 0
     .addr sub_1FF2BA + 33            ; $2006     352  100.0%
     .byte 2, 1
@@ -149,9 +149,19 @@
     .byte 2, 1
     .addr irq_animated_tiles + 56    ; $8001    2537  100.0%
     .byte 2, 0
-    .addr sub_1FF466 + 32            ; $8001    2030  100.0%
+    .addr sub_1FF466 + 32            ; $8001    2249  100.0%
     .byte 2, 0
-    .addr sub_1FF466 + 56            ; $8001    2030  100.0%
+    .addr sub_1FF466 + 56            ; $8001    2249  100.0%
     .byte 2, 0
-    .addr irq_font_below + 21        ; $8001    1973  100.0%
+    .addr sub_1FF4C6 + 35            ; $2006     434   91.0%
+    .byte 2, 0
+    .addr sub_1FF4C6 + 38            ; $2006     434  100.0%
+    .byte 2, 1
+    .addr sub_1FF4C6 + 72            ; $8001     434  100.0%
+    .byte 2, 0
+    .addr sub_1FF4C6 + 89            ; $2006     434  100.0%
+    .byte 2, 0
+    .addr sub_1FF4C6 + 92            ; $2006     434  100.0%
+    .byte 2, 0
+    .addr irq_font_below + 21        ; $8001    2108  100.0%
     .byte 2, 0
