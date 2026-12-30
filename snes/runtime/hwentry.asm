@@ -12,7 +12,7 @@
 .import rt_ppu_write_2003, rt_ppu_write_2005, rt_ppu_write_2006, rt_oam_dma
 .import rt_mmc3_select, rt_mmc3_mirror, rt_apu_w01, rt_apu_w05
 
-.export rt_ppu_write_2003_y, rt_ppu_write_2005_x, rt_ppu_write_2006_x, rt_ppu_write_2006_y
+.export rt_ppu_write_2003_y
 .export rt_oam_dma_y, rt_mmc3_select_x, rt_mmc3_select_y, rt_mmc3_mirror_y
 .export rt_apu_w01_y, rt_apu_w05_y
 .export rt_mmc3_irq_C000_y, rt_mmc3_irq_E000_plus_y
@@ -48,9 +48,6 @@
 .endmacro
 
 FROM_Y rt_ppu_write_2003_y, rt_ppu_write_2003
-FROM_X rt_ppu_write_2005_x, rt_ppu_write_2005
-FROM_X rt_ppu_write_2006_x, rt_ppu_write_2006
-FROM_Y rt_ppu_write_2006_y, rt_ppu_write_2006
 FROM_Y rt_oam_dma_y, rt_oam_dma
 FROM_X rt_mmc3_select_x, rt_mmc3_select
 FROM_Y rt_mmc3_select_y, rt_mmc3_select

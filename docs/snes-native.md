@@ -303,7 +303,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | the queue's rows and attribute bytes (9.2) | d507fe8 | 66.8 | 77.1 | 93.8 | 102.5 |
 | PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | d9bda89 | 64.9 | 75.4 | 92.1 | 100.6 |
 | the sprite pair mapped once per draw_objects; leaner remaps, APU stores, sound bank maps, sprite loop (9.2) | bc362d0 | 64.0 | 74.2 | 89.4 | 96.4 |
-| map_bank_pair and pop_bank_pair jump to hw_map_pair (9.2) | (this) | 63.9 | 73.2 | 88.5 | 95.5 |
+| map_bank_pair and pop_bank_pair jump to hw_map_pair (9.2) | 4d3055d | 63.9 | 73.2 | 88.5 | 95.5 |
+| APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | (this) | 59.9 | 68.0 | 81.7 | 88.9 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -859,18 +860,112 @@ in the called code must still return into the right view.
   would both change); a synchronous burst saves little (the SPC700 needs
   ~35-47 of its cycles a chunk, ~700-1000 master cycles, about what the
   asynchronous poll costs the CPU).
-* **Next** (not done): the box scenes' frame end after a screen (a full
-  build, about 100 lines: build_picture, write_entries, set_channel,
-  assign_images) and their prologue (rt_ppu_write_2006/2000 and
-  rt_flush_queue's scan of each string for its $FF before fq_put; the
-  intro's lag is not changed by R's round, whose work is in play: the
-  bench's intro stretch, power-on to the title menu, 1330 SNES frames
-  against the NES's 1246, 6.9% lag); then
-  the APU packets of the written registers only (above), the bands as HDMA
-  values without records (`rt_bands`), `split_rec`, the sprite call setup
-  (`rt_draw_pieces`: the shadow by pair from a table, the per-call stores),
-  bsnes against snes9x at lines 190-191, a stage 2 picture comparison NES
-  against SNES, the right-edge scroll column as an assemble-time option.
-  Q's caveats still to check: the 36-line constant of `rt_vram_screen`'s
-  vblank model on the stage loads, and `fill_run`'s run value in the
-  tilemap's high bytes (a frame with wrong attributes before row_palettes).
+* **The APU packets carry the written registers only** (S; apu.asm,
+  snes/sound/apu.s, snes/sound/README.md; tools/snes/apu_packets.py
+  `wire()`). The 27-byte packet (9 handshakes of 3 bytes) goes out in a
+  *wire form*: the three written masks, bit 7 of the third set when the
+  running, DMC and mute bytes follow (sent when the DMC command is not 0 or
+  the other two changed), then the values of the written registers in
+  register order. The sound program keeps the registers' last values and
+  the running and mute bytes (pkt as before), counts the bytes to come from
+  the masks (a nibble popcount table) and scatters the values. Stage 2's
+  packets are 2-3 transfers (about 5 registers a frame). rt_apu_frame packs
+  the wire form straight into a queue slot (8 slots of 32 bytes: 4 queued
+  and one on its way at most), so neither MVN of the 27 bytes is left;
+  rt_apu_poll sends from the slot (apu_chunk, apu_end: offsets in the
+  queue). The shadow (rt_apu_packet) is as before, and so is what the RT_TEST
+  log records; player.asm (the standalone test) sends the wire form that
+  tools/snes/apu_test.py makes from the recorded packets (with the three
+  bytes always, the mute at byte 5). Stage 2 2P: `rt_apu_poll` 2.9% to 0.8%
+  (18 polls a logic frame to about 6), the queue's copies 0.8% to 0. Sound
+  tests pass; through the intro the packets now reach the sound program
+  about a frame earlier than before (a packet was on its way at nearly
+  every frame end of the boot, its 9 transfers waiting for the runtime's
+  entry points): against Mesen's audio from power-on (4 ms envelopes, 4 s
+  windows, 6-20 s) the SNES's lag went from 64.7-65.4 frames (69.5 at 20 s)
+  to 63.5-64.2 (64.7 at 20 s): less latency and less wander.
+* **rt_bands keeps its headers** (ppu.asm): a frame whose bands start at the
+  same record, band, line and table as the last frame's (`split_epoch`,
+  counted by split_line_common, one more than the last call's: no other
+  record was written in between) writes only the two values of each band;
+  the headers (line, kind) are the last frame's, and the end state (Y,
+  irq_cur, band_last, the next record) is taken from then (`bc_*`).
+  `rt_bands` 4.1% to 2.9%. The records are the same as before byte for byte
+  (the pictures of the old-against-new runs: below).
+* **split_rec** writes the record as two words and hashes inline (no
+  hash_word calls); rt_set_chr and rt_ppu_write_2001 call it only in a
+  split; rt_ppu_write_2000 and 2001 save A only (X and Y are kept by
+  split_rec). 2.4% + 0.7% (hash_word) to 2.1%.
+* **The MMC3 IRQ registers in the game's IRQ handler** (irq.asm,
+  `IRQ_FAST`): $C000/$C001/$E000/$E001 written in the handler (bit 7 of
+  rt_in_irq: the counter is at its line, the timer is set after it) change
+  only the register's state, without IRQ_ENTER/IRQ_LEAVE (about 510 master
+  cycles of 700); outside the handler they go the old way. About 10 of the
+  15 writes a logic frame in stage 2 2P: 2.8% to 1.7%.
+* **PPUSCROLL and PPUADDR from X or Y** (`rt_ppu_write_2005_x`, `_2006_x`,
+  `_2006_y`, ppu.asm): entries of their own into the store's code instead
+  of hwentry.asm's FROM_X/FROM_Y wrappers (a JSL, P and A saved twice).
+* **Pictures** (overclocked VERIFY runs, 1500 logic frames, 4d3055d against
+  this): the visible objects (Y < 224 or > 240; hidden objects keep stale X
+  bytes that depend on which of the three OAM buffers a frame draws into)
+  are the same sequence in stage 1, the attract and the intro; stage 2 2P
+  and stage 5 differ by one picture at the stage's start (logic frames 214
+  and 145: an object shown one emulated frame earlier); stage 3 by 14-17
+  intermediate pictures (the sprite wave of 9.1: draw_objects now often
+  runs before irq_parallax_bands' first split, as on the NES). The pictures
+  differ in the title's three (as at R's round) and stage 3's. Against the
+  NES (lag-free NES and SNES, a picture per logic frame, scratch
+  stagecmp.py): stage 3, 1806 of 3248 NES pictures have an equal SNES one
+  at an offset of -1..4 at 4d3055d (1804 before R's round: R's one-pixel
+  parallax frames are closer to the NES), 1819 now; stage 2, 1943 and 1948.
+  (The rest differ in every build: the NES's eight sprites per line and its
+  flicker, which the SNES does not have.) Intro (introcmp): 1209 of 1210
+  within 0-3 frames (1207 at 4d3055d). The long
+  parity test: the same report (stage 3: 128 frames of sprite wave, as at
+  4d3055d).
+* **Where it stands** (S, stage 2 2P lag-free 88.9%): the shadow sprite loop
+  10.5% (`loop_n` 8.3, `loop_nz` 2.2), its call setup 3.0% and end 0.9%;
+  `hw_map_pair` 4.9% (about 28 calls a logic frame, 24 real switches; the
+  far calls' push/map/pop: far_get_bg_collision, loc_1E84CE,
+  far_update_enemy_common 2 a frame each, nine more once); `rt_vblank` 3.5%
+  (mostly its DMA); `rt_bands` 2.9%; `split_rec` 2.1%; `rt_ppu_write_2006`
+  1.9%; `tpl_apply_obj` 1.6%; game code 34.9%.
+* **The intro** (power-on to the title menu: 1318 SNES frames, 1330 at
+  4d3055d; the NES 1246). Per logic frame, the SNES's emulated frame less
+  the NES's: 59 after the boot (the SNES's later start), 60 from logic frame
+  300 (the rain), then about +2 at each box scene and +6 in the last
+  stretch: 75 at the title menu (87 at 4d3055d). The NES itself lags a
+  frame in some of the box scenes' windows. What costs the frames
+  (TIME_LOG, the tpl_check exits logged): each screen change starts a chain
+  of full builds. The new screen's frame end (rows: all 60 dirty after the
+  load, row_palettes about 2100 master cycles a row) runs 130-170 lines,
+  past the next vblank, so the next NES NMI handler starts 100-115 lines
+  late. Then four frames in a row need a full build, each for a reason of
+  its own: the other buffer's template has the old screen's record count
+  (tpl_check: count), then its img_epoch is older (the first full build
+  assigned images anew), then the frame start's mask or banks differ (the
+  scene fades in); each full build starts at line 214 (after the last IRQ,
+  211) and ends 85-100 lines later, past the vblank (the NMI's transfers run
+  inside it), so the next frame's records are dropped (frame_ready still
+  set) and its NES NMI handler starts at lines 40-60. Making row_palettes
+  free (an experiment, wrong pictures) saves 4 of the 16 frames; the rest
+  is the full builds' chain.
+* **Next** (not done): the intro: a full build that would end past the
+  vblank must not hold the NES NMI handler back. Either the build is
+  deferred (the frame's records and start state kept aside, the NES NMI
+  handler run on time, the build done in the idle time after it, the
+  picture shown a frame later: the objects and CHR banks queued with it) or
+  it gets 2-3 times faster (it is about 30 lines of work: build_picture,
+  write_entries, set_channel, assign_images, tpl_compile, and the vblank's
+  DMA when it runs across the vblank); and the rows after a screen load
+  (their palettes computed in rt_vram_screen's NES time, or the tilemap's
+  high bytes as a plane of their own, the same for two rows); the
+  handler's prologue (rt_ppu_write_2006/2000, rt_flush_queue's scan of
+  each string for its $FF before fq_put). Stage 2 2P: the bands as HDMA
+  values without records at all, the sprite call setup (`rt_draw_pieces`:
+  the shadow by pair from a table, the per-call stores, shadow_done_n),
+  the far calls' remaps. Then bsnes against snes9x at lines 190-191, the
+  right-edge scroll column as an assemble-time option. Q's caveats still
+  to check: the 36-line constant of `rt_vram_screen`'s vblank model on the
+  stage loads, and `fill_run`'s run value in the tilemap's high bytes (a
+  frame with wrong attributes before row_palettes).

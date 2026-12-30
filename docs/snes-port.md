@@ -580,8 +580,10 @@ writes done in the next vblank.
 * **Built in M3 (the SPC700 side; `snes/sound/README.md`).** As planned,
   with these decisions from building it: the 65816 sends a fixed 27-byte
   packet every frame (all 20 registers, which were written, the channels
-  whose length counter runs, a DMC command), so the order of `$4015` and
-  the length loads within a frame is resolved on the 65816 side; the sweep
+  whose length counter runs, a DMC command; since docs/snes-native.md
+  9.2 it goes as a wire form of the written registers only), so the order
+  of `$4015` and the length loads within a frame is resolved on the 65816
+  side; the sweep
   and linear counter are clocked when the packet arrives (two and four
   clocks) instead of by a timer; the DMC samples are five (the driver's
   table has 9 entries: 4 samples in bank 31, one of 4 KB in bank 15, which

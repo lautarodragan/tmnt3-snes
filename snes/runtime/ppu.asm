@@ -22,7 +22,7 @@
 .include "rt.inc"
 
 .export rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
-.export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007, rt_flush_queue
+.export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2005_x, rt_ppu_write_2006_x, rt_ppu_write_2006_y, rt_ppu_write_2007, rt_flush_queue
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
 .ifndef RT_TEST
@@ -191,6 +191,20 @@ band_line:      .res 2
 band_last:      .res 1      ; C at the end
 band_lat_src:   .res 2      ; the table band_lat is a copy of
 band_lat:       .res 14     ; the latches (rt_band_lines)
+; rt_bands' last records, kept for the next frame's: their headers (line,
+; kind) are left in RT_SPLITS and only the values written again, when the
+; frame before wrote them at the same place from the same start
+split_epoch:    .res 2      ; + 1 each time the records start from 0 (split_line_common)
+bc_ok:          .res 1      ; the rest valid
+bc_epoch:       .res 2      ; split_epoch of their frame
+bc_x:           .res 2      ; the first record's offset
+bc_irq0:        .res 2      ; irq_cur, Y and rt_band_lines at the start
+bc_y0:          .res 2
+bc_src:         .res 2
+bc_xend:        .res 2      ; at the end: the next record's offset, Y, irq_cur, band_last
+bc_yend:        .res 2
+bc_irq:         .res 2
+bc_last:        .res 1
 .segment "CODE"
 ; set_chr_banks / set_chr_banks_lag (bank 31) in one call: R0 = $30, R1 =
 ; $32, R2-R5 = the 4 bytes at $34 (A = 0) or $38 (A = 1, the lagged NMI's),
@@ -244,11 +258,15 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     cmp rt_chr,x
     beq @same
     sta rt_chr,x
+    xba
+    lda rt_split_on         ; (no split: no record)
+    beq :+
+    xba
     stx rt_split_val
     sta rt_split_val + 1
     lda #4
     jsr split_rec
-    lda f:bits,x
+:   lda f:bits,x
     ora rt_chr_dirty
     sta rt_chr_dirty
 @same:
@@ -380,6 +398,31 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     asl
     asl
     tax
+    ; the same headers as the last frame's at the same place: only the values
+    lda split_epoch
+    dec a
+    cmp bc_epoch
+    bne @headers
+    lda bc_ok - 1
+    bpl @headers
+    cpx bc_x
+    bne @headers
+    cpy bc_y0
+    bne @headers
+    lda a:irq_cur
+    cmp bc_irq0
+    bne @headers
+    lda rt_band_lines
+    cmp bc_src
+    bne @headers
+    jmp bands_values
+@headers:
+    stx bc_x                ; (kept at the end)
+    sty bc_y0
+    lda a:irq_cur
+    sta bc_irq0
+    lda rt_band_lines
+    sta bc_src
 @band:                      ; Y: the band
     lda a:irq_cur
     clc
@@ -425,6 +468,21 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     lda #1
     sta band_last
 @done:
+    stx bc_xend             ; (for the next frame's)
+    sty bc_yend
+    lda a:irq_cur
+    sta bc_irq
+    lda split_epoch
+    sta bc_epoch
+    sep #$20
+    .a8
+    lda band_last
+    sta bc_last
+    lda #$80
+    sta bc_ok
+    rep #$20
+    .a16
+bands_done:
     txa                     ; (the records kept)
     lsr
     lsr
@@ -521,6 +579,59 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
 :   plp
     sec
     rtl
+
+; the bands' values into the last frame's records (their headers are there:
+; the same lines from the same place), then the end as the last frame's
+; (A 16 bits; X the first record, Y the first band)
+bands_values:
+    .a16
+    phb
+    sep #$20
+    .a8
+    lda #$7E                ; (RT_SPLITS absolute; the low WRAM there too)
+    pha
+    plb
+    rep #$20
+    .a16
+    cpx bc_xend
+    beq @end
+@band:
+    sep #$20
+    .a8
+    lda $03AC,y             ; the nametable bit, over the X scroll
+    and #$01
+    xba
+    lda $039E,y
+    rep #$20
+    .a16
+    sta .loword(RT_SPLITS) + 6,x    ; all new
+    and #$0107
+    ora band_coarse
+    sta .loword(RT_SPLITS) + 2,x    ; the old coarse X
+    lda $039E,y
+    and #$00F8
+    sta band_coarse
+    txa
+    clc
+    adc #8
+    tax
+    iny
+    cpx bc_xend
+    bne @band
+@end:
+    plb
+    lda split_epoch         ; (this frame's now)
+    sta bc_epoch
+    ldy bc_yend
+    lda bc_irq
+    sta a:irq_cur
+    sep #$20
+    .a8
+    lda bc_last
+    sta band_last
+    rep #$20
+    .a16
+    jmp bands_done
 .endproc
 .endif
 
@@ -636,7 +747,13 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
 .endif
 
 .proc rt_ppu_write_2000
-    ENTER
+    php                     ; (A kept; X and Y are not used, but by split_rec, which keeps X)
+    rep #$30
+    .a16
+    .i16
+    pha
+    sep #$20
+    .a8
 .ifndef RT_TEST
     bit rt_ctrl             ; the game's NMIs going off: from this vblank on they
     bpl :+                  ; are lost (rt_vram_screen counts them)
@@ -675,16 +792,29 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
 :   sta rt_inc
     stz rt_inc + 1
     jsr split_hscroll
-    LEAVE
+    rep #$20
+    pla
+    plp
+    rtl
 .endproc
 
 .proc rt_ppu_write_2001
-    ENTER
+    php                     ; (A, X and Y kept)
+    sep #$20
+    .a8
     sta rt_mask
+    pha
+    lda rt_split_on
+    beq :+
+    lda 1,s
     sta rt_split_val
+    rep #$10
+    .i16
     lda #3
     jsr split_rec
-    LEAVE
+:   pla
+    plp
+    rtl
 .endproc
 
 .proc rt_ppu_write_2003     ; OAMADDR: the game always writes 0 before its DMA
@@ -701,6 +831,7 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     pha
     sep #$20
     .a8
+val:
     sta rt_val
     lda rt_w
     bne @second
@@ -785,12 +916,24 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     bra @out
 .endproc
 
+; a store of X through rt_ppu_write_2005 (the stubs' sta PPU..,x; A kept)
+.proc rt_ppu_write_2005_x
+    php
+    rep #$20
+    pha
+    sep #$20
+    .a8
+    txa
+    jmp rt_ppu_write_2005::val
+.endproc
+
 .proc rt_ppu_write_2006
     php                     ; (A kept; X and Y are used only for a record)
     rep #$20
     pha
     sep #$20
     .a8
+val:
     sta rt_val
     lda f:apu_chunk         ; (APU_POLL)
     ora f:apu_queued
@@ -849,6 +992,28 @@ band_lat:       .res 14     ; the latches (rt_band_lines)
     pla
     plp
     rtl
+.endproc
+
+; a store of X through rt_ppu_write_2006 (the stubs' sta PPU..,x; A kept)
+.proc rt_ppu_write_2006_x
+    php
+    rep #$20
+    pha
+    sep #$20
+    .a8
+    txa
+    jmp rt_ppu_write_2006::val
+.endproc
+
+; a store of Y through rt_ppu_write_2006 (the stubs' sta PPU..,y; A kept)
+.proc rt_ppu_write_2006_y
+    php
+    rep #$20
+    pha
+    sep #$20
+    .a8
+    tya
+    jmp rt_ppu_write_2006::val
 .endproc
 
 ; PPUDATA: a nametable tile (most writes: whole screens are loaded so) in a
@@ -2617,6 +2782,13 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     ldx #0
     stx rt_split_count
     stx rt_split_hash
+.ifndef RT_TEST
+    rep #$20
+    .a16
+    inc split_epoch         ; (rt_bands)
+    sep #$20
+    .a8
+.endif
     lda rt_t
     sta rt_split_start
     lda rt_t + 1
@@ -2699,44 +2871,45 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     .i16
     pha
     lda rt_split_on
-    beq :+
+    beq @out
     lda hud_frame
-    bne :+
+    bne @out
     lda rt_split_cur        ; below the SNES picture (NES line 230 on): no scroll
     cmp #230                ; or CHR record (nothing to draw; the mask and the
-    bcc :++                 ; mirroring are kept)
+    bcc @rec                ; mirroring are kept)
     lda 1,s
     cmp #3
-    beq :++
+    beq @rec
     cmp #5
-    beq :++
-:   pla
+    beq @rec
+@out:
+    pla
     rts
-:   phx
+@rec:
+    phx
     rep #$20
     .a16
     lda rt_split_count
     cmp #512
     bcs @full
+    inc rt_split_count
     asl
     asl
     tax
-    inc rt_split_count
+    lda rt_split_val
+    sta f:RT_SPLITS + 2,x
     sep #$20
     .a8
     lda rt_split_cur
-    sta f:RT_SPLITS,x
+    xba
     lda 3,s                 ; the kind
-    sta f:RT_SPLITS + 1,x
-    lda rt_split_val
-    sta f:RT_SPLITS + 2,x
-    lda rt_split_val + 1
-    sta f:RT_SPLITS + 3,x
-    ; the shape's hash (split.inc, tpl_check): the key as tpl_rec_key makes
-    ; it (kind 2 without fine X), the value but for kinds 1 and 6 (patched)
+    xba
     rep #$20
     .a16
-    lda f:RT_SPLITS,x
+    sta f:RT_SPLITS,x       ; line, kind
+    ; the shape's hash (split.inc, tpl_check; hash_word inline): the key as
+    ; tpl_rec_key makes it (kind 2 without fine X), the value but for kinds
+    ; 1 and 6 (patched)
     pha
     and #$0700
     cmp #$0200
@@ -2744,17 +2917,23 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda 1,s
     and #$8FFF
     sta 1,s
-:   pla
-    jsr hash_word
-    and #$0700
-    cmp #$0100
+    lda #$0200
+:   tax                     ; (X: the kind)
+    lda rt_split_hash
+    asl
+    adc #0
+    clc
+    adc 1,s
+    cpx #$0100
     beq :+
-    cmp #$0600
+    cpx #$0600
     beq :+
-    lda rt_split_val
-    jsr hash_word
-:   sep #$20
-    .a8
+    asl
+    adc #0
+    clc
+    adc rt_split_val
+:   sta rt_split_hash
+    pla
 @full:
     sep #$20
     .a8

@@ -237,7 +237,29 @@ zero_byte: .byte 0
     rtl
 .endmacro
 
+; In the game's IRQ handler (most of these writes) the counter is at its line
+; already and the timer is set after it: only the register's state changes,
+; without the full entry (IRQ_FAST: P and A8 pushed, the slow way restores
+; them first)
+.macro IRQ_FAST slow
+    php
+    sep #$20
+    .a8
+    pha
+    lda f:rt_in_irq
+    bpl slow
+.endmacro
+
 .proc rt_mmc3_irq_C000
+    IRQ_FAST @slow
+    lda 1,s
+    sta f:rt_irq_latch
+    pla
+    plp
+    rtl
+@slow:
+    pla
+    plp
     IRQ_ENTER
     pha
     bit rt_in_irq           ; (in the handler the counter is at its line already)
@@ -253,6 +275,17 @@ zero_byte: .byte 0
 .endproc
 
 .proc rt_mmc3_irq_C001
+    IRQ_FAST @slow
+    lda #1
+    sta f:rt_irq_reload
+    lda #0
+    sta f:irq_cnt
+    pla
+    plp
+    rtl
+@slow:
+    pla
+    plp
     IRQ_ENTER
     bit rt_in_irq           ; (in the handler the counter is at its line already)
     bmi :+
@@ -268,6 +301,15 @@ zero_byte: .byte 0
 .endproc
 
 .proc rt_mmc3_irq_E000
+    IRQ_FAST @slow
+    lda #0
+    sta f:rt_irq_enabled
+    pla
+    plp
+    rtl
+@slow:
+    pla
+    plp
     IRQ_ENTER
     bit rt_in_irq           ; (in the handler the counter is at its line already)
     bmi :+
@@ -281,6 +323,15 @@ zero_byte: .byte 0
 .endproc
 
 .proc rt_mmc3_irq_E001
+    IRQ_FAST @slow
+    lda #1
+    sta f:rt_irq_enabled
+    pla
+    plp
+    rtl
+@slow:
+    pla
+    plp
     IRQ_ENTER
     bit rt_in_irq           ; (in the handler the counter is at its line already)
     bmi :+
