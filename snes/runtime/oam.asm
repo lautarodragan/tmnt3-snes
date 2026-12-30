@@ -27,7 +27,10 @@
 
 .export rt_oam_dma, rt_oam_init, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .export rt_draw_pieces, rt_draw_oam_pieces, rt_hide_rest, rt_hide_to_end
-.import rt_ctrl, rt_spr_pair, rt_pair_bank
+.import rt_ctrl, rt_spr_pair, rt_pair_bank, rt_view_bank, rt_bank_select, rt_prg
+.ifndef RT_TEST
+.export rt_draw_objects
+.endif
 
 .segment "BSS"
 rt_oam_dirty:   .res 1
@@ -758,6 +761,8 @@ nd_end:     .res 2
 .proc rt_draw_pieces
     .a8
     .i8
+::draw_pieces_gen:            ; (from the native draw_objects, below)
+::draw_pieces_p2:
     bit ZP_1F
     bmi @slow               ; (clipped: never during play)
     sta a:dp_var
@@ -930,6 +935,629 @@ shadow_full:                ; (zp_0B: the pieces left, this one included)
     plb
     sec
     rtl
+
+;
+; --- the native draw_objects (RUNTIME2) ----------------------------------------
+; src/bank_1E.asm's draw_objects (the SNES build, snes_draw_objects, unless
+; zp_5D is set: never during play) calls rt_draw_objects for all of its work
+; but the end (spr_pair_flush, rt_hide_rest): sort_draw_order, the four top
+; slots, the two passes over draw_order, the linked slots, every RAM write
+; of the NES code in the same order (draw_order's marks, zp_08-zp_1F, the
+; loops' counters). Per object draw_metasprite's work (obj_draw): the pointer
+; table and its pair (rt_spr_pair, mapped at the end as the SNES build of
+; draw_metasprite leaves it), then, when the sprites are 8x16, the object is
+; not clipped and not player 2's, every piece is drawn and there are no
+; more pieces than sprites left (the tables of
+; tools/snes/sprites.py: TABLE_BANK, by mirrored, table and sprite number),
+; the pieces unrolled from their bank in the SNES's own form (X | Y less the
+; first line, then tile | attributes; a bank with bit 6 of the tiles set for
+; zp_1D bit 6), nothing to check or count per piece;
+; anything else through rt_draw_pieces' general code (draw_pieces_gen). The
+; game's zero page as the NES leaves it: zp_09 less zp_1E, zp_0B 0, zp_0C
+; less the pieces, zp_1B 4 on per piece, zp_10/11 the pointer.
+;
+; The 64 sprites used up (the NES's draw_metasprite returns to its caller's
+; caller): in the top slots or draw_order's passes rt_draw_objects returns
+; with C set (draw_objects is over: spr_pair_flush only); in the linked
+; slots' loops that loop ends, its pair is mapped (spr_pair_flush, here:
+; nat_flush) and the other loop and draw_objects' end go on, as on the NES.
+NAT_BANK = $80 + 23             ; (sprites.py: NATIVE_FIRST, NATIVES: A n, A h, B n, B h)
+NAT_Z40  = 5                    ; (sprites.py: the same with bit 6 of the tiles set, Z40_FIRST)
+TAB_BANK = $C0 + 27             ; (sprites.py: TABLE_BANK)
+TAB_YF   = TAB_BANK << 16
+TAB_YL   = TAB_YF + $0800
+TAB_XF   = TAB_YF + $1000
+TAB_XL   = TAB_YF + $1800
+TAB_N    = TAB_YF + $2000
+TAB_NB   = TAB_YF + $2800
+TAB_PTR  = TAB_YF + $8000
+FAST_MAX = 22                   ; (sprites.py: NATIVE_MAX)
+
+; the game's RAM (src/ram.inc)
+G_FLAGS  = $0400                ; obj_flags
+G_SPRITE = $041E                ; obj_sprite
+G_ATTR   = $043C                ; obj_attr
+G_SET    = $045A                ; obj_sprite_set
+G_X      = $0478                ; obj_x
+G_Y      = $0496                ; obj_y
+G_Z      = $04B4                ; obj_z
+G_RESUME = $0661                ; enemy_resume_anim (+6: draw_objects' X offsets of slots 2-9)
+G_WAVE   = $078D                ; sprite_wave_y
+G_ORDER  = $00B0                ; draw_order (draw_order - 1: area_y_min)
+G_FRAME  = $23                  ; frame_counter
+G_SEL    = $E9                  ; bank_select_copy
+ZP_0D = $0D
+ZP_18 = $18
+ZP_19 = $19
+ZP_1A = $1A
+
+.segment "BSS"
+nf_z:       .res 1              ; zp_09 less zp_1E
+nf_n:       .res 2              ; the pieces (the high byte 0)
+nf_base:    .res 2              ; zp_0A | (zp_09 less zp_1E) << 8
+nf_jmp:     .res 2              ; the first piece's code (piece n - 1)
+nf_t:       .res 2              ; the tables' index: m * $4000 + t * $100 + j
+nf_ok:      .res 1              ; 8x16 sprites (PPUCTRL)
+sc_n:       .res 1              ; the last sort: its count - 1 (0: none), slots found,
+sc_slot:    .res 16             ; result and equal neighbours (sc_eq + i: the
+sc_out:     .res 16             ; result's i and i + 1)
+sc_eq:      .res 16
+
+.ifndef RT_TEST
+.segment "CODE2"
+
+; JSL from snes_draw_objects (bank 30): A, index 8 bits, D = 0, the data bank
+; the view. C set: the 64 sprites used up in the top slots or draw_order
+.proc rt_draw_objects
+    .a8
+    .i8
+    phb
+    lda f:rt_ctrl
+    and #CTRL_SPR16
+    sta a:nf_ok
+    lda #1                  ; (nat_begin from 0, as the first object's draw or
+    sta a:oam_native        ; rt_hide_rest does it: draw_objects writes the
+    sta a:w_dirty           ; buffer from 0)
+    stz a:w_fresh
+    jsr sort_order
+    lda #$3F
+    sta ZP_0C
+    lda #$00
+    sta ZP_1B
+    lda #$03
+    sta ZP_19
+@loop:
+    ldy ZP_19
+    lda G_SPRITE+26,y
+    beq @next
+    lda G_FLAGS+26,y
+    bmi @next
+    sta ZP_1D
+    lda G_Y+26,y
+    sta ZP_09
+    lda G_Z+26,y
+    sec
+    sbc G_WAVE
+    sta ZP_1E
+    lda G_ATTR+26,y
+    sta ZP_08
+    lda G_X+26,y
+    sta ZP_0A
+    lda G_SET+26,y
+    sta ZP_1F
+    lda G_SPRITE+26,y
+    jsr obj_draw
+    bcs full
+@next:
+    dec ZP_19
+    bpl @loop
+    lda ZP_18
+    bne order
+    jmp linked
+::full:
+    plb
+    lda a:rt_view_bank      ; (the view of the last map: the data bank and the
+    sta 3,s                 ; return's bank)
+    pha
+    plb
+    sec
+    rtl
+.endproc
+
+.proc order
+    lda G_FRAME
+    ror a
+    ror a
+    ror a
+    and #$40
+    sta ZP_1A
+    ldx #$00
+    stx ZP_0D
+@slot_loop:
+    ldy G_ORDER,x
+    lda G_X,y
+    cpy #$02
+    bcc @parity
+    cpy #$0A
+    bcs @parity
+    adc G_RESUME+6,y
+    sta ZP_0A
+    ror a
+    eor G_RESUME+6,y
+    bmi @next_slot
+    lda ZP_0A
+    and #$40
+    cmp ZP_1A
+    bne @next_slot
+    beq @draw
+@parity:
+    sta ZP_0A
+    and #$40
+    cmp ZP_1A
+    bne @next_slot
+@draw:
+    ror G_ORDER,x
+    jsr slot_vars
+    dey
+    bne @others
+    jsr obj_draw_p2
+    bcc @next_slot
+    jmp full
+@others:
+    jsr obj_draw
+    bcc @next_slot
+    jmp full
+@next_slot:
+    inc ZP_0D
+    ldx ZP_0D
+    cpx ZP_18
+    bcc @slot_loop
+    ldx #$00
+    stx ZP_0D
+@second_pass:
+    ldy G_ORDER,x
+    bmi @next2
+    lda G_X,y
+    cpy #$02
+    bcc @set_x
+    cpy #$0A
+    bcs @set_x
+    adc G_RESUME+6,y
+    sta ZP_0A
+    ror a
+    eor G_RESUME+6,y
+    bmi @next2
+    bpl @draw2
+@set_x:
+    sta ZP_0A
+@draw2:
+    jsr slot_vars
+    dey
+    bne @others2
+    jsr obj_draw_p2
+    bcc @next2
+    jmp full
+@others2:
+    jsr obj_draw
+    bcc @next2
+    jmp full
+@next2:
+    inc ZP_0D
+    ldx ZP_0D
+    cpx ZP_18
+    bcc @second_pass
+.endproc
+    ; (on)
+.proc linked
+    lda G_FRAME
+    and #$01
+    beq @even_first
+    jsr linked_odd
+    jsr linked_even
+    bra @end
+@even_first:
+    jsr linked_even
+    jsr linked_odd
+@end:
+    plb
+    lda a:rt_view_bank      ; (the view of the last map: the data bank and the
+    sta 3,s                 ; return's bank)
+    pha
+    plb
+    clc
+    rtl
+.endproc
+
+; draw_order's slot Y: zp_09, zp_1E, zp_08, zp_1D, zp_1F; A = obj_sprite
+.proc slot_vars
+    lda G_Y,y
+    sta ZP_09
+    lda G_Z,y
+    sec
+    sbc G_WAVE
+    sta ZP_1E
+    lda G_ATTR,y
+    sta ZP_08
+    lda G_FLAGS,y
+    sta ZP_1D
+    lda G_SET,y
+    sta ZP_1F
+    lda G_SPRITE,y
+    rts
+.endproc
+
+; draw_linked_slots_odd and _even: slots 25, 23 ... 17 or 24, 22 ... 16
+.proc linked_odd
+    lda #$09
+    bra linked_loop
+.endproc
+.proc linked_even
+    lda #$08
+.endproc
+.proc linked_loop
+    sta ZP_19
+@loop:
+    ldy ZP_19
+    lda G_SPRITE+16,y
+    beq @next
+    lda G_FLAGS+16,y
+    bmi @next
+    sta ZP_1D
+    lda G_Y+16,y
+    sta ZP_09
+    lda G_Z+16,y
+    sec
+    sbc G_WAVE
+    sta ZP_1E
+    lda G_ATTR+16,y
+    sta ZP_08
+    lda G_X+16,y
+    sta ZP_0A
+    lda G_SET+16,y
+    sta ZP_1F
+    lda G_SPRITE+16,y
+    jsr obj_draw
+    bcs nat_flush           ; (the 64 sprites: this loop ends, its pair mapped)
+@next:
+    dec ZP_19
+    dec ZP_19
+    bpl @loop
+    rts
+.endproc
+
+; spr_pair_flush (src/bank_1E.asm): the pair left in rt_spr_pair mapped
+; (map_bank_pair: hw_map_pair's stores, the view first), rt_spr_pair 0.
+; The data bank and the return's bank follow rt_view_bank at the end
+.proc nat_flush
+    lda a:rt_spr_pair
+    beq @none
+    stz a:rt_spr_pair
+    tay
+    lda a:rt_pair_bank,y
+    sta a:rt_view_bank
+    lda #$46
+    sta G_SEL
+    sta a:rt_bank_select
+    sty a:rt_prg + 1
+    iny
+    sty a:rt_prg
+@none:
+    rts
+.endproc
+
+; draw_player2_metasprite: set 0's tables, the pair $10/$11, then the
+; general loop's player 2 variant
+.proc obj_draw_p2
+    asl a
+    tax                     ; (X: the number * 2, as the NES leaves it)
+    lda #0
+    rol a                   ; t: 0 or 1 (the second half)
+    xba
+    txa
+    rep #$30
+    .a16
+    .i16
+    tax
+    lda f:TAB_PTR,x
+    sta ZP_10
+    sep #$30
+    .a8
+    .i8
+    lda #$30                ; PAIR_NUMBER(bank_number_10)
+    sta a:rt_spr_pair
+    lda #1
+    jsl draw_pieces_p2
+    rts
+.endproc
+
+; draw_metasprite, A = the sprite number (A, index 8 bits). C set: the 64
+; sprites used up
+.proc obj_draw
+    .a8
+    .i8
+    asl a
+    sta a:nf_t              ; j: the number * 2
+    lda #0
+    rol a                   ; (the second half)
+    ldx ZP_1F
+    ora f:set_t,x           ; t = set * 2 + the half
+    tax
+    lda f:pair_of_t,x
+    sta a:rt_spr_pair       ; (mapped at the end: spr_pair_flush)
+    txa
+    bit ZP_08
+    bvc :+
+    ora #$40                ; (mirrored: m = 1)
+:   sta a:nf_t + 1
+    rep #$30
+    .a16
+    .i16
+    ldx a:nf_t
+    lda f:TAB_PTR,x
+    sta ZP_10
+    sep #$20
+    .a8
+    ; the fast loop's conditions
+    lda a:nf_ok             ; (8x16 sprites)
+    beq @gen
+    lda ZP_1F               ; (clipped)
+    bmi @gen
+    lda ZP_09
+    sec
+    sbc ZP_1E
+    sta a:nf_z
+    sec
+    sbc f:TAB_YF,x
+    cmp f:TAB_YL,x
+    bcs @gen
+    lda ZP_0A
+    sec
+    sbc f:TAB_XF,x
+    cmp f:TAB_XL,x
+    bcs @gen
+    lda ZP_0C
+    bmi @gen
+    cmp f:TAB_N,x
+    bcs fast
+@gen:
+    sep #$30
+    .i8
+    lda #0
+    jsl draw_pieces_gen
+    rts
+.endproc
+
+; (obj_draw) every piece drawn: X = the tables' index (16 bits), A 8 bits
+.proc fast
+    .a8
+    .i16
+    lda f:TAB_N,x
+    sta a:nf_n
+    lda ZP_1D               ; the pieces' bank (bit 6 of zp_1D: the tiles with
+    asl a                   ; bit 6 set, 5 banks on)
+    asl a
+    lda f:TAB_NB,x
+    bcc :+
+    adc #NAT_Z40 - 1
+:   pha
+    lda #0
+    xba
+    lda ZP_08
+    tax
+    lda a:oam_attr_low,x    ; the object's flips (the general loop's nd_k)
+    eor #$20
+    sta a:nd_k + 1
+    stz a:nd_k              ; (others use nd_k as they like)
+    plb                     ; the data bank: the pieces
+    lda a:nf_z
+    sta ZP_09
+    stz ZP_0B
+    ldy ZP_10
+    rep #$21
+    .a16
+    lda ZP_1B
+    and #$00FF
+    asl
+    adc a:w_base
+    adc #.loword(RT_OAM)
+    pha                     ; (the objects)
+    lda ZP_09               ; zp_09 | zp_0A << 8
+    xba
+    sta a:nf_base
+    lda a:nf_n
+    and #$00FF
+    asl
+    tax
+    lda f:fast_entry - 2,x
+    sta a:nf_jmp
+    plx
+    jmp (nf_jmp)
+.endproc
+
+; set * 2 by zp_1F (bit 7 aside; sets above 3: set 0, as the NES's compares)
+set_t:
+.repeat 256, i
+    .if (i & $7F) < 4
+        .byte (i & $7F) * 2
+    .else
+        .byte 0
+    .endif
+.endrepeat
+; the pair by t: $30 (sets 0, 1: PAIR_NUMBER(bank_number_10)), $32 (sets 2, 3)
+pair_of_t:
+    .byte $30, $30, $30, $30, $32, $32, $32, $32
+
+.macro FAST_PIECE i
+    .local flip, next
+    lda a:4 * i + 1,y           ; X | Y
+    clc
+    adc a:nf_base
+    sta f:OBJ_BANK + 8 * i,x
+    clc
+    adc #$0800
+    sta f:OBJ_BANK + 8 * i + 4,x
+    lda a:4 * i + 3,y           ; tile | attributes
+    eor a:nd_k
+    bmi flip
+    sta f:OBJ_BANK + 8 * i + 2,x
+    inc a
+    sta f:OBJ_BANK + 8 * i + 6,x
+    bra next
+flip:
+    sta f:OBJ_BANK + 8 * i + 6,x
+    inc a
+    sta f:OBJ_BANK + 8 * i + 2,x
+next:
+.endmacro
+
+fast_entry:                     ; (n pieces: from piece n - 1 down)
+.repeat FAST_MAX, n
+    .word .loword(.ident(.sprintf("fast_p%d", n)))
+.endrepeat
+.repeat FAST_MAX, k
+    .ident(.sprintf("fast_p%d", FAST_MAX - 1 - k)):
+    FAST_PIECE (FAST_MAX - 1 - k)
+.endrepeat
+fast_done:
+    .a16
+    .i16
+    sep #$30
+    .a8
+    .i8
+    lda a:nf_n
+    asl
+    asl
+    clc
+    adc ZP_1B
+    sta ZP_1B
+    lda ZP_0C
+    sec
+    sbc a:nf_n
+    sta ZP_0C
+    clc
+    rts
+
+; sort_draw_order (src/bank_1E.asm), its own code: draw_order = the slots
+; 0-15 with a sprite and not hidden, sorted by obj_y (a bubble sort that
+; swaps equal ones too: the passes decide their order, so they are kept as
+; they are; neither a copy of the keys nor 16-bit entries made it faster).
+; Its result is a function of the slots found, in their order, and of the
+; outcomes of the comparisons between their obj_y: when the slots are the
+; last sort's and the last result is still in order with the same equal
+; neighbours (then every comparison comes out as it did), the last result
+; is copied (zp_18, zp_19 and zp_1A as the sort leaves them)
+.proc sort_order
+    .a8
+    .i8
+    ldy #$00
+    ldx #$0F
+@loop:
+    lda G_SPRITE,x
+    beq @next
+    lda G_FLAGS,x
+    bmi @next
+    stx G_ORDER,y
+    iny
+@next:
+    dex
+    bpl @loop
+    sty ZP_18
+    dey
+    sty ZP_19
+    beq @return             ; (fewer than 2: nothing to sort)
+    bmi @return
+    cpy a:sc_n              ; (count - 1)
+    bne @sort
+@cmp:
+    lda G_ORDER,y
+    cmp a:sc_slot,y
+    bne @sort
+    dey
+    bpl @cmp
+    ldy ZP_19               ; the last result: still in order, the same equal ones
+    dey
+@check:
+    ldx a:sc_out + 1,y
+    lda G_Y,x
+    ldx a:sc_out,y
+    cmp G_Y,x               ; (C: the one after is not above it)
+    beq @eq
+    bcs @sort
+    lda a:sc_eq,y
+    bne @sort
+    dey
+    bpl @check
+    bra @hit
+@eq:
+    lda a:sc_eq,y
+    beq @sort
+    dey
+    bpl @check
+@hit:
+    ldy ZP_19
+    sty ZP_1A
+:   lda a:sc_out,y
+    sta G_ORDER,y
+    dey
+    bpl :-
+    stz ZP_19
+@return:
+    rts
+@sort:
+    ldy ZP_19
+    sty a:sc_n
+:   lda G_ORDER,y
+    sta a:sc_slot,y
+    dey
+    bpl :-
+    ldx #$00
+    stx ZP_1A
+@loop2:
+    ldx ZP_18
+    dex
+@loop3:
+    ldy G_ORDER,x
+    lda G_Y,y
+    ldy G_ORDER - 1,x
+    cmp G_Y,y
+    bcc @next2
+    ldy G_ORDER,x
+    lda G_ORDER - 1,x
+    sta G_ORDER,x
+    sty G_ORDER - 1,x
+@next2:
+    dex
+    cpx ZP_1A
+    bne @loop3
+    inc ZP_1A
+    dec ZP_19
+    bne @loop2
+    ldy ZP_1A               ; (count - 1) the result, and which neighbours are equal
+    lda G_ORDER,y
+    sta a:sc_out,y
+    dey
+@save:
+    lda G_ORDER,y
+    sta a:sc_out,y
+    tax
+    lda G_Y,x
+    ldx G_ORDER + 1,y
+    cmp G_Y,x
+    beq @save_eq
+    lda #0
+    sta a:sc_eq,y
+    dey
+    bpl @save
+    rts
+@save_eq:
+    lda #1
+    sta a:sc_eq,y
+    dey
+    bpl @save
+    rts
+.endproc
+.segment "CODE"
+.endif
 
 ; draw_metasprite_oam's loop (bank 12): the pieces at (zp_10) from NES offset
 ; zp_0C, no clipping; zp_0C = the offset after them

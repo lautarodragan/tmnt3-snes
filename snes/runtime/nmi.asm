@@ -123,6 +123,8 @@ SOUND_OWED_MAX = 8
     beq @later
     cmp #$7E
     beq @later
+    cmp #$DF                ; (RUNTIME2: the native draw_objects, oam.asm)
+    beq @later
     lda rt_in_irq           ; the game's IRQ handler: the NES NMI handler waits for
     bmi @later              ; it too (on the NES the IRQs are long done by the vblank)
     lda rt_bank_select      ; hw_sound_bank's map (bank 31, bit 7): an NMI handler that

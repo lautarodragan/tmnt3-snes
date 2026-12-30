@@ -93,11 +93,13 @@ SPIN = 2
 
 def dma_starts():
     """The runtime's DMA starts (STA MDMAEN, $8D $0B $42) as profiler
-    indices: the runtime runs in bank $C0 (snes/snes.cfg). Only executed
+    indices: the runtime runs in banks $C0 and $DF (snes/snes.cfg). Only executed
     ones count, so a match in data does no harm."""
     import re
     code = open(os.path.join(ROOT, "build", "snes", "runtime.bin"), "rb").read()
-    return [0xC00000 + m.start() for m in re.finditer(b"\x8d\x0b\x42", code)]
+    # (RUNTIME at $C0:0000, VIEWTAIL, then RUNTIME2 at $DF:0000)
+    return [0xC00000 + m.start() if m.start() < 0x8100 else 0xDF0000 + m.start() - 0x8100
+            for m in re.finditer(b"\x8d\x0b\x42", code)]
 
 
 def labels():

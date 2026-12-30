@@ -7,8 +7,9 @@ than TOLERANCE frames. A SNES that lags less than the NES (stage 2 in two
 players: the NES lags there) passes; one that loses vblanks the NES does not
 lose drifts (stage2_wave: stage 2's surfing waves, where the NES lags a
 third of its frames, from 1850 logic frames into the play, bench.SKIP; stage 3 lost 14 frames per 100 logic frames before the frame
-end's window ran the next NES NMI handler during a full build:
-docs/snes-native.md 9.2).
+end's window ran the next NES NMI handler during a full build; stage 3 in
+two players drifted +13 in its last 300 logic frames until the native
+draw_objects: docs/snes-native.md 9.2).
 
     python3 -m pytest tests/test_snes_drift.py
     SNES_DRIFT_PLAYS="stage4 stage5" python3 -m pytest tests/test_snes_drift.py
@@ -23,7 +24,7 @@ PLAYS = os.environ.get("SNES_DRIFT_PLAYS", "stage1 stage2 stage2_2p stage2_wave 
 FRAMES = 1500
 BOOT = 300          # the logic frame the offset is taken at (after the boot)
 TOLERANCE = 3       # frames (stage 1: +2 at the story's loads)
-KNOWN = {"stage3_2p": "stage 3 in two players: its last 150 logic frames 107% of a frame lag-free (9.2)"}
+KNOWN = {}          # play: the reason it is an expected failure (strict: it fails once it passes)
 
 
 @pytest.fixture(scope="module")

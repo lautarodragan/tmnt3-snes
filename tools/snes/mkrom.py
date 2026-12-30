@@ -12,13 +12,15 @@ Inputs:
              the same sources.
   --views    snes/views.txt (tools/snes/views.py): view i is (A, C).
   --runtime  ld65's output for snes/snes.cfg: RUNTIME (32 KB, $C0:0000)
-             followed by VIEWTAIL (256 bytes, $FF00-$FFFF of bank 31).
+             followed by VIEWTAIL (256 bytes, $FF00-$FFFF of bank 31) and
+             RUNTIME2 (32 KB, $DF:0000: more of the runtime's code, the
+             lower half of bank $DF).
 
 Layout: SNES bank $80+i ($C0+i) is 64 KB of ROM at offset i * $10000. Its
 upper half ($80+i:8000-FFFF) is view i: bank 30, bank A, bank C, bank 31
 with VIEWTAIL laid over it. Its lower half ($C0+i:0000-7FFF) is runtime
 space: bank $C0's is RUNTIME, those of $C1 and up the runtime's data
-(--layout: build/snes/layout.json, tools/snes/layout.py). The ROM is
+(--layout: build/snes/layout.json, tools/snes/layout.py), $DF's RUNTIME2. The ROM is
 padded with $FF to a power of two.
 
 VIEWTAIL's $FF bytes keep bank 31's; any other byte replaces it, and may
@@ -29,7 +31,8 @@ ROM size ($FFD7) and checksum ($FFDC-$FFDF) are set here, the same in
 every view.
 
 --sprites puts the metasprite shadows of the native sprite loop in the
-upper halves of banks 17 and up (tools/snes/sprites.py).
+upper halves of banks 17 and up, and the native draw_objects' tables in a
+whole bank (tools/snes/sprites.py).
 
 --map writes a listing: ROM offset and SNES address of every view and bank.
 """
@@ -46,6 +49,7 @@ BANK = 0x2000
 TAIL = 0xFF00               # VIEWTAIL's CPU address
 RESET_VECTOR = (0xFFFC, 0xFFFD)
 RUNTIME_SIZE = 0x8000
+RUNTIME2_BANK = 0x1F        # (snes/snes.cfg: RUNTIME2 at $DF:0000)
 
 
 def load_prg(path):
@@ -73,16 +77,18 @@ def overlay_tail(bank31, tail):
 
 
 def build(banks, views, runtime, layout_items=None, shadows=()):
-    if len(runtime) != RUNTIME_SIZE + 0x100:
-        raise SystemExit("runtime: %d bytes, %d expected (snes/snes.cfg)" % (len(runtime), RUNTIME_SIZE + 0x100))
-    tail = runtime[RUNTIME_SIZE:]
+    if len(runtime) != 2 * RUNTIME_SIZE + 0x100:
+        raise SystemExit("runtime: %d bytes, %d expected (snes/snes.cfg)" % (len(runtime), 2 * RUNTIME_SIZE + 0x100))
+    tail = runtime[RUNTIME_SIZE:RUNTIME_SIZE + 0x100]
+    runtime2 = runtime[RUNTIME_SIZE + 0x100:]
     b31 = overlay_tail(banks[31], tail)
-    nbanks = max([1, len(views)] + [b + 1 for b, _ in shadows])
+    nbanks = max([RUNTIME2_BANK + 1, len(views)] + [b + 1 for b, _ in shadows])
     size = 0x10000
     while size < nbanks * 0x10000:
         size *= 2
     rom = bytearray(b"\xFF" * size)
     rom[0:RUNTIME_SIZE] = runtime[:RUNTIME_SIZE]
+    rom[RUNTIME2_BANK * 0x10000:RUNTIME2_BANK * 0x10000 + RUNTIME_SIZE] = runtime2
     # ROM size in the header: 2^n KB
     kb, n = size // 1024, 0
     while (1 << n) < kb:
@@ -98,6 +104,8 @@ def build(banks, views, runtime, layout_items=None, shadows=()):
         for it in layout_items:
             if it["offset"] & 0xFFFF >= 0x8000 or it["offset"] < 0x10000:
                 raise SystemExit("layout data outside the lower halves of banks $C1 and up")
+            if it["offset"] >> 16 == RUNTIME2_BANK:
+                raise SystemExit("layout data in RUNTIME2's bank")
         layout.place_all(rom, layout_items)
         kb, n = size // 1024, 0
         while (1 << n) < kb:
@@ -108,7 +116,12 @@ def build(banks, views, runtime, layout_items=None, shadows=()):
         for w, data in enumerate((banks[30], banks[a], banks[c], b31)):
             rom[base + w * BANK:base + (w + 1) * BANK] = data
     for b, data in shadows:
-        rom[b * 0x10000 + 0x8000:(b + 1) * 0x10000] = data
+        if len(data) == 0x10000:            # (a whole bank: its lower half must be free)
+            if b * 0x10000 < max([0] + [it["offset"] + it["size"] for it in layout_items or []]):
+                raise SystemExit("bank $%02X: the runtime's data is there" % b)
+            rom[b * 0x10000:(b + 1) * 0x10000] = data
+        else:
+            rom[b * 0x10000 + 0x8000:(b + 1) * 0x10000] = data
     total = sum(rom) & 0xFFFF
     for i in range(len(views)):
         at = i * 0x10000 + 0xFFDC

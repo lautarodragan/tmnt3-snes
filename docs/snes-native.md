@@ -182,7 +182,8 @@ runtime converts it (14% of a frame in stage 2 2P, plus 10% in
 
 Today: views (one SNES bank per regular pair, bank 30 and 31 in every
 view); a remap is a view switch (`hw_map_pair`, 10% of a frame in stage 2
-2P: 32 remaps per game frame, 22 of them real switches).
+2P: 32 remaps per game frame, 22 of them real switches; about 450 master
+cycles a call since AA's round, 9.2).
 
 **Plan.** The far calls go through few routines: `push_bank_pair` (9
 callers), `map_bank_pair` (9), `pop_bank_pair` (9), the `far_*` veneers of
@@ -1442,6 +1443,110 @@ in the called code must still return into the right view.
   under 100% needs about 40 points at the peaks: the sprite path (per
   piece about 30 instructions in loop_n) and the far calls (47 remaps a
   frame in stage 3 2P, about 590 master cycles each) are where the time is.
+* **The native draw_objects** (AA; snes/runtime/oam.asm `rt_draw_objects`,
+  tools/snes/sprites.py, src/bank_1E.asm `snes_draw_objects`). Measured in
+  a wave (W/lfwin.py, logic frames 1966-2000 of stage2_wave, the idle loop
+  left out): the sprite path was 28.7% of a frame (draw_objects 2.9,
+  sort_draw_order 3.6, draw_metasprite 1.8, rt_draw_pieces' setup 5.5,
+  `loop_n` 12.7 at about 750 master cycles a piece, shadow_done 1.6, about
+  14 objects and 60 pieces a logic frame). Now draw_objects' `jsr
+  sort_draw_order` calls snes_draw_objects, which (unless zp_5D is set: set
+  0 at $A000 only, never during play; then the NES code) calls
+  rt_draw_objects for everything up to draw_objects' end (spr_pair_flush,
+  rt_hide_rest, still the game's): sort_draw_order, the top slots, both
+  passes over draw_order, the linked slots, each a transcript of the NES
+  code with every RAM write in its order (draw_order's marks, zp_08-zp_1F,
+  the counters). Per object (`obj_draw`, draw_metasprite's work): the set's
+  pointer table and pair from tables, zp_10/11 and rt_spr_pair set as the
+  SNES draw_metasprite sets them; then, for 8x16 sprites, not clipped, not
+  player 2, every piece drawn and no more pieces than sprites left (zp_0C),
+  the pieces are written by an unrolled loop entered by the count (Duff's
+  device: piece i to the objects 8 i bytes on, nothing checked or counted
+  per piece, about 380 master cycles a piece), anything else goes through
+  rt_draw_pieces' general code as before. The data, built by sprites.py:
+  * the pieces in the SNES's own form, at the metasprite's own CPU address
+    (a metasprite's bytes are its own: no byte is read in two roles), in
+    banks $97-$9A (view A or B, mirrored or not) and $9C-$9F (the same with
+    bit 6 of the tiles set, for zp_1D bit 6): per piece the word X | Y << 8
+    that the loop adds zp_0A | zp_09 << 8 to (Y less 5, the SNES's first
+    line, and less 1 when X is negative: the carry out of X that every
+    drawn piece with a negative offset has), then tile | attributes;
+  * one 64 KB bank, $DB (TABLE_BANK, the whole of ROM bank 27), indexed by
+    mirrored, table (set * 2 + the half) and sprite number * 2, all of what
+    draw_metasprite reads or decides per object: the pointer (set 2's low
+    table at ptrs_metasprites_2 - 2), the count, the pieces' bank, and the
+    ranges of zp_09 (mod 256) and zp_0A for which every piece is drawn
+    (zeros for a pointer that is no metasprite: never fast).
+  The 64 sprites used up: in the top slots and the passes rt_draw_objects
+  returns with C set and snes_draw_objects ends as draw_metasprite's early
+  return did (spr_pair_flush); in a linked loop that loop ends and its pair
+  is mapped (`nat_flush`, hw_map_pair's stores), as on the NES. At the
+  end the data bank and the JSL's return bank are rt_view_bank (a map in
+  the loops changes the view). RUNTIME2 counts as the runtime for rt_nmi
+  (an NMI there waits, as in bank $C0).
+  * **sort_draw_order**: its bubble sort swaps equal entries too, so the
+    order of equal obj_y depends on the passes (no stable sort or insertion
+    order reproduces it: checked against random inputs); the transcript is
+    as fast as the NES code (a copy of the keys or 16-bit entries made it
+    slower: half the comparisons swap). But the result is a function of the
+    slots found, in their order, and of the comparisons' outcomes: when the
+    slots are the last sort's and the last result is still in descending
+    order with the same equal neighbours, every comparison comes out as it
+    did, and the last result is copied (sc_n, sc_slot, sc_out, sc_eq).
+  * nat_begin's flags (oam_native, w_dirty, w_fresh) once per call: the
+    buffer is drawn from 0, as the first object's draw or rt_hide_rest
+    would set them.
+  * **RUNTIME2** (snes/snes.cfg, tools/snes/mkrom.py): the runtime's bank
+    $C0 had 600 bytes left; a second code area, segment CODE2, is the lower
+    half of bank $DF (ROM offset $1F0000; runtime.bin is RUNTIME, VIEWTAIL,
+    then RUNTIME2; bench.dma_starts and profile.runtime_labels know it).
+    The ROM stays 2048 KB (banks 23-31 were free).
+  OAM: the same sequence as before in every frame of every stretch of the
+  old-against-new runs (O/oamcmp, imgcmp: stage 1, 2 2P, 3, 3 2P, 5, the
+  attract and the intro), but stage 5, where one more intermediate picture
+  is shown (timing).
+* **hw_map_pair without the NMI hold** (src/bank_1F.asm). The view
+  (rt_view_bank) is written first, in one store, then R7/R6 (rt_prg): an
+  interrupt returns into rt_view_bank with the data bank on it
+  (VIEW_RETURN) and runs its handler there, so from that store on it sees
+  the new view, before it the old one (this code is in bank 31, the same
+  in every view); the NES NMI handler of a lagging frame, the only one
+  that comes inside the game's logic, reads BANK_NUMBER_A000 of that view
+  and maps it again at its end (update_sound_lagged), leaving rt_prg as the
+  view says, and the stores after it write the same values. So no PHP/SEI
+  and no bit 7 in rt_bank_select (hw_sound_bank keeps its own); the view
+  comes from a 256-entry rt_pair_bank by R7 (no AND); bank_select_copy is
+  written before rt_bank_select (an IRQ handler writes the copy back to the
+  select). push_bank_pair jumps to `hw_push_pair` (the push in bank 31, then
+  hw_map_pair; B is used as a scratch register there). About 450 master
+  cycles a call (from 600): in a wave 59 calls a logic frame, 9.9% to
+  7.6%, and the push 1.3% to 1.2%. Tried in thought and left: a far call
+  through the runtime with inline parameters (the target and the pair after
+  a JSR in the veneer, the pop as the callee's return address) saves the
+  veneer's own steps only (about 200 master cycles a call, 1.5 points in a
+  wave), and the view switch itself (the PB change for the RTS) and the
+  NES-visible bookkeeping (bank_stack, rt_prg, bank_select_copy) are most
+  of what is left: 40% of the far calls in a wave are dispatch_enemy and
+  update_enemy_common from bank 1 to bank 2/3 and back, two round trips per
+  enemy with nothing in between that a lazy view could skip (the caller's
+  code is in the pair window).
+* **Where it stands** (AA): bench lag-free, intro 57.1 (the same),
+  attract 65.0 to 62.3, stage 2 76.8 to 73.0, stage 2 2P 84.1 to 79.3,
+  stage 3 67.7 to 66.3, stage 3 2P 81.7 to 79.6, stage2_wave (450 logic
+  frames) 86.3 to 81.0. In the wave's window (W/lfwin.py, 1966-2000) 115.2% to
+  106.1%; per logic frame over the stretch (V/lfdist.py) the peak from
+  143.4% to 136.2%, the highest 10-frame mean from 128 to 115,
+  frames above 100%: 153 of 449 to 1150, above 110%: 113 to 45.
+  Stage 3 2P's burst (logic frames 1300-1500 of its stretch, lfwin) 105.7%
+  to 100.6%. The drift test's stage 3 2P passes now (at most +3, its
+  tolerance, at logic frame 3082 before the sort's cache; W/sdrift.py +1
+  at 3200 where it was +14, bsnes the same): no longer an expected failure. The waves are still
+  above 100% at their peaks: of the 106.1% in the window, the sprite path
+  is now about 21 (obj_draw and its fast part 7.7, the pieces 6, the NES
+  loops' transcript 3.7, the sort 2.8 before the comparisons' cache), the
+  far calls about 9.6, the runtime's PPU, IRQ and vblank work about 25 and
+  the game's own logic (banks 1, 3, $0E ...) about 35; what is left at the
+  peaks grows with the enemies' count in the game's own code.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1452,14 +1557,15 @@ in the called code must still return into the right view.
   queue: 26 lines for two palette strings and four empty strings, fq_put's
   palette loop ~270 master cycles a byte, and rt_ppu_write_2000/2006 for
   every entry). Stage 3 in two players
-  (now 107% lag-free in its last part, above: the far calls' remaps, the
-  sprite calls' setup, the slow template list's kinds 2 and 6 (tpl_hx: a
+  (about 101% lag-free in its burst since AA's round: the far calls' remaps
+  (6%), the slow template list's kinds 2 and 6 (tpl_hx: a
   scan back per kind 6 entry, about 1700 master cycles an entry: compiled
   as the kind 1 entries are), split_rec for rt_set_chr's records, the band
   lines' moves as a patch of the line counts (the full builds left: 0.05 a
-  frame, about 30% of a frame each)). Stage 2 2P: the bands as HDMA values without records at all,
-  the sprite call setup (`rt_draw_pieces`: the shadow by pair from a
-  table, the per-call stores, shadow_done_n), the far calls' remaps. Then
+  frame, about 30% of a frame each)). Stage 2 2P and the waves: the bands
+  as HDMA values without records at all, the native draw_objects' per-object
+  part (about 2100 master cycles an object: obj_draw, fast, fast_done), the
+  far calls' remaps, the game's own enemy logic (banks 1 and 3). Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an
   assemble-time option.
 
