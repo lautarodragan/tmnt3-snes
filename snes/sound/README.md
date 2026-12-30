@@ -101,10 +101,11 @@ music and the play's sound effects), snes9x against Mesen:
 
 ## Remaining work
 
-* The 65816 side: the `apu_*` macros in `src/hw.inc` keep the shadow
-  (`apu_packets.py` in 65816), the runtime uploads `apu.bin` at start-up
-  and sends the packet once per vblank after the sound driver has run
-  (also on lagged frames, where `update_sound_lagged` runs).
+* The 65816 side (done: snes/runtime/apu.asm): the `apu_*` macros in
+  `src/hw.inc` keep the shadow (`apu_packets.py` in 65816), the runtime
+  uploads `apu.bin` at start-up, and each run of the sound driver
+  (`update_sound`, `update_sound_lagged`) ends a packet, queued and sent a
+  chunk at a time (docs/snes-native.md 9.1, "Sound driver runs").
 * Listening tests by a person (`out/sound/stage2_nes.wav` against
   `stage2_snes.wav`, and the per-voice files from `--solo`); the other
   stages' music and every sound effect id.

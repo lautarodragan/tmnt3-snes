@@ -199,8 +199,32 @@ what goes away is the switching cost. The sound driver's partial switches
 ## 6. Sound
 
 Unchanged: the driver runs on the 65816 and the SPC700 player gets one
-packet per frame, sent a chunk at a time while the frame goes on (no
-waiting on the SPC).
+packet per run of the driver, sent a chunk at a time while the frame goes
+on (no waiting on the SPC; 9.1, "Sound driver runs").
+
+**Backlog milestone: the sound driver on the SPC700.** Port the game's 6502
+sound driver (bank 26, `sound_frame` and `sound_start`, shared with
+Tournament Fighters) and its music data (banks 27-29 and 15) to the
+SPC700, which then runs it on its own timer: the music never freezes
+during loads or lag, an improvement over the NES, so behind an option (the
+default stays the NES's behaviour, holds included). It also takes the
+driver and the packets off the 65816, about 5-8% of a frame (sound_frame,
+the APU shadow stores, rt_apu_frame and the polls). The 65816 would send
+only the sound starts and the pause/fade commands. Open questions:
+
+* ARAM: the sound program, its tables and the DMC samples take about
+  37 KB of the 64 KB; the driver (bank 26's code, rewritten for the SPC700) and
+  the music and effect data (up to four 8 KB banks, not all used: measure with
+  the CDL) must fit beside them, or the data be streamed per song.
+* Whether the game logic reads sound-driver state (`sound_channel_id`,
+  `fade_out_steps`, `sound_call_busy`, the RAM at $0100-$01A0) that would
+  then have to be mirrored back to the 65816 in step: find the reads
+  outside bank 26 with the CDL's readers before starting.
+* The RNG and the parity tests: the driver's RAM is part of the RAM the
+  parity test compares; it would be excluded or mirrored.
+
+Escalation rule (the user's): if audio parity through the 65816 path
+starts to cost significant effort, this milestone moves up in priority.
 
 ## 7. The IRQ replay, handler by handler
 
@@ -351,6 +375,65 @@ in the called code must still return into the right view.
   by stalling the packets for 30 frames mid-song); the loads took 12-18
   frames on the SNES and the hold fell on quiet notes. With the native
   decoder they take 3-4 frames (the NES: 1-2).
+* **Sound driver runs** (reported on 04001eb: the intro's notes held or
+  cut short, extra silences, the last three hits at 16.3-16.9 s off time).
+  The music holds for each vblank without a run of the driver
+  (sound_frame), so the port must run it in the same vblanks as the NES:
+  every one except those with the game's NMIs off. tools/snes/sound_ticks.py
+  counts the runs per vblank on both machines from power-on, lined up by the
+  sound starts. At a7a0c29 the SNES had missed 51 vblanks more than the NES
+  by the end of the intro (17 in its first scene, then 3-4 per screen
+  load), and between the last hits 19, 19 and 25 frames against the NES's
+  16, 16 and 24. Four SNES-only causes, each fixed:
+  * an NMI that comes while one already waits for the runtime (a long
+    rt_frame_end after a screen load) stands for a vblank whose NES NMI
+    handler never runs;
+  * an NMI in update_sound's sound_frame (the NES NMI handler starts late in
+    the SNES frame, after the runtime's frame end and a slow PPU queue
+    flush): nmi_lagged's update_sound_lagged sees `sound_call_busy` and
+    skips;
+  * a vblank in the NES NMI handler's own start, with its NMIs off from its
+    first PPUCTRL write to set_scroll's (`rt_nmi_prologue`): the NES is
+    never that slow there;
+  * a deferred NMI ran the NES NMI handler if the game's NMIs were on when
+    it ran, not at its vblank (now `nmi_pend_state`: an NMI held back past
+    its vblank is lost, as on the NES).
+
+  Each of the first three owes a run (`rt_sound_owed`, nmi.asm), done right
+  after the next run (`sound_frames`, bank 31), as a lagging NES frame would
+  have done it in its vblank. And the packets: rt_apu_frame was called once
+  per NES NMI handler, at its end, so the run of a lagging frame's
+  nmi_lagged and the frame's own went out as one packet (two frames of
+  writes merged, a key-on or a volume step lost) and the next packet was
+  empty. Now each run of the driver ends its packet (`sound_frames`), the
+  packets wait in a queue of 4 (apu.asm) and go out one at a time as the
+  sound program takes them; the NMI (rt_apu_pump) and the runtime's entry
+  points (APU_POLL) move them on.
+
+  Result (tests/test_snes_sound.py, the intro and the game-start story):
+  through the intro the vblanks without a run differ from the NES's by at
+  most 2 at any sound start (the NES misses one at each of its two-screen
+  loads, the SNES at some of them none, at others two), the hits 16, 16, 24
+  frames apart as on the NES; in the story at most one vblank more per
+  sound start. The audio from power-on, against Mesen's, keeps one lag
+  (80-83 frames, the SNES's later boot) through 16.6 s; at a7a0c29 it
+  drifted from 1.38 to 1.58 s and back.
+
+  Left: (1) the two-screen loads with the NMIs off take 2-3 SNES frames
+  against the NES's 1-2 (`rt_vram_screen`'s decode, 0.7-1.2 frames per
+  screen against 127-177 NES lines; the tilemap rows then take more), one
+  more missed vblank per load in the story; matching the NES exactly would
+  need the NES's time for each load (its cycles per RLE command) or loads
+  well under a frame. (2) The plain build lags in the intro (its first
+  scene, frames 490-860 from power-on: one logic frame in two; the NES none),
+  so the SNES reaches the title menu ~370 frames later; the music is not
+  affected (it runs per vblank), the picture's timing is. The cause is the
+  frame's phase: the NES NMI handler starts 5-60 lines after the vblank,
+  behind the runtime's frame end, and its update_sound 90 lines later
+  (flush_ppu_queue and set_scroll through the runtime), so an 85-90% frame
+  overruns. (3) The packets reach the sound program 100-150 lines after
+  the vblank, ±25 lines (the NES: 16 lines, ±3); an owed run's packet
+  follows its predecessor within the frame.
 * **The island scene's line** (reported on 03f1e85): `sub_1FF4C6` (the
   island lifted out of the sea) was missing from snes/irq_sites.inc, whose
   plays never reached the game-start story; its R0 write then took effect a

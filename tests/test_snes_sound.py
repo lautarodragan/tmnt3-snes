@@ -94,3 +94,35 @@ def test_sounds_like_the_nes(standalone):
     for voice in ("pulse1", "pulse2", "triangle"):
         p = C.pitch_errors(C.load("%s_snes_%s.wav" % (out, voice)), exp, voice)
         assert p and p["median_cents"] < 5 and p["peak_held"] > 0.9, (voice, p)
+
+
+STORY_SOUND = 0xBB          # the first sound of the story after the title menu
+
+
+def test_driver_runs_per_vblank_match_the_nes(rom, core):
+    """The sound driver runs once per vblank on both machines except where
+    the game's NMIs are off (tools/snes/sound_ticks.py): from power-on,
+    through the intro and, after Start at the title menu, the story before
+    stage 1. Lined up by the sound starts: through the intro the vblanks
+    without a run since the intro's music differ by at most 2 (screen loads
+    that cover one vblank more or less than on the NES); in the story, by at
+    most one more between two sound starts (each start follows a screen load;
+    the SNES port's two-screen loads take 2-3 frames against the NES's 1-2,
+    docs/snes-native.md 9.1). At a7a0c29 the intro alone had lost 51 more."""
+    from tools.emu import snes
+    from tools.snes import sound_ticks
+    if not os.path.exists(snes.SNES9X):
+        pytest.skip("no snes9x core (make snes-cores)")
+    sfc = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
+    if not os.path.exists(sfc):
+        pytest.skip("no SNES build (make snes)")
+    frames = 4000
+    rows = sound_ticks.compare(sound_ticks.record_nes(frames, rom, story=True),
+                               sound_ticks.record_snes(frames, sfc, story=True))
+    story = next(i for i, r in enumerate(rows) if r[0] == STORY_SOUND)
+    assert story > 40 and len(rows) - story > 20
+    intro = [r[4] - r[3] for r in rows[:story]]
+    assert max(map(abs, intro)) <= 2, intro
+    steps = [(rows[i][0], rows[i][2], (rows[i][4] - rows[i][3]) - (rows[i - 1][4] - rows[i - 1][3]))
+             for i in range(story + 1, len(rows))]
+    assert all(-1 <= d <= 1 for _, _, d in steps), [s for s in steps if not -1 <= s[2] <= 1]

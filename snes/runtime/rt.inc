@@ -161,9 +161,10 @@ back:
 :
 .endmacro
 
-; the sound packet's next chunk, if one is on its way (apu.asm rt_apu_poll):
-; at the runtime's frequent entry points. Keeps everything
-.global rt_apu_poll, apu_chunk
+; the sound packet's next chunk, if one is on its way, or the next queued
+; packet (apu.asm rt_apu_poll): at the runtime's frequent entry points.
+; Keeps everything
+.global rt_apu_poll, apu_chunk, apu_queued
 .macro APU_POLL
 .ifndef RT_TEST
     .local skip
@@ -171,6 +172,7 @@ back:
     sep #$20
     pha
     lda f:apu_chunk
+    ora f:apu_queued
     beq skip
     jsl rt_apu_poll
 skip:

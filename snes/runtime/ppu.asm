@@ -32,9 +32,11 @@
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank
 .import rt_chr_bg
+.export rt_nmi_prologue
 
 .segment "BSS"
 rt_ctrl:        .res 1
+rt_nmi_prologue: .res 1     ; in the NES NMI handler before it turns its NMIs back on (nmi.asm)
 rt_mask:        .res 1
 rt_vbl:         .res 1      ; bit 7: the vblank flag PPUSTATUS returns (set by rt_vblank)
 rt_w:           .res 1      ; the write toggle
@@ -610,6 +612,10 @@ band_last:      .res 1      ; C at the end
 .proc rt_ppu_write_2000
     ENTER
     sta rt_ctrl
+    cmp #$80
+    bcc :+
+    stz rt_nmi_prologue     ; (nmi.asm: the NES NMI handler's NMIs back on)
+:
     rep #$20
     .a16
     and #$0003              ; nametable bits -> t bits 10-11

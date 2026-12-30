@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""The sound driver's runs per vblank, NES against the SNES port, from
+power-on through the intro and the story (no input).
+
+    python3 -m tools.snes.sound_ticks [--frames 2400] [--story] [--sfc build/tmnt3-snes.sfc]
+
+The game's sound driver (sound_frame, bank 26) runs once per vblank on the
+NES, from nmi_handler or from its lagging path nmi_lagged; only a vblank
+with the game's NMIs off (a screen drawn with rendering off) has no run.
+Each missing run holds the music for a frame, so the SNES port must miss
+the same ones (docs/snes-native.md 9.1, "Sound driver runs").
+
+A run is a write of 0 to sound_channel ($011B) by sound_frame (its first
+channel); its address is the most common one among those writes. The two
+machines are lined up by the sound starts (writes to sound_new_id, $0120):
+the game logic and the music start the same sounds in the same order on
+both. For each start, `lost` is the vblanks without a run since the intro's
+music started (sound $A9) on that machine.
+"""
+import argparse
+import collections
+import ctypes
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+
+SOUND_CHANNEL = 0x011B
+SOUND_NEW_ID = 0x0120
+INTRO_MUSIC = 0xA9
+
+
+def _nes_watch(rom):
+    from tools.emu import retro
+    from tools.emu.rom import rom_path
+    c = retro.Console(rom_path(rom))
+    c.watch(SOUND_CHANNEL, 1)
+    c.watch(SOUND_NEW_ID, 1)
+
+    def take():
+        return [(pc & 0xFFFF, a, v) for pc, loc, a, v, f, dummy in c.watch_log() if not dummy]
+    return c, take
+
+
+def _snes_watch(sfc, core=None):
+    from tools.emu import snes
+    c = snes.Console(sfc, core=core)
+    L = c.lib
+    L.retro_cdl_watch.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
+    L.retro_cdl_watch_log.restype = ctypes.c_size_t
+    L.retro_cdl_watch_log.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    L.retro_cdl_watch(SOUND_CHANNEL, 1, 1)
+    L.retro_cdl_watch(SOUND_NEW_ID, 1, 1)
+
+    def take():
+        n = L.retro_cdl_watch_log(None, 0)
+        buf = (ctypes.c_uint32 * (4 * n))()
+        L.retro_cdl_watch_log(buf, n)
+        L.retro_cdl_watch_clear()
+        return [(buf[4 * i] & 0xFFFF, buf[4 * i + 1] & 0x1FFFF, buf[4 * i + 2] & 0xFF) for i in range(n)]
+    return c, take
+
+
+def _record(c, take, frames, story):
+    """Per emulated frame from power-on: [(pc, address, value)] of the
+    writes to sound_channel and sound_new_id. story: at the title menu,
+    Start twice (a new game: the story before stage 1), by logic frames as
+    tests/test_snes_story.py does; else no input (the intro, then the
+    attract mode)."""
+    from tools.emu import game, sync
+    out = []
+
+    def on(cc):
+        out.append(take())
+    try:
+        if story:
+            while (c.peek(game.GAME_MODE), c.peek(game.GAME_SUBMODE)) != (2, 3) and len(out) < frames:
+                sync.run_logic(c, 1, on)
+            sync.press_logic(c, "start", frames=3, after=200, on_frame=on)
+            sync.press_logic(c, "start", frames=3, after=10, on_frame=on)
+        while len(out) < frames:
+            c.run(1)
+            on(c)
+    finally:
+        c.close()
+    return out[:frames]
+
+
+def record_nes(frames, rom=None, story=False):
+    """The writes per emulated frame on the NES (Mesen)."""
+    return _record(*_nes_watch(rom), frames, story)
+
+
+def record_snes(frames, sfc, core=None, story=False):
+    """The same on the SNES build (snes9x's WRAM write watch)."""
+    return _record(*_snes_watch(sfc, core), frames, story)
+
+
+def runs(log):
+    """(runs per frame, [(sound id, frame)] of the sound starts)."""
+    pcs = collections.Counter(pc for w in log for pc, a, v in w if a == SOUND_CHANNEL and v == 0)
+    tick = pcs.most_common(1)[0][0]
+    per = [sum(1 for pc, a, v in w if a == SOUND_CHANNEL and v == 0 and pc == tick) for w in log]
+    starts = [(v, f) for f, w in enumerate(log) for pc, a, v in w if a == SOUND_NEW_ID]
+    return per, starts
+
+
+def lost_at_starts(per, starts):
+    """[(sound id, frame, vblanks without a run since the intro's music)]."""
+    first = next((f for i, f in starts if i == INTRO_MUSIC), None)
+    if first is None:
+        return []
+    out = []
+    for i, f in starts:
+        if f >= first:
+            out.append((i, f, (f - first) - sum(per[first:f])))
+    return out
+
+
+def compare(nes_log, snes_log):
+    """[(sound id, NES frame, SNES frame, NES lost, SNES lost)], lined up by
+    the sound starts from the intro's music on."""
+    a = lost_at_starts(*runs(nes_log))
+    b = lost_at_starts(*runs(snes_log))
+    return [(x[0], x[1], y[1], x[2], y[2]) for x, y in zip(a, b) if x[0] == y[0]]
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--frames", type=int, default=2400)
+    ap.add_argument("--sfc", default=os.path.join(ROOT, "build", "tmnt3-snes.sfc"))
+    ap.add_argument("--story", action="store_true", help="start a new game: the story before stage 1")
+    args = ap.parse_args(argv)
+    rows = compare(record_nes(args.frames, story=args.story),
+                   record_snes(args.frames, args.sfc, story=args.story))
+    print("sound  NES frame  SNES frame  lost: NES  SNES  difference")
+    for i, fn, fs, ln, ls in rows:
+        print("  $%02X  %9d  %10d  %9d  %4d  %+d" % (i, fn, fs, ln, ls, ls - ln))
+    print("largest difference: %+d" % max((r[4] - r[3] for r in rows), key=abs, default=0))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -9,8 +9,10 @@
 ;                        a store of A to $4000+n
 ;   rt_apu_x00..rt_apu_x03
 ;                        a store of A to $4000+n+X (the driver's sta SQ1_VOL,x)
-;   rt_apu_frame         once per frame after the sound driver: sends the
-;                        packet and starts the next frame's
+;   rt_apu_frame         after each run of the sound driver (update_sound,
+;                        update_sound_lagged): queues the packet, starts the
+;                        next one
+;   rt_apu_pump          from the NMI: the next queued packet, if it can go
 ;
 ; The shadow is tools/snes/apu_packets.py in 65816: the last value of each
 ; register, which were written this frame, the channels whose length counter
@@ -22,7 +24,7 @@
 
 .include "rt.inc"
 
-.export rt_apu_poll, apu_chunk, rt_apu_upload, rt_apu_frame, rt_apu_mute, rt_apu_packet, rt_apu_frames
+.export rt_apu_poll, rt_apu_pump, apu_chunk, apu_queued, rt_apu_upload, rt_apu_frame, rt_apu_mute, rt_apu_packet, rt_apu_frames
 .export rt_apu_w00, rt_apu_w01, rt_apu_w02, rt_apu_w03, rt_apu_w04, rt_apu_w05
 .export rt_apu_w06, rt_apu_w07, rt_apu_w08, rt_apu_w09, rt_apu_w0a, rt_apu_w0b
 .export rt_apu_w0c, rt_apu_w0d, rt_apu_w0e, rt_apu_w0f, rt_apu_w10, rt_apu_w11
@@ -50,6 +52,10 @@ apu_blocks:     .res 1
 apu_busy:       .res 1
 apu_chunk:      .res 1      ; the next chunk of apu_send to send (0: none on its way)
 apu_send:       .res PACKET
+apu_fifo:       .res 32 * 4      ; the queue (APU_QUEUE packets)
+apu_head:       .res 1
+apu_tail:       .res 1
+apu_queued:     .res 1
 
 .segment "CODE"
 
@@ -198,6 +204,18 @@ rt_apu_x03: APU_X $03
 bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 
 ; --- the packet -----------------------------------------------------------------
+; One packet per run of the sound driver (rt_apu_frame, called by the SNES
+; build's update_sound and update_sound_lagged right after sound_frame), so
+; that each NES frame's writes reach the sound program as one packet, as the
+; sound program's per-packet clocks (sweep, linear counter) expect. The
+; packets wait in a queue of APU_QUEUE (no merging while it has room) and go
+; out one at a time, a chunk at a time while the frame goes on: the first
+; when the sound program is ready, each next one when it has echoed the last
+; (rt_apu_poll, from the runtime's frequent entry points, and rt_apu_pump,
+; from the NMI).
+
+APU_QUEUE = 4               ; packets (32 bytes apart)
+
 ; the first chunk of apu_send (DB $80, 8-bit A, 16-bit X)
 .proc send_chunk0
     .a8
@@ -216,14 +234,73 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     rts
 .endproc
 
-; the next chunk of the packet on its way, if the sound program has echoed
-; the last; called (JSL) by the runtime's entry points while apu_chunk is not
-; 0. Keeps every register and the data bank
+; the oldest queued packet to apu_send and its first chunk, if none is on its
+; way and the sound program is ready (DB $80, 8-bit A, 16-bit X; X, Y not kept)
+.proc start_next
+    .a8
+    .i16
+    lda apu_chunk
+    bne @out
+    lda apu_queued
+    beq @out
+    lda APUIO1              ; the sound program still busy with the last packet
+    cmp #$52
+    bne @out
+    rep #$20
+    .a16
+    lda apu_tail
+    and #$00FF
+    asl
+    asl
+    asl
+    asl
+    asl
+    adc #.loword(apu_fifo)  ; (carry clear: A < $100)
+    tax
+    ldy #.loword(apu_send)
+    lda #PACKET - 1
+    mvn #$7E, #$7E          ; (the runtime's variables: WRAM)
+    sep #$20
+    .a8
+    lda #$80
+    pha
+    plb
+    lda apu_tail
+    inc a
+    and #APU_QUEUE - 1
+    sta apu_tail
+    dec apu_queued
+    jsr send_chunk0
+@out:
+    rts
+.endproc
+
+; the next chunk of the packet on its way, or the next packet of the queue;
+; called (JSL) by the runtime's entry points while apu_chunk or apu_queued is
+; not 0 (APU_POLL). Keeps every register and the data bank
 .proc rt_apu_poll
     php
     sep #$20
     .a8
     pha
+    lda f:apu_chunk
+    bne @chunk
+    lda f:apu_busy          ; (rt_apu_frame interrupted: its queue is not
+    bne @out                ; consistent)
+    rep #$10
+    .i16
+    phx
+    phy
+    phb
+    lda #$80
+    pha
+    plb
+    jsr start_next
+    plb
+    ply
+    plx
+    bra @out
+@chunk:
     lda f:apu_token
     cmp f:APUIO0
     bne @out                ; (not yet)
@@ -264,6 +341,25 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     rtl
 .endproc
 
+; from the NMI: the queue's next packet, if it can go (keeps every register)
+.proc rt_apu_pump
+.ifndef RT_TEST
+    php
+    sep #$20
+    .a8
+    pha
+    lda f:apu_queued
+    beq @out
+    lda f:apu_busy
+    bne @out
+    jsl rt_apu_poll
+@out:
+    pla
+    plp
+.endif
+    rtl
+.endproc
+
 .proc rt_apu_frame
     php
     rep #$30
@@ -277,32 +373,50 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     lda #$80
     pha
     plb
-    lda apu_busy            ; an NMI in the middle of a send (a lagging frame):
-    beq :+                  ; this frame's writes go with the next packet
+    lda apu_busy            ; an NMI in the middle of rt_apu_frame: these
+    beq :+                  ; writes go with the next packet
     jmp @skip
 .ifndef RT_TEST
-:   lda apu_chunk           ; the last packet still on its way: this frame's
-    beq :+                  ; writes go with the next one
+:   lda apu_queued          ; the queue full: these writes go with the next
+    cmp #APU_QUEUE          ; packet
+    bcc :+
     jmp @skip
-.endif
-:   lda APUIO1              ; the sound program still busy with the last packet:
-    cmp #$52                ; this frame's writes go with the next one (no wait)
+.else
+:   lda APUIO1              ; (tests: sent at once, the sound program ready)
+    cmp #$52
     beq :+
     jmp @skip
+.endif
 :   inc apu_busy
     lda rt_apu_mute
     sta rt_apu_packet + 25
     stz rt_apu_packet + 26
 .ifndef RT_TEST
-    ; the packet goes out a chunk at a time while the frame goes on: the
-    ; first now, each next one when the sound program has echoed the last
-    ; (rt_apu_poll, from the runtime's frequent entry points)
-    ldx #PACKET - 1
-:   lda rt_apu_packet,x
-    sta apu_send,x
-    dex
-    bpl :-
-    jsr send_chunk0
+    rep #$20
+    .a16
+    lda apu_head
+    and #$00FF
+    asl
+    asl
+    asl
+    asl
+    asl
+    adc #.loword(apu_fifo)  ; (carry clear: A < $100)
+    tay
+    ldx #.loword(rt_apu_packet)
+    lda #PACKET - 1
+    mvn #$7E, #$7E
+    sep #$20
+    .a8
+    lda #$80
+    pha
+    plb
+    lda apu_head
+    inc a
+    and #APU_QUEUE - 1
+    sta apu_head
+    inc apu_queued
+    jsr start_next
     bra @sent
 .endif
     ldx #0
