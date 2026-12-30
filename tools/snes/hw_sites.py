@@ -155,6 +155,8 @@ def stubs_text(sites):
             return "HW_STUB_READ_Y" if n.endswith("_y") else "HW_STUB_READ"
         if n.startswith("mmc3_data"):
             return "HW_STUB_SITE_CHR"
+        if re.fullmatch(r"mmc3_irq_(C000|C001|E000|E001)", n):
+            return "HW_STUB_IRQ"
         if re.match(r"ppu_write_200[0156]|mmc3_mirror", n):
             return "HW_STUB_SITE"
         return "HW_STUB"

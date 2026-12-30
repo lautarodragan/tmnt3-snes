@@ -240,6 +240,34 @@ hw_joy2_read:
     plp
     rts
 .endmacro
+.macro HW_STUB_IRQ name         ; (the MMC3 IRQ registers: in the game's IRQ handler,
+.ident(.concat("hw_", name)):   ; where the counter is at its line and the timer is
+    php                         ; set after it, only the register's state changes,
+    bit rt_in_irq               ; as snes/runtime/irq.asm's IRQ_FAST does; DB is a view)
+    bpl :+
+    .if .xmatch(name, "mmc3_irq_C000")
+        sta a:rt_irq_latch
+    .elseif .xmatch(name, "mmc3_irq_C001")
+        pha
+        lda #1
+        sta a:rt_irq_reload
+        stz a:rt_irq_cnt
+        pla
+    .elseif .xmatch(name, "mmc3_irq_E000")
+        stz a:rt_irq_enabled
+    .else
+        pha
+        lda #1
+        sta a:rt_irq_enabled
+        pla
+    .endif
+    plp
+    rts
+:   sei
+    jsl .ident(.concat("rt_", name))
+    plp
+    rts
+.endmacro
 .macro HW_STUB_READ name
 .ident(.concat("hw_", name)):
     php

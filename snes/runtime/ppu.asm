@@ -34,7 +34,7 @@
 .ifndef RT_TEST
 .import rt_nmi_lost, rt_nmi_depth, rt_sound_owe, pal_ahead
 .endif
-.export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
+.export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_cur, rt_split_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .export rt_pal_ok, rt_pal_col, rt_pal, rt_pal_dirty, rt_pal_chg, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
 .import rt_chr_bg

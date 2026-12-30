@@ -307,6 +307,7 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | 172bab4 | 59.9 | 68.0 | 81.7 | 88.9 |
 | rt_frame_end's window, rows' palettes kept (9.2) | 918c7e0 | 60.0 | 68.0 | 82.1 | 89.4 |
 | the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | 1a077c2 | 59.7 | 67.9 | 81.0 | 88.3 |
+| the window runs a waiting NMI's handler during a full build; the IRQ handlers' sites, clocks, MMC3 IRQ stubs, delay_y (9.2) | (this) | 59.3 | 67.6 | 79.9 | 87.2 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -1131,6 +1132,90 @@ in the called code must still return into the right view.
   (the post-load CHR blocks and rows hold that vblank's NES NMI handler
   back 37 lines: 10@227, 13@2): the title menu came 2 frames later (1310;
   +3 at logic frame 980), not looked into further.
+* **Stage 3's lag** (V). The stage drift (scratch U/stagedrift.py: VERIFY
+  NES against VERIFY SNES from power-on, normal speed) grew 14 frames per
+  100 logic frames from the stage's start. Measured per emulated frame
+  with a TIME_LOG build (the tpl_check exits logged) and then without one
+  (scratch V/evtr.py: the events read from snes9x's instruction trace, no
+  TLOG cost): every lost logic frame was a frame with a *full build*. The
+  parallax bands' heights bob (irq_parallax_bands: ram_0398, ram_0399), so
+  every few frames all the bands' split lines move by one; the records'
+  shape hash then differs from the buffer's template (150 template changes
+  in 1470 frames, 48 shapes, an LRU cache of 16 would have hit 40 of them)
+  and the picture is built anew: about 95 lines of CPU (set_channel,
+  write_entries, build_picture, tpl_compile, assign_images, ...; heavy
+  frames in the per-logic-frame lag-free distribution: median 88%, 90th
+  percentile 107%, the top 12% are the full builds at 125-130%). The frame
+  end's window (T's (a)) should have let the next NES NMI handler in
+  meanwhile, through the timer IRQ rt_irq_soon sets at the NMI. In stage 3
+  the NMI comes in the parallax chain's last handler (the bottom bands'
+  IRQs run 213-224, into the vblank) and the status bar's IRQ follows at
+  235-243: the chain's `schedule` then finds no IRQ left in the frame and
+  turns the V-timer off, so the NMI that waited (nmi_pending) ran its NES
+  NMI handler only after the whole frame end, at lines 135-145, and that
+  logic frame was lost (188 full builds, 174 lost frames in 1490 logic
+  frames). Now `fe_open` arms the timer itself when an NMI waits
+  (irq.asm `rt_irq_window`: the next line, or FE_LATE if that is still to
+  come): the handler runs in the window and the build goes on in the time
+  the frames leave it (it ends one to three frames later; the frame ends
+  called meanwhile are left out, fe_win, so those pictures are not
+  shown, as with any frame end that runs past the vblank). Stage 3's drift
+  from +273 to +74 (frames lost now at 9 logic frames: a patched frame end
+  after a long vblank, 20 lines of CHR blocks, so the NES NMI handler started
+  at line 14 and its logic ran past the next NMI).
+* **The IRQ handlers' writes** (V; stage 3's eight IRQs a frame were 37% of
+  its lag-free frame). Measured per instruction (scratch V/irqtr.py) for one
+  pair of parallax handlers (23 lines):
+  * `rt_site` (irq.asm) took 1500 master cycles a site: the hashed table
+    (site_hash, the probe loop), then rt_split_line by JSL. The sites at
+    $E000 and up (bank 31, the IRQ handlers' own: every site of
+    snes/irq_sites.inc has a delta of 2 or more, so the direct table's 0
+    means "none" safely) now come from RT_SITE_DIRECT, as rt_mmc3_data_irq's
+    do, and split_line_common's work is inline but for the frame's first
+    record (its start state): about 840 a site.
+  * `run_handler` clocks the counter to the IRQ's line without `advance`
+    (its division) when the line is the one the counter state gives (the
+    first clock's line + c1, what next_line computed: after those clocks
+    the counter is 0, the reload done); else advance as before.
+  * The MMC3 IRQ registers ($C000/$C001/$E000/$E001) in the game's IRQ
+    handler: the stub itself changes the register's state (src/hw.inc
+    `HW_STUB_IRQ`, tools/snes/hw_sites.py), as irq.asm's IRQ_FAST did after
+    the JSL (about 400 master cycles to 120; 24 writes a frame in stage 3).
+    `rt_irq_cnt` is irq_cnt's name for the program's rt_symbols.inc.
+  * `delay_y` (bank 31, 40 sites in the IRQ handlers: busy waits to the end
+    of the NES scanline) returns at once in the SNES build, Y = $FF and the
+    flags as its loop leaves them (the CDL shows no data read of its bytes):
+    the writes carry their own lines.
+  Stage 3's lag-free work 90.7% to 84.7% (bench, 1500 logic frames: lag
+  11.7% to 0.0%), stage 2 2P 88.3% to 87.2% (the table above).
+* **Stage drift** (VERIFY NES against VERIFY SNES at normal speed, from
+  power-on through 1500 logic frames of play; per logic frame the SNES's
+  emulated frame less the NES's, against logic frame 0; the boot's offset
+  is +62 at logic frame 100; tests/test_snes_drift.py):
+
+  | play | 1311c7b | now |
+  |---|---:|---:|
+  | stage 1 | +66 | +65 |
+  | stage 2 | +64 | +63 |
+  | stage 2 2P | +49 | +22 (the NES lags more there) |
+  | stage 3 | +273 | +65 |
+  | stage 3 2P | +748 | +315 |
+  | stages 4, 5, 6, 7 | | +65 each |
+
+  Stage 3 in two players is still behind: its last part (logic frames
+  ~2800-3300, both players and many enemies) takes 102% of a frame lag-free
+  (lagfree_profile stage3_2p --frames 1700: hw_map_pair 5.0%, split_rec 4.7,
+  rt_site 3.6, rt_ppu_write_2006 3.5, rt_vblank 3.4, rt_ppu_write_2005 2.8,
+  run_handler 2.6 ...): the SNES lags every other frame there, the NES not.
+  It is a CPU total, not the timing: the test keeps it as an expected
+  failure (strict: it fails once it passes). The intro: the title menu at
+  frame 1307 (1308): per logic frame the drift against the NES (scratch
+  V/drift.py) changes at the boot, at the rain's load (262) and by
+  single-frame -1/+1 pairs at the box scenes as before, but the box scene's
+  +1 (at 1029) is gone: the chains of full builds after the loads run in
+  the window too; 72 frames without a new picture
+  from frame 60 to 1310 (111 before: scratch U/flips.py). bench.py's default
+  stretches include stage 3.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1140,8 +1225,8 @@ in the called code must still return into the right view.
   the NES NMI handler's prologue through the runtime (the box scenes'
   queue: 26 lines for two palette strings and four empty strings, fq_put's
   palette loop ~270 master cycles a byte, and rt_ppu_write_2000/2006 for
-  every entry). Stage 3's lag
-  (above). Stage 2 2P: the bands as HDMA values without records at all,
+  every entry). Stage 3 in two players
+  (102% lag-free, above). Stage 2 2P: the bands as HDMA values without records at all,
   the sprite call setup (`rt_draw_pieces`: the shadow by pair from a
   table, the per-call stores, shadow_done_n), the far calls' remaps. Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an

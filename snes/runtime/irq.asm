@@ -41,9 +41,11 @@
 
 .export rt_mmc3_irq_C000, rt_mmc3_irq_C001, rt_mmc3_irq_E000, rt_mmc3_irq_E001
 .export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
+.export rt_irq_window, rt_irq_cnt
+rt_irq_cnt = irq_cnt           ; (src/hw.inc, HW_STUB_IRQ)
 .export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, site_want, irq_tmp
 .import fe_win, nmi_pending
-.import rt_split_line, rt_split_line_late, rt_view_bank, rt_irq_end, rt_nmi_deferred, rt_nmitimen
+.import rt_split_line, rt_split_line_late, rt_split_cur, rt_split_late, rt_split_on, rt_view_bank, rt_irq_end, rt_nmi_deferred, rt_nmitimen
 
 VTIMEL  = $4209
 WRDIVL  = $4204
@@ -650,6 +652,48 @@ zero_byte: .byte 0
     rtl
 .endproc
 
+; from rt_frame_end's window (vblank.asm, fe_open) when an NMI waits
+; (nmi_pending): the timer IRQ that runs its NES NMI handler in the window,
+; at the next line, or at FE_LATE if that is still to come. The one
+; rt_irq_soon set at the NMI is gone by then when the frame's last IRQs ran
+; after it: their schedule found no IRQ left and turned the timer off (so
+; the handler waited for the end of the whole frame end: a full build, 100
+; lines and more, then lost its frame)
+.proc rt_irq_window
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    phb
+    lda #$80
+    pha
+    plb
+    jsr beam_v
+    .a16
+    jsr frame_pos
+    cmp #FE_LATE
+    bcs :+
+    lda #FE_LATE_V
+    bra @set
+:   inc a                   ; (the next line; not 261: a V-timer there never
+    jsr pos_line            ; fires in snes9x)
+    cmp #261
+    bcc @set
+    lda #0
+@set:
+    sta f:VTIMEL
+    sep #$20
+    .a8
+    lda rt_nmitimen
+    ora #$20
+    sta rt_nmitimen
+    sta f:NMITIMEN
+    plb
+    plp
+    rtl
+.endproc
+
 ; A (16) = position of SNES line A (16) from the vblank's start
 .proc frame_pos
     .a16
@@ -686,7 +730,30 @@ again:
     sta irq_cur
     sep #$20
     .a8
+    ; the clocks up to the IRQ's line: the counter is 0 there after them when
+    ; the line is the one the state gives (next_line: the first clock's line
+    ; + c1; most IRQs), else advance works it out
+    jsr first_clock
+    rep #$20
+    .a16
+    and #$00FF
+    sec
+    adc irq_clk
+    cmp irq_cur
+    bne @general
+    sta irq_clk
+    sep #$20
+    .a8
+    stz irq_cnt
+    stz rt_irq_reload
+    bra @clocked
+@general:
+    .a16
+    lda irq_cur
+    sep #$20
+    .a8
     jsr advance
+@clocked:
     lda #$80
     sta rt_in_irq
     stz rt_nmi_writes
@@ -877,19 +944,31 @@ again:
 ; --- the picture writes' lines ----------------------------------------------------
 
 ; called by the stub of a picture write in an IRQ handler (JSL): 1-3,s our
-; return, 4,s the stub's P, 5-6,s the stub's JSR return: the site, looked up
-; in the hashed table (rt_irq_init).
+; return, 4,s the stub's P, 5-6,s the stub's JSR return: the site. Sites at
+; $E000 and up (bank 31: the IRQ handlers' own) from the direct table, the
+; others from the hashed one (rt_irq_init); then rt_split_line's work, inline
+; but for the frame's first record (its start state)
 .proc rt_site
     php
     rep #$30
     pha
     phx
-    phy
-    sep #$20
-    .a8
-    rep #$20
-    .a16
-    lda 12,s                ; the site's JSR return address (after 7 bytes pushed here)
+    lda 10,s                ; the site's JSR return address (after 5 bytes pushed here)
+    cmp #$E000
+    bcc @hash
+    tax
+    lda f:RT_SITE_DIRECT,x  ; delta | $80 if late; 0: not a site
+    and #$00FF
+    beq @default
+    cmp #$0080
+    bcs @late
+    ldx #0
+    bra @line
+@late:
+    and #$007F
+    ldx #1
+    bra @line
+@hash:
     sta f:site_want
     jsr site_hash
 @find:
@@ -922,18 +1001,28 @@ again:
     lda #240
 :   sep #$20
     .a8
+    sta f:rt_split_cur      ; (rt_split_line, split_line_common)
+    pha
+    txa
+    sta f:rt_split_late
+    lda f:rt_split_on
+    beq @first
+    pla
+@out:
+    rep #$30
+    plx
+    pla
+    plp
+    rtl
+@first:
+    .a8
+    pla                     ; the frame's first record: its start state too
     cpx #0
     bne :+
     jsl rt_split_line
     bra @out
 :   jsl rt_split_line_late
-@out:
-    rep #$30
-    ply
-    plx
-    pla
-    plp
-    rtl
+    bra @out
 .endproc
 
 ; TLOG: A = id

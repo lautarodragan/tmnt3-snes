@@ -43,7 +43,7 @@
 .ifdef RT_TEST
 irq_cur = 0                 ; (no IRQ model in the tests)
 .else
-.import irq_cur, rt_irq_line
+.import irq_cur, rt_irq_line, rt_irq_window, nmi_pending
 .endif
 .import rt_pal_ok, rt_pal_col, rt_pal, rt_pal_dirty, rt_pal_chg, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
@@ -539,12 +539,19 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 .proc fe_open
     .a8
     lda fe_win
-    bne :+
+    bne @out
     stz rt_split_on         ; (the next frame's records from now on)
     stz hud_frame
     inc fe_win
+.ifndef RT_TEST             ; (nmi.asm's, irq.asm's: not in the tests)
+    lda f:nmi_pending       ; (an NMI waits: its NES NMI handler in the window,
+    beq :+                  ; irq.asm)
+    jsl rt_irq_window
+:
+.endif
     cli
-:   rts
+@out:
+    rts
 .endproc
 
 .proc fe_close

@@ -1,12 +1,13 @@
 """Frame time of the SNES port against the NES: how many emulated frames
-each takes for the same game work, in four stretches.
+each takes for the same game work, in five stretches.
 
-    python3 -m tools.snes.bench [intro attract stage2 stage2_2p] [--frames N]
+    python3 -m tools.snes.bench [intro attract stage2 stage2_2p stage3] [--frames N]
 
   intro      power-on to the title menu (GAME_MODE 2, submode 3)
   attract    the attract demo: N logic frames from its start
   stage2     stage 2 in 1 player (plays.py's script), N logic frames
   stage2_2p  the same in 2 players
+  stage3     stage 3 in 1 player (its parallax bands: eight IRQs a frame)
 
 For each: emulated frames on the NES (Mesen) and on the SNES (snes9x) for
 the same logic frames, the SNES's lag (frames without a new logic frame),
@@ -182,7 +183,7 @@ def stretch(c, name, n, begin=lambda: None):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("stretches", nargs="*", default=["intro", "attract", "stage2", "stage2_2p"])
+    ap.add_argument("stretches", nargs="*", default=["intro", "attract", "stage2", "stage2_2p", "stage3"])
     ap.add_argument("--frames", type=int, default=1500)
     ap.add_argument("--cap-all", action="store_true",
                     help="the old lag-free figure (before 2026-12): every instruction capped at its "
