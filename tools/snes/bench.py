@@ -65,19 +65,9 @@ def verify_roms(tmp):
 
 
 def feeder(c):
-    """A function to call after every emulated frame: writes the VERIFY
-    mailbox with sync.rng_value(i) for the next logic frame i."""
-    address, _ = sync.mailbox_address(c)
-    st = [0, c.peek(game.GAME_FRAME)]
-
-    def feed():
-        now = c.peek(game.GAME_FRAME)
-        if now != st[1]:
-            st[1] = now
-            st[0] += 1
-        sync.rng_mailbox(c, sync.rng_value(st[0]), address)
-    feed()
-    return feed
+    """A function to call after every emulated frame: the VERIFY mailboxes
+    (the RNG, sync.rng_value(i), and the pads) for the next logic frame i."""
+    return sync.Feeder(c)
 
 
 def labels():

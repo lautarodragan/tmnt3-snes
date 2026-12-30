@@ -93,10 +93,13 @@ class Console(retro.Console):
     def hold(self, *names, port=0):
         """NES buttons held from now on, as the port maps them."""
         self.held[port] = {SNES_BUTTONS[NES_TO_SNES[n]] for n in names}
+        self.pad_names[port] = tuple(names)
 
     def hold_snes(self, *names, port=0):
         """SNES buttons held from now on (b, y, select, start, d-pad, a, x, l, r)."""
         self.held[port] = {SNES_BUTTONS[n] for n in names}
+        back = {v: k for k, v in NES_TO_SNES.items()}
+        self.pad_names[port] = tuple(back[n] for n in names if n in back)
 
     # -- memory ----------------------------------------------------------------
 

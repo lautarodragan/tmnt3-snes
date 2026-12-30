@@ -164,7 +164,7 @@ rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror
 
 JOYSER0 = $4016
 JOYSER1 = $4017
-.export rt_bands, rt_band_lines, rt_set_chr, rt_read_pads
+.export rt_bands, rt_band_lines, rt_set_chr, rt_read_pads, rt_read_pads_verify
 .segment "BSS"
 rt_band_lines:  .res 2      ; (set by the caller: scroll_band_lines)
 band_x:         .res 2      ; the band's X scroll
@@ -276,6 +276,34 @@ band_last:      .res 1      ; C at the end
     dey
     bne :-
     ply
+    plp
+    rtl
+.endproc
+
+.import rt_verify_pads
+; read_joypad_bits in VERIFY builds: the pads from the harness's mailbox
+; (rt_verify_pads, verify.asm: pad 1, pad 2 in the NES bit order), zp_0C and
+; zp_0D as the serial loop leaves them ($40 | the last bit); the vblank part
+; ends here as in rt_read_pads
+.proc rt_read_pads_verify
+    php
+    sep #$30
+    .a8
+    .i8
+    lda f:rt_nmi_writes
+    bpl :+
+    sei
+    jsl rt_irq_vblank_done
+:   lda f:rt_verify_pads
+    sta $08,x
+    and #$01
+    ora #$40
+    sta $0C
+    lda f:rt_verify_pads + 1
+    sta $09,x
+    and #$01
+    ora #$40
+    sta $0D
     plp
     rtl
 .endproc
@@ -812,6 +840,312 @@ band_last:      .res 1      ; C at the end
 @advance:
     jsr advance
     LEAVE
+.endproc
+
+; draw_vram_screen (bank 30) after its push_bank_pair: the compressed screen
+; at (zp_08) decoded here instead of byte by byte through PPUDATA (each a
+; call of rt_ppu_write_2007: the black-screen loads took up to 13 frames).
+; The same writes as the NES loop: PPUSTATUS and the two PPUADDR writes at
+; each address, then the bytes; the nametable tiles (all but the attributes
+; and the palette) straight into the tilemap shadow in tight loops, the rest
+; through ppu_write_2007_slow. RAM as the loop leaves it: zp_08/09 at the
+; $FF, zp_0A the last count, zp_0B a sequence's last value + 1. A, X, Y and
+; P are not kept (the caller sets X and Y as the loop leaves them).
+VS_PTR = $08
+VS_CNT = $0A
+VS_SEQ = $0B
+.export rt_vram_screen
+.segment "BSS"
+vs_kind:   .res 1           ; 0 a run (vs_val), 1 a sequence (vs_val + 1 each), 2 literal
+vs_val:    .res 1
+vs_src:    .res 2           ; literal: the offset of the next byte at (zp_08)
+vs_left:   .res 2           ; bytes of the command left
+vs_k:      .res 2
+vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty at the end)
+.segment "CODE"
+.proc rt_vram_screen
+    php
+    sep #$20
+    .a8
+    rep #$10
+    .i16
+    stz vs_nt
+@address:
+    jsl rt_ppu_read_2002
+    ldy #1
+    lda (VS_PTR),y
+    jsl rt_ppu_write_2006
+    lda (VS_PTR)
+    jsl rt_ppu_write_2006
+    lda #2
+@advance:
+    rep #$21
+    .a16
+    and #$00FF
+    adc VS_PTR
+    sta VS_PTR
+    sep #$20
+    .a8
+@command:
+    lda (VS_PTR)
+    cmp #$FF
+    bne :+
+    jmp @end
+:
+    cmp #$7F
+    beq @new_address
+    cmp #$80
+    bcs @literal
+    sta VS_CNT              ; a run: n copies of the next byte (0: 256)
+    ldy #1
+    lda (VS_PTR),y
+    sta vs_val
+    stz vs_kind
+    rep #$20
+    .a16
+    lda VS_CNT
+    and #$00FF
+    bne :+
+    lda #$0100
+:   sta vs_left
+    sep #$20
+    .a8
+    jsr emit
+    lda #2
+    bra @advance
+@new_address:
+    lda #1
+    rep #$21
+    .a16
+    and #$00FF
+    adc VS_PTR
+    sta VS_PTR
+    sep #$20
+    .a8
+    bra @address
+@literal:
+    and #$7F
+    sta VS_CNT
+    bit #$40
+    bne @sequence
+    lda #2                  ; the bytes at 1 ... n (n = 0: 1 ... 255)
+    sta vs_kind
+    ldx #1
+    stx vs_src
+    rep #$20
+    .a16
+    lda VS_CNT
+    and #$00FF
+    bne :+
+    lda #$00FF
+:   sta vs_left
+    sep #$20
+    .a8
+    jsr emit
+    lda VS_CNT
+    inc
+    bra @advance
+@sequence:
+    ldy #1                  ; n & $3F bytes b, b + 1 ... (0: 256)
+    lda (VS_PTR),y
+    sta vs_val
+    lda #1
+    sta vs_kind
+    rep #$20
+    .a16
+    lda VS_CNT
+    and #$003F
+    bne :+
+    lda #$0100
+:   sta vs_left
+    sep #$20
+    .a8
+    jsr emit
+    lda vs_val
+    sta VS_SEQ
+    lda #2
+    jmp @advance
+@end:
+    lda vs_nt               ; the rows of the nametables written: dirty
+    lsr
+    bcc :+
+    ldx #$FFFF
+    stx rt_rows
+    stx rt_rows + 2
+:   lsr
+    bcc :+
+    ldx #$FFFF
+    stx rt_rows + 4
+    stx rt_rows + 6
+:   plp
+    rtl
+.endproc
+
+; vs_left bytes of the command (vs_kind) to v on: runs of nametable tiles
+; (v in $2000-$3EFF, not an attribute byte, increment 1) in a tight loop,
+; any other byte by ppu_write_2007_slow
+.proc emit
+    .a8
+    .i16
+@again:
+    ldx vs_left
+    bne :+
+    rts
+:   rep #$20
+    .a16
+    lda rt_inc
+    dec
+    beq :+
+    jmp @one
+:
+    lda rt_v
+    cmp #$3F00
+    bcc :+
+    jmp @one
+:
+    cmp #$2000
+    bcs :+
+    jmp @one
+:
+    and #$03FF
+    cmp #$03C0
+    bcc :+
+    jmp @attr
+:
+    sta rt_off
+    lda #$03C0              ; tiles left in this nametable
+    sec
+    sbc rt_off
+    cmp vs_left
+    bcc :+
+    lda vs_left
+:   sta vs_k
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    lda #$0400
+:   ora rt_off
+    asl
+    tax                     ; the tilemap word
+    lda rt_v
+    and rt_ntmask
+    sep #$20
+    .a8
+    beq :+
+    lda #2
+    bra :++
+:   lda #1
+:   tsb vs_nt
+    ldy vs_k
+    lda vs_kind
+    beq @run
+    dec
+    beq @seq
+    rep #$21                ; literal: k bytes from (zp_08) + vs_src
+    .a16
+    lda vs_src
+    adc vs_k
+    sta rt_tmp
+    sep #$20
+    .a8
+    ldy vs_src
+:   lda (VS_PTR),y
+    sta f:RT_TILEMAP,x
+    inx
+    inx
+    iny
+    cpy rt_tmp
+    bne :-
+    sty vs_src
+    bra @moved
+@run:
+    lda vs_val
+:   sta f:RT_TILEMAP,x
+    inx
+    inx
+    dey
+    bne :-
+    bra @moved
+@seq:
+    lda vs_val
+:   sta f:RT_TILEMAP,x
+    inc
+    inx
+    inx
+    dey
+    bne :-
+    sta vs_val
+@moved:
+    rep #$21
+    .a16
+    lda rt_v                ; (k tiles: v stays below $3F00)
+    adc vs_k
+    sta rt_v
+    lda vs_left
+    sec
+    sbc vs_k
+    sta vs_left
+    sep #$20
+    .a8
+    jmp @again
+@attr:
+    .a16                    ; an attribute byte: kept for row_palettes (the
+    sec                     ; nametable's rows are all dirty at the end)
+    sbc #$03C0
+    sta rt_tmp
+    ldy #1
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    ldy #2
+    lda #$0040
+:   ora rt_tmp
+    tax
+    tya
+    sep #$20
+    .a8
+    tsb vs_nt
+    jsr next_byte
+    sta f:RT_ATTR,x
+    rep #$21
+    .a16
+    lda rt_v
+    adc #1
+    sta rt_v
+    dec vs_left
+    sep #$20
+    .a8
+    jmp @again
+@one:
+    .a16
+    dec vs_left
+    sep #$20
+    .a8
+    jsr next_byte
+    jsl ppu_write_2007_slow
+    jmp @again
+.endproc
+
+; A8 = the command's next byte (vs_kind); Y not kept
+.proc next_byte
+    .a8
+    .i16
+    lda vs_kind
+    beq @run
+    dec
+    beq @seq
+    ldy vs_src
+    lda (VS_PTR),y
+    iny
+    sty vs_src
+    rts
+@seq:
+    lda vs_val
+    inc vs_val
+    rts
+@run:
+    lda vs_val
+    rts
 .endproc
 
 .proc advance

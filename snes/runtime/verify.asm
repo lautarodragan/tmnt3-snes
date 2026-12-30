@@ -14,6 +14,10 @@
 ;   NES build:  $6000-$6001, the MMC3's PRG RAM (the game has none and never
 ;               touches $6000-$7FFF; Mesen maps it)
 ;
+; The pads likewise (read_joypad_bits): rt_verify_pads on the SNES, $6002-$6003
+; on the NES, pad 1 and pad 2 in the bit order of the NES's serial read (A
+; in bit 7 ... Right in bit 0), written by the harness per logic frame.
+;
 ; rt_verify_take_rng copies the mailbox to the two bytes at $43, $44
 ; (random_hi, random_lo); nmi.asm calls it before every NES NMI handler (the
 ; idle loop that copies it in the VERIFY build does not run between lagging
@@ -24,9 +28,11 @@
 
 .export rt_verify_take_rng
 .export rt_verify_rng
+.export rt_verify_pads
 
 .segment "BSS"
 rt_verify_rng: .res 2
+rt_verify_pads: .res 2        ; pad 1, pad 2 (VERIFY builds: rt_read_pads_verify)
 RANDOM_HI = $43
 RANDOM_LO = $44
 

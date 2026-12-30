@@ -755,6 +755,13 @@ machines, first difference), `tests/test_snes.py` and the CI workflow
   stop stirring the RNG in the idle loop and take it from a mailbox in RAM
   that the harness writes before each frame. They are not the shipped game;
   the default NES build stays the byte-identical reference.
+* **Pads**: in the same `VERIFY` builds `read_joypad_bits` takes both pads
+  from a second mailbox (NES `$6002-$6003`, SNES `rt_verify_pads`), in the
+  bit order of the NES's serial read. The harness (`sync.Feeder`) writes it
+  before every emulated frame with the buttons the play held when it first
+  wrote them for the next logic frame, and keeps that value until the
+  logic frame has started: a logic frame sees the same buttons on every
+  machine, however many emulated frames it waits.
 * **Lag-free NES reference**: Mesen's `mesen_overclock_type` "After NMI"
   with `mesen_overclock` "Medium" adds 250 scanlines of CPU time to each
   vblank without changing the picture or the frame count: the NES no longer
