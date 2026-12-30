@@ -39,6 +39,7 @@
 .import rt_nmi_lost, rt_nmi_depth, rt_sound_owe, pal_ahead
 .endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_cur, rt_split_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
+.export rt_split_masks
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .export rt_pal_ok, rt_pal_col, rt_pal, rt_pal_dirty, rt_pal_chg, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
 .import rt_chr_bg
@@ -103,6 +104,7 @@ band_first:     .res 2      ; rt_bands, rt_wave: the first record's line (high b
 rt_split_kind:  .res 1
 rt_split_val:   .res 2
 rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror, R0-R5, spare
+rt_split_masks: .res 1      ; the frame-start mask ORed with the splits' PPUMASK writes
 
 .segment "CODE"
 
@@ -816,6 +818,8 @@ bands_values:
     beq :+
     lda 1,s
     sta rt_split_val
+    ora rt_split_masks
+    sta rt_split_masks
     rep #$10
     .i16
     lda #3
@@ -4032,6 +4036,7 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sta rt_split_start + 2
     lda rt_mask
     sta rt_split_start + 3
+    sta rt_split_masks
     lda rt_mirror
     sta rt_split_start + 4
 :   lda rt_chr,x

@@ -558,6 +558,17 @@ in the called code must still return into the right view.
   compares the status bar with the NES through stage 1's vertical part,
   lag-free and lagging (snes9x and bsnes did not show the reported
   pictures, Mesen did: the two fallbacks are the guesses at its cause).
+* **Black frames at the status bar's redraw** (reported on 10f3ab6: 5
+  black frames on stage 1's dock, holes in the floor and enemies jumping
+  out). When the vertical scroll takes the camera into another HUD zone,
+  `irq_status_bar`'s last split redraws the status bar in its new place a
+  row a frame (`hud_draw_step`, 5 frames), with rendering off from below
+  the picture to the NMI, which turns it back on: the NES shows every
+  picture. `rt_frame_end` decided the frame's forced blank from the mask
+  at the frame's end, after that IRQ. Now, in a frame with splits, from
+  the frame-start mask ORed with the splits' PPUMASK writes
+  (`rt_split_masks`); the lines with rendering off are the HDMA tables'
+  (TM). tests/test_snes_hud.py starts a redraw at stage 1's start.
 
 ### 9.2 The frame budget (phase D)
 

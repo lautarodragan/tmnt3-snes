@@ -107,3 +107,33 @@ def test_status_bar_lagging(roms):
            if v.any() and min(int((v[:, RIGHT:] != w).any(axis=2).sum()) for w in want) > SPRITE_PIXELS]
     assert len(got) > (END - START) - 50
     assert not bad, "(logic frame, emulated frame) of %d frames: %s" % (len(bad), bad[:8])
+
+
+HUD_DRAW_STEP = 0x91            # hud_draw_step (src/ram.inc)
+HUD_LOCATION = 0x94
+
+
+def test_status_bar_redraw_keeps_the_picture():
+    """The status bar's redraw (hud_draw_step: one row a frame, when the
+    vertical scroll takes the camera into another HUD zone) turns rendering
+    off in the last IRQ, below the picture, and the NMI turns it back on:
+    the NES shows every picture. The SNES showed 5 black frames (reported
+    on 10f3ab6, stage 1's dock): rt_frame_end took the mask at the frame's
+    end for the whole picture. The redraw started by hand at stage 1's
+    start, where the status bar is (the same tiles drawn again)."""
+    sfc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       "build", "tmnt3-snes.sfc")
+    if not (os.path.exists(snes.SNES9X) and os.path.exists(sfc)):
+        pytest.skip("no snes9x core or no build/tmnt3-snes.sfc")
+    c = snes.Console(sfc)
+    sync.start_game(c, stage=1)
+    sync.run_logic(c, 60)
+    assert c.peek(HUD_DRAW_STEP) & 0x80
+    c.write_ram(HUD_DRAW_STEP, c.peek(HUD_LOCATION) * 8)
+    frames = []
+    for _ in range(10):
+        c.run(1)
+        frames.append((c.peek(HUD_DRAW_STEP), len(c.image().getcolors(1 << 16))))
+    c.close()
+    assert any(step < 0x80 for step, _ in frames)
+    assert all(colours > 1 for _, colours in frames), "(hud_draw_step, colours): %s" % frames

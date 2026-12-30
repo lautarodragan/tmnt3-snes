@@ -40,6 +40,7 @@
 .endif
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
+.import rt_split_masks
 .ifdef RT_TEST
 irq_cur = 0                 ; (no IRQ model in the tests)
 .else
@@ -245,8 +246,17 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ldx #0
     stx q_end
     stz queue
-    lda rt_mask
-    and #MASK_BG | MASK_SPR
+    ; the NES picture is off if rendering was off from its start to its end:
+    ; with splits, the frame-start mask and their PPUMASK writes (a frame
+    ; whose last IRQ turns rendering off below the picture, as the status
+    ; bar's redraw does, shows its picture on the NES; the HDMA tables turn
+    ; off the lines that are off, split.inc)
+    lda rt_split_on
+    beq :+
+    lda rt_split_masks
+    bra :++
+:   lda rt_mask
+:   and #MASK_BG | MASK_SPR
     bne @on
     lda #$80
     sta reg_inidisp         ; NES picture off: forced blank, no budget
