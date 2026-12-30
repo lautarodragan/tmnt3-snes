@@ -930,9 +930,10 @@ in the called code must still return into the right view.
   far_update_enemy_common 2 a frame each, nine more once); `rt_vblank` 3.5%
   (mostly its DMA); `rt_bands` 2.9%; `split_rec` 2.1%; `rt_ppu_write_2006`
   1.9%; `tpl_apply_obj` 1.6%; game code 34.9%.
-* **The intro** (power-on to the title menu: 1318 SNES frames, 1330 at
-  4d3055d; the NES 1246). Per logic frame, the SNES's emulated frame less
-  the NES's: 59 after the boot (the SNES's later start), 60 from logic frame
+* **The intro** (power-on to the title menu: the bench's VERIFY run 1318
+  SNES frames, 1330 at 4d3055d; the plain build reaches the title menu at
+  frame 1322, 1334 at 4d3055d; the NES 1246). Per logic frame of the plain
+  build, the SNES's emulated frame less the NES's: 59 after the boot (the SNES's later start), 60 from logic frame
   300 (the rain), then about +2 at each box scene and +6 in the last
   stretch: 75 at the title menu (87 at 4d3055d). The NES itself lags a
   frame in some of the box scenes' windows. What costs the frames
@@ -950,6 +951,18 @@ in the called code must still return into the right view.
   set) and its NES NMI handler starts at lines 40-60. Making row_palettes
   free (an experiment, wrong pictures) saves 4 of the 16 frames; the rest
   is the full builds' chain.
+* **Checked** (C of R's list): Q's 36 lines of `rt_vram_screen`'s model on
+  the stage loads: on the NES (Mesen, `render_off_frames` = 5 against the
+  NMI) the stage loads after the story start 26 and 36 lines into the NMI
+  handler, the first screen of stages 2 and 3 19 lines in (intro: 25-60);
+  the single screens take 175-188 lines, so no vblank is lost either way,
+  and the long stage load (26 + 506 lines) passes the same vblank at 36 as
+  at 26 (8 lines past it). `fill_run`'s run value in the tilemap's high
+  bytes: no frame of the plain build (the intro, 1400 frames; stage 1 and
+  stage 3 plays from power-on, 3500-3700 frames) has a BG1 tilemap word in
+  VRAM with high-byte bits outside the palette's ($0C; row_palettes writes
+  the whole byte before every row's upload, which is the only way rows reach
+  VRAM).
 * **Next** (not done): the intro: a full build that would end past the
   vblank must not hold the NES NMI handler back. Either the build is
   deferred (the frame's records and start state kept aside, the NES NMI
@@ -965,7 +978,4 @@ in the called code must still return into the right view.
   values without records at all, the sprite call setup (`rt_draw_pieces`:
   the shadow by pair from a table, the per-call stores, shadow_done_n),
   the far calls' remaps. Then bsnes against snes9x at lines 190-191, the
-  right-edge scroll column as an assemble-time option. Q's caveats still
-  to check: the 36-line constant of `rt_vram_screen`'s vblank model on the
-  stage loads, and `fill_run`'s run value in the tilemap's high bytes (a
-  frame with wrong attributes before row_palettes).
+  right-edge scroll column as an assemble-time option.
