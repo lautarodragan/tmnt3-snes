@@ -55,7 +55,7 @@ def main(argv):
         rt = [(a, n) for a, n in rt if "MACRO" not in n and "::" not in n]
     ra = [a for a, _ in rt]
     if args.save:
-        np.savez_compressed(args.save, w=w)
+        np.savez_compressed(args.save, w=w, n=np.minimum(ct2 / max(1, n1), ct / max(1, n0)), avg=avg)
     prog = profile.program_labels()
     totals = {}
     for pc in np.nonzero(w)[0]:
