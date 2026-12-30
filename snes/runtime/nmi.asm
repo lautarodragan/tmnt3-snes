@@ -77,9 +77,9 @@ SOUND_OWED_MAX = 8
     sta rt_game_on
     ldx #RT_STACK
     stx rt_priv_sp
-    lda #$80
+    lda #$81
     sta rt_nmitimen
-    sta NMITIMEN            ; NMIs (no auto-joypad read: the game reads the pads itself)
+    sta NMITIMEN            ; NMIs, the auto-joypad read (ppu.asm, rt_read_pads)
     pea $0000
     pld
     ldx #$01FF

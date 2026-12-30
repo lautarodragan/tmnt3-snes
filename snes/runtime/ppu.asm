@@ -287,12 +287,13 @@ bc_last:        .res 1
     rts
 .endproc
 
-; read_joypad_bits (bank 31) for X = 0 or 2: the pads as the NES loop reads
-; them, through the same serial ports at the same moment (the 8 bits of
-; each: B, Y, Select, Start, Up, Down, Left, Right, the NES's A = B and B =
-; Y); zp_08,x pad 1, zp_09,x pad 2, zp_0C and zp_0D the last reads as the
-; joypad stubs return them (bits 0-1, $40). The first read of the NMI
-; handler ends its vblank part (hw_joy1_read)
+; read_joypad_bits (bank 31) for X = 0 or 2: the pads from the SNES's
+; auto-joypad read of this vblank (nmi.asm turns it on; JOY1H, JOY2H hold
+; the first 8 bits the serial port gives: B, Y, Select, Start, Up, Down,
+; Left, Right, the NES's A = B and B = Y, in the NES loop's bit order);
+; zp_08,x pad 1, zp_09,x pad 2, zp_0C and zp_0D the last reads as the
+; joypad stubs return them (bit 0, $40). The first read of the NMI handler
+; ends its vblank part (hw_joy1_read)
 .proc rt_read_pads
     php
     sep #$30                ; (8-bit index: X is the game's)
@@ -302,31 +303,19 @@ bc_last:        .res 1
     bpl :+
     sei
     jsl rt_irq_vblank_done
-:   phy
-    lda #1
-    sta f:JOYSER0
-    lda #0
-    sta f:JOYSER0
-    ldy #8
-:   lda f:JOYSER0
-    and #$03
+:   lda f:HVBJOY            ; (the read takes the vblank's first 3 lines)
+    lsr
+    bcs :-
+    lda f:JOY1L + 1
+    sta $08,x
+    and #$01
     ora #$40
     sta $0C
-    lsr
-    ora $0C
-    lsr
-    rol $08,x
-    lda f:JOYSER1
-    and #$03
+    lda f:JOY2L + 1
+    sta $09,x
+    and #$01
     ora #$40
     sta $0D
-    lsr
-    ora $0D
-    lsr
-    rol $09,x
-    dey
-    bne :-
-    ply
     plp
     rtl
 .endproc

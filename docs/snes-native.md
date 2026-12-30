@@ -306,7 +306,7 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | map_bank_pair and pop_bank_pair jump to hw_map_pair (9.2) | 4d3055d | 63.9 | 73.2 | 88.5 | 95.5 |
 | APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | 172bab4 | 59.9 | 68.0 | 81.7 | 88.9 |
 | rt_frame_end's window, rows' palettes kept (9.2) | 918c7e0 | 60.0 | 68.0 | 82.1 | 89.4 |
-| the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | (this) | 59.7 | 67.9 | 81.0 | 88.3 |
+| the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | 1a077c2 | 59.7 | 67.9 | 81.0 | 88.3 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -1112,6 +1112,25 @@ in the called code must still return into the right view.
   14 frames per 100 logic frames in stage 3 (bench: lag 11.7%, lag-free
   90.7%, work per logic frame 100.9%), 280 at 918c7e0. Stage 3's lag is
   timing, not the CPU's total (the lag-free figure is under 91): left.
+* **The pads from the auto-joypad read** (U; ppu.asm `rt_read_pads`,
+  nmi.asm turns NMITIMEN bit 0 on). The NES loop's 8 serial reads through
+  JOYSER0/1 cost about 3400 master cycles a call (two calls a logic frame,
+  the game compares them: 5 lines); JOY1H and JOY2H hold the same 8 bits
+  in the same order (B, Y, Select, Start, Up, Down, Left, Right: the NES's
+  A = B, B = Y), latched at the vblank's start, waited for while HVBJOY
+  says the read is in progress (its first 3 lines). zp_0C/zp_0D as the
+  VERIFY build leaves them ($40 | bit 0). VERIFY builds read the mailbox
+  as before (the bench and the parity tests do not see it); the plain
+  build's stage 2 2P play (bench --no-verify): lag 7.6% to 2.5%, work per
+  logic frame 93.6% to 89.0% (the plays differ: the RNG follows the
+  timing). The intro: the box scene's +1 moved to logic frame 1029; the
+  title menu at 1308 as before.
+* **Tried, not kept: the transfers of a forced blank at once.** A frame
+  end whose picture is a forced blank after one (`shown_blank`, rt_vblank's
+  last INIDISP) ran rt_vblank right away instead of in the next vblank
+  (the post-load CHR blocks and rows hold that vblank's NES NMI handler
+  back 37 lines: 10@227, 13@2): the title menu came 2 frames later (1310;
+  +3 at logic frame 980), not looked into further.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1121,7 +1140,7 @@ in the called code must still return into the right view.
   the NES NMI handler's prologue through the runtime (the box scenes'
   queue: 26 lines for two palette strings and four empty strings, fq_put's
   palette loop ~270 master cycles a byte, and rt_ppu_write_2000/2006 for
-  every entry; rt_read_pads ~3400 master cycles a call). Stage 3's lag
+  every entry). Stage 3's lag
   (above). Stage 2 2P: the bands as HDMA values without records at all,
   the sprite call setup (`rt_draw_pieces`: the shadow by pair from a
   table, the per-call stores, shadow_done_n), the far calls' remaps. Then
