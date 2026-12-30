@@ -1371,6 +1371,56 @@ in the called code must still return into the right view.
   not have: stagecmp matches more). The boot is one frame later (the drift
   test's offset +61, U/flips.py 64 frames without a new picture from 60 to
   1310, the same sequence shifted by one).
+* **The title wave's records after the logic; the boot's lost vblank** (Y).
+  * **What the NES shows**: on the lag-free NES (Mesen's 250 extra lines
+    after the NMI) the NES NMI handler, whose logic (`loc_0EA294`, bank 14,
+    called through update_palette_fade while fade_mode is set) writes the
+    wave's table `ram_0390`-`ram_039F`, is done before the wave's first
+    IRQ at line 10 in every frame (traced: the 16 writes at lines 260-285,
+    the IRQs from line 10), so every line shows the table as that logic
+    frame left it. On the SNES the NES NMI handler often starts late (after
+    a long frame end, from FE_LATE) and the wave's first IRQ (line 5-23)
+    came in the middle of its loop: rt_wave then read a half-written table
+    (pairs of rows every 16 lines one phase behind). Whether it did
+    depended on the frame end's speed: the template helpers below moved the
+    loop's start from line 260 to 261 and lost picture 1203.
+  * **Now** (ppu.asm `rt_wave`, `wave_recs`, `rt_wave_fix`; nmi.asm
+    `rt_nes_nmi`): rt_wave does the IRQs' state at once (the counter, the
+    PPU, the records' places and the shape's hash) and writes the records'
+    values from the table at once only outside the NES NMI handler; in it,
+    they are written when the handler returns (nmi_body), or by the frame
+    end if it takes the records first (rt_frame_end calls rt_wave_fix
+    before anything else). Records already taken or dropped (another
+    split_epoch, fewer records) are left alone. The cost is moved, not
+    doubled (a first version that wrote them twice cost 10 lines in those
+    frames and lost three pictures of the plain build's intro).
+  * Checked: introcmp 1210 of 1210 with the template helpers in too (they
+    were 1209); the picture choice no longer depends on when the frame end
+    takes the wave's records. The one place the frame end's speed still
+    picks a picture is a full build that ends near the vblank's end: the
+    late flush sends it if the transfers fit before line 261, else it comes
+    a frame later and the next is dropped (stage 3, logic frame 1726: a
+    full build from line 199 to 253, sent at 253; the template helpers end
+    it at 254 and lose five stage 3 pictures, stagecmp 1827). That is a
+    real deadline, not a timing artefact: speed-ups that shorten full
+    builds only gain pictures; the helpers stay out until full builds have
+    margin.
+  * **The boot's lost vblank** (ppu.asm `rt_ppu_read_2002`,
+    `rt_ppu_read_2002_y`, `status`): the read loaded rt_vbl, then cleared
+    it; an NMI between the two (the NMI in the runtime: rt_vblank sets the
+    flag and defers the rest) set the flag for nothing, and the reset
+    handler's vblank wait lost that vblank. The parallax batch's commit
+    changed how long the read takes, so the boot's second vblank wait hit
+    the window: the boot one frame later (+61). Now bit 7 is read and
+    cleared by one TRB. The boot back at +60 (the second logic frame at
+    emulated frame 64 again), U/flips.py 63.
+  Gates: make compare, make snes, the SNES tests (27 passed, 4 skipped, 1
+  xfailed), parity 5 passed, bench unchanged (intro 57.1, attract 64.9,
+  stage 2 76.8, stage 2 2P 84.1, stage 3 67.7, stage 3 2P 81.7), introcmp
+  1210/1210, stagecmp stage 3 1832, stage 2 1948 (1947), stage 3 2P 1827;
+  old against new (O/imgcmp, oamcmp) identical but for one more distinct
+  title-wave picture in the stage 2 2P and stage 5 plays; stage 3 2P drift
+  +15 (bsnes +15), still an expected failure.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840

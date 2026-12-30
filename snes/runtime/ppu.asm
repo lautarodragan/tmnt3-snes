@@ -36,7 +36,7 @@
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table, rt_pair_view
 .ifndef RT_TEST
-.import rt_nmi_lost, rt_nmi_depth, rt_sound_owe, pal_ahead
+.import rt_nmi_lost, rt_nmi_depth, rt_sound_owe, pal_ahead, rt_nes_nmi
 .endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_cur, rt_split_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_split_masks
@@ -226,6 +226,18 @@ bc_xend:        .res 2      ; at the end: the next record's offset, Y, irq_cur, 
 bc_yend:        .res 2
 bc_irq:         .res 2
 bc_last:        .res 1
+; rt_wave's records made in the NES NMI handler (its IRQ before the logic
+; is done: the lag-free NES runs the logic before its first line): their
+; values again from the table when the handler is done (rt_wave_fix)
+wave_pend:      .res 1
+wave_epoch:     .res 2      ; split_epoch of their frame
+wave_r0:        .res 2      ; the first record and the one after the last
+wave_r1:        .res 2
+wave_k0:        .res 2      ; the first one's table entry
+wave_line0:     .res 2      ; its line
+wave_n:         .res 2      ; the lines (records with room or not)
+wave_nt:        .res 2      ; the records' high byte (the nametable bit, kind 1)
+wave_last:      .res 2      ; the last line's value
 .segment "CODE"
 ; set_chr_banks / set_chr_banks_lag (bank 31) in one call: R0 = $30, R1 =
 ; $32, R2-R5 = the 4 bytes at $34 (A = 0) or $38 (A = 1, the lagged NMI's),
@@ -652,6 +664,14 @@ bands_values:
 ; with $0390 + (k & 15): kind 1 at its line + 2 (snes/irq_sites.inc). The
 ; PPU state and the counter are set once, as the last leaves them. Returns
 ; Y = the last one done.
+;
+; The values: on the lag-free NES the NES NMI handler (the logic that writes
+; the table) is done long before the wave's first line; here its IRQ can come
+; while the handler still runs (it started late, after a long frame end), and
+; the lines would show the table half written. Then the records' places are
+; taken now and they are written when the handler is done (nmi.asm), or by
+; the frame end if it takes them first (rt_wave_fix): the table as the logic
+; leaves it, whenever the frame end runs.
 .export rt_wave
 .proc rt_wave
     php
@@ -676,36 +696,23 @@ bands_values:
     and #$0400
     beq :+
     lda #$0100
-:   sta band_nt
+:   sta wave_nt
     tya
     and #$00FF
     tay
+    sty wave_k0
+    lda band_first
+    sta wave_line0
+    lda rt_split_count
+    sta wave_r0
+    ldx #0                  ; X: the records
 @line:
-    tya
-    and #$000F
-    tax
-    lda $0390,x
-    and #$00FF
-    sta band_x
-    lda f:irq_cur
-    clc
-    adc #2
-    sta band_line
-    ldx rt_split_count
-    cpx #512
+    lda rt_split_count
+    cmp #512
     bcs :+
-    txa
-    asl
-    asl
-    tax
-    lda band_line
-    ora #$0100              ; kind 1
-    sta f:RT_SPLITS,x
-    lda band_x
-    ora band_nt
-    sta f:RT_SPLITS + 2,x
     inc rt_split_count
-:   cpy #$0058
+:   inx
+    cpy #$0058
     bcs @done
     lda f:irq_cur
     clc
@@ -716,29 +723,31 @@ bands_values:
     iny
     bra @line
 @done:
+    stx wave_n
+    lda rt_split_count
+    sta wave_r1
+    lda split_epoch
+    sta wave_epoch
     jsr hash_count
     sep #$20
     .a8
-    lda band_x              ; the PPU: coarse X, fine X; w = 1
-    and #$07
-    sta rt_fine_x
+    lda #1
+    sta wave_pend
+    lda f:rt_nes_nmi        ; (in the NES NMI handler: the values when it is done)
+    bne :+
+    jsr wave_recs
+:   lda wave_last           ; the PPU: coarse X, fine X; w = 1
+    jsr wave_x
     lda #1
     sta rt_w
     stz rt_vbl
     stz rt_split_late
-    lda band_line
+    lda f:irq_cur
+    clc
+    adc #2
     sta rt_split_cur
     rep #$20
     .a16
-    lda band_x
-    lsr
-    lsr
-    lsr
-    sta rt_tmp
-    lda rt_t
-    and #$FFE0
-    ora rt_tmp
-    sta rt_t
     lda f:irq_cur
     sta f:irq_clk
     sep #$20
@@ -751,6 +760,154 @@ bands_values:
     rep #$30
     plx
     pla
+    plp
+    rtl
+.endproc
+
+; rt_wave's records (wave_r0 to wave_r1, the lines from wave_line0, the table
+; from entry wave_k0) from the table now; wave_last the last line's value.
+; 8-bit A, 16-bit index, DB with the low WRAM; clears wave_pend
+.proc wave_recs
+    .a8
+    .i16
+    stz wave_pend
+    rep #$30
+    .a16
+    phx
+    phy
+    lda wave_r0
+    asl
+    asl
+    tax                     ; X: the record's offset
+    lda wave_r1
+    sec
+    sbc wave_r0
+    beq @last               ; (no room left)
+    sta rt_tmp
+    lda wave_line0
+    sta band_line
+    lda wave_k0
+    and #$000F
+    tay
+@rec:
+    lda band_line
+    ora #$0100              ; kind 1
+    sta f:RT_SPLITS,x
+    inc a
+    inc a
+    sta band_line
+    lda $0390,y
+    and #$00FF
+    ora wave_nt
+    sta f:RT_SPLITS + 2,x
+    inx
+    inx
+    inx
+    inx
+    iny
+    tya
+    and #$000F
+    tay
+    dec rt_tmp
+    bne @rec
+@last:
+    lda wave_n              ; (records left out for room: the last line's value)
+    dec a
+    clc
+    adc wave_k0
+    and #$000F
+    tay
+    lda $0390,y
+    and #$00FF
+    sta wave_last
+    ply
+    plx
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; the PPU's X as a line of the wave leaves it: A = its value (8-bit A)
+.proc wave_x
+    .a8
+    pha
+    and #$07
+    sta rt_fine_x
+    pla
+    lsr
+    lsr
+    lsr
+    sta rt_tmp
+    stz rt_tmp + 1
+    rep #$20
+    .a16
+    lda rt_t
+    and #$FFE0
+    ora rt_tmp
+    sta rt_t
+    sep #$20
+    .a8
+    rts
+.endproc
+.endif
+
+; after the NES NMI handler (nmi.asm) and before the frame end takes its
+; records (vblank.asm): rt_wave's records it left for then (its IRQ came in
+; the NES NMI handler) from the table as the logic left it, and the PPU's X
+; as the last line leaves it if no write came after (no record since). Not
+; for records already taken or dropped (another split_epoch, fewer records).
+; 8-bit A; DB any.
+.export rt_wave_fix
+.ifdef RT_TEST
+rt_wave_fix:
+    rtl
+.else
+.proc rt_wave_fix
+    .a8
+    lda f:wave_pend
+    bne :+
+    rtl
+:   php
+    phb
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    phy
+    pea $0000
+    plb
+    plb
+    sep #$20
+    .a8
+    stz wave_pend
+    rep #$20
+    .a16
+    lda split_epoch
+    cmp wave_epoch
+    bne @out
+    lda rt_split_count
+    cmp wave_r1
+    bcc @out
+    pha
+    sep #$20
+    .a8
+    jsr wave_recs
+    rep #$20
+    .a16
+    pla
+    cmp wave_r1
+    bne @out
+    sep #$20
+    .a8
+    lda wave_last
+    jsr wave_x
+@out:
+    rep #$30
+    ply
+    plx
+    pla
+    plb
     plp
     rtl
 .endproc
@@ -3807,10 +3964,11 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     php                     ; (status: X, Y and the high byte of A kept)
     sep #$20
     .a8
-    lda rt_vbl
-    and #$80
-    sta rt_ret
-    stz rt_vbl
+    lda #$80                ; (bit 7 read and cleared in one instruction: an NMI
+    trb rt_vbl              ; between a load and a clear set it for nothing, the
+    bne :+                  ; game's vblank wait lost that vblank)
+    lda #0
+:   sta rt_ret
     stz rt_w
     plp
     lda rt_ret              ; A, N and Z as the NES load sets them (absolute:
@@ -3822,10 +3980,11 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sep #$20
     .a8
     pha
-    lda rt_vbl
-    and #$80
-    sta rt_ret
-    stz rt_vbl
+    lda #$80                ; (read and cleared at once: rt_ppu_read_2002)
+    trb rt_vbl
+    bne :+
+    lda #0
+:   sta rt_ret
     stz rt_w
     pla
     plp
@@ -3835,10 +3994,11 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 
 .proc status
     .a8
-    lda rt_vbl
-    and #$80
-    sta rt_ret
-    stz rt_vbl
+    lda #$80                ; (read and cleared at once: rt_ppu_read_2002)
+    trb rt_vbl
+    bne :+
+    lda #0
+:   sta rt_ret
     stz rt_w
     rts
 .endproc

@@ -38,6 +38,7 @@
 .ifndef RT_TEST
 .export rt_pal_idle
 .endif
+.import rt_wave_fix
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
 .import rt_split_masks
@@ -220,6 +221,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     pha
     plb
     TLOG 11
+    jsl rt_wave_fix         ; (rt_wave's records left for after the NES NMI handler)
     lda fe_win              ; (one in its window below this: rt_frame_end is
     bne @left_out           ; not reentrant, this frame is left out)
     lda frame_ready

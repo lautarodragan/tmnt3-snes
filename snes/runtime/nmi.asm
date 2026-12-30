@@ -22,10 +22,10 @@
 .include "rt.inc"
 
 .export rt_sound_take, rt_sound_owe, rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
-.export rt_nmi_depth, rt_nmi_lost
+.export rt_nmi_depth, rt_nmi_lost, rt_nes_nmi
 .export end_pending, nmi_pending, nmi_pend_state, nmi_state_now   ; (for the debugging tools' labels)
 .import vs_nes_t, VS_T_PRE
-.import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump, rt_pal_idle
+.import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump, rt_pal_idle, rt_wave_fix
 .import rt_bank_select, rt_nmi_prologue
 .import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, hud_frame
 .import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
@@ -34,6 +34,7 @@
 rt_game_on:     .res 1
 rt_nmis:        .res 2      ; SNES NMIs since start-up
 rt_nmi_depth:   .res 1      ; rt_nmi's nesting (an NMI in the NES handler of a lagging frame)
+rt_nes_nmi:     .res 1      ; the NES NMI handlers running (nmi_body; ppu.asm rt_wave)
 rt_nmi_vec:     .res 3      ; the NES NMI handler in the current view (JML [])
 rt_reset_vec:   .res 3
 nmi_a:          .res 2      ; (GLUE_ENTER / GLUE_LEAVE's words)
@@ -340,9 +341,16 @@ SOUND_OWED_MAX = 8
     sep #$20
     .a8
 :   TLOG 13
+    lda f:rt_nes_nmi
+    inc a
+    sta f:rt_nes_nmi
     CALL_NES rt_nmi_vec, nmi_back
     sep #$20
     .a8
+    lda f:rt_nes_nmi
+    dec a
+    sta f:rt_nes_nmi
+    jsl rt_wave_fix         ; (its IRQs' records from the RAM its logic left)
     lda #0
     sta f:rt_nmi_prologue
     jsl rt_irq_vblank_done  ; (if the handler did not read the joypads)
