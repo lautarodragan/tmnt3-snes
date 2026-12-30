@@ -49,7 +49,10 @@ dp_tile:        .res 1
 dp_attr:        .res 2      ; (16 bits: the high byte 0, an index)
 dp_big:         .res 1      ; 8x16 sprites (PPUCTRL bit 5)
 w_base:         .res 2
-nd:             .res 16     ; rt_draw_pieces' direct page: see ND_* below      ; the buffer the drawing writes: 0 (RT_OAM) or RT_OAM2 - RT_OAM
+.segment "NDPAGE"
+nd:             .res 16     ; rt_draw_pieces' direct page (page-aligned: a cycle less
+                            ; per access): see ND_* below
+.segment "BSS"      ; the buffer the drawing writes: 0 (RT_OAM) or RT_OAM2 - RT_OAM
 w_fresh:        .res 1      ; nothing written to it since the DMA took the other
 w_dirty:        .res 1      ; written to since
 oam_attr_low:   .res 256    ; oam_attr_tab in the low WRAM (any data bank reads it)
@@ -617,6 +620,9 @@ ND_Z40  = 3                 ; zp_1D & $40 (ORed into the tile)
 ND_X8   = 4                 ; zp_08 (EORed into the attributes)
 ND_CNT  = 5                 ; the pieces left
 ND_T0   = 6                 ; the top tile
+ND_Y9   = 7                 ; zp_09 (the object's Y, zp_1E taken off)
+ND_XA   = 8                 ; zp_0A (its X)
+ND_C    = 9                 ; zp_0C (the sprites left): back to zp_0C at the end
 
 .macro FAST_LOOP hflip, p2
     .local piece, attr, store, right, skipx, next, vflip, tiles
@@ -624,7 +630,7 @@ piece:
     iny
     lda [ND_PTR],y
     clc
-    adc a:ZP_09
+    adc ND_Y9
     cmp #$C0
     bcc :+
     iny                     ; (below the picture: skipped)
@@ -685,11 +691,11 @@ tiles:
     clc
 .endif
     bpl right
-    adc a:ZP_0A
+    adc ND_XA
     bcc next
     bra store
 right:
-    adc a:ZP_0A
+    adc ND_XA
     bcs next
 store:
     sta a:0,x
@@ -702,7 +708,7 @@ store:
     lda #0                  ; (B = 0 again)
     sep #$20
     .a8
-    dec a:ZP_0C
+    dec ND_C
     bpl next
     jmp full_out
 next:
@@ -757,6 +763,11 @@ next:
     sec
     sbc a:ZP_1E
     sta a:ZP_09
+    sta ND_Y9
+    lda a:ZP_0A
+    sta ND_XA
+    lda a:ZP_0C
+    sta ND_C
     lda [ND_PTR]
     sta a:ZP_0B
     sta ND_CNT
@@ -805,6 +816,8 @@ loop_ph: FAST_LOOP 1, 1
 done_out:
     .a8
     .i16
+    lda ND_C
+    sta a:ZP_0C
     lda #0
     sta a:ZP_0B
     rep #$20
@@ -828,6 +841,8 @@ done_out:
 full_out:
     .a8
     .i16
+    lda ND_C
+    sta a:ZP_0C
     lda ND_CNT
     sta a:ZP_0B
     rep #$30

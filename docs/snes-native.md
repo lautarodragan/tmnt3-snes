@@ -264,6 +264,7 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | CHR registers, remaps, rows | 9ee8066 | 125 | 92 | 104 | 116 |
 | joypads | 342150b | 124 | 91 | 105 | 116 |
 | native `draw_vram_screen` | 7a79863 | 86 | 86 | 103 | 115 |
+| sprite loop's direct page aligned; lag-frame OAM | (this) | 85 | 86 | 101 | 107 |
 
 (*) The sprite drawing and conversion went from 27% to 20% of a frame,
 but that run lagged more (49% of its frames against 31%), and the IRQ
