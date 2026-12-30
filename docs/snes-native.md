@@ -1380,3 +1380,40 @@ in the called code must still return into the right view.
   table, the per-call stores, shadow_done_n), the far calls' remaps. Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an
   assemble-time option.
+
+## 10. Build id
+
+Every SNES build carries the git commit it was built from, so a ROM or a
+savestate (Mesen 2 `.mss`, whose file name can't be trusted) says which
+build it came from. The tag is ASCII, zero-terminated, in a 32-byte
+zero-filled field:
+
+    TMNT3SNES:<sha>[+]
+
+`<sha>` is `git rev-parse --short=7 HEAD`, the same as in the ROM file
+names (`tmnt3-snes-<sha>.sfc`); `+` means the tree had uncommitted changes
+to tracked files; without git (no `.git`) the id is `unknown`.
+
+* **ROM:** `$C0:7FE0-$7FFF` (file offset `$7FE0`), the end of RUNTIME
+  (segment BUILDID, `snes/snes.cfg`, `$C0:7FC0-$7FFF`: the copy code, then
+  the tag). `make snes` writes `build/snes/build_id.inc`
+  (`tools/snes/build_id.py --inc`, rewritten only when the id changes) for
+  `snes/runtime/build_id.asm`. The VERIFY and bench builds carry it too.
+* **WRAM:** `$7F:0000-$001F`. The start-up's last step (`snes/boot.asm`,
+  after WRAM is cleared, before `rt_boot_game` and the game) copies the
+  field there. Nothing else uses bank `$7F` below `$E000` (`RT_SITE_DIRECT`
+  is `$7F:E000-$FFFF`) and the game's RAM clears are of the NES RAM
+  (`$0000-$07FF`), so it stays put through play
+  (`tests/test_snes_build_id.py`). The code before the game is unchanged
+  in size and place: only `boot`'s `JML` target differs.
+
+Reading it:
+
+    python3 -m tools.snes.build_id build/tmnt3-snes.sfc state.mss
+    build/tmnt3-snes.sfc: 1a2b3c4
+    state.mss: 1a2b3c4
+
+The tool searches the file, and for a `.mss` (`MSS`, version words, then
+zlib streams: the screenshot, the ROM's name, the state) every
+decompressed stream, for the tag. In Mesen's memory viewer: WRAM at
+`$10000` (`$7F:0000`), or the ROM at `$7FE0`.

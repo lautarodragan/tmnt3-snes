@@ -21,6 +21,7 @@ pictures with the NES's (`tests/test_snes.py`).
 | `irq.asm` | the MMC3 IRQ: a model of its scanline counter, the SNES timer IRQ that runs the game's IRQ handler at its line, the lines of the handler's writes (`snes/irq_sites.inc`) |
 | `hwentry.asm` | the stores of X or Y (to the entry point of A) |
 | `init.asm`, `data.asm` | `rt_init`; the tables `tools/snes/layout.py` generates |
+| `build_id.asm` | the build id (git commit) at ROM `$C0:7FE0`, copied to WRAM `$7F:0000` at start-up (`docs/snes-native.md` 10) |
 | `nes_palette.txt` | the 64 NES colours, measured from Mesen (`tools/snes/nes_palette.py`) |
 | `test/player.asm`, `test/test.cfg` | the test ROM's driver: plays a trace through the entry points |
 

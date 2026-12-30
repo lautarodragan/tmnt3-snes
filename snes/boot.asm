@@ -5,13 +5,14 @@
 ; interrupt entries, the SNES header and the vectors.
 ;
 ; snes_magic holds "SNES" once the start-up is done (tests/test_snes.py).
+; Its last step puts the build id in WRAM (snes/runtime/build_id.asm).
 
 .p816
 .smart
 
 .include "snes.inc"
 
-.import rt_boot_game, rt_nmi, rt_irq
+.import rt_build_id_boot, rt_nmi, rt_irq
 
 
 .segment "BSS"
@@ -115,7 +116,7 @@ zero:
     sta snes_magic + 2
     sep #$20
     .a8
-    jml rt_boot_game
+    jml rt_build_id_boot    ; the build id to WRAM, then rt_boot_game
 .endproc
 
 ; A DMA on channel 0 from the zero byte: A = mode, X = B-bus register (low
