@@ -1553,6 +1553,48 @@ in the called code must still return into the right view.
   IRQ and vblank work about 25 and the game's own logic (banks 1, 3, $0E
   ...) about 35; what is left at the peaks grows with the enemies' count in
   the game's own code.
+* **The enemies' far calls** (AB; src/bank_1E.asm, in draw_metasprite's
+  spare NES space). Counted per logic frame over stage2_wave's stretch
+  (AA/cnt.py): 58 hw_map_pair calls, 27 push/pop pairs; dispatch_enemy and
+  far_update_enemy_common 6.7 round trips each to banks 2/3, far_get_bg_collision
+  5.8 to the map's pair. Two of them go now without a view switch:
+  * `snes_enemy_handlers`: update_enemies' `jsr dispatch_enemy` ... `jsr
+    far_update_enemy_common` (bank 1, 22 bytes) is one call; for types 1-$4F
+    (but state 0 of types 5 and up, start_enemy_entrance in banks 0/1)
+    banks 2/3 are pushed once, the handler runs, bank 1's test is done in
+    bank 30, update_enemy_common runs, one pop. The NES pops after the
+    handler and pushes again for the common part: the same RAM in the end
+    (the second push writes bank_stack the same byte, bank_select_copy $46
+    either way); A, Y and the flags at both calls and at the end as the NES
+    leaves them (Y $46, A = R7 + 1 with the ADC's flags; the skip path A 0,
+    C set). Other types go through the NES code as before.
+  * `snes_far_bg_collision`: get_bg_collision and what it calls are bank 30
+    code that reads the map pair only by (zp),Y (map_screens, the block
+    grid, map_blocks, map_tile_collision). So the data bank is set to the
+    map pair's view mirrored in banks $00-$3F (HiROM: the same ROM; VIEW_RETURN
+    leaves a data bank below $80 alone, so an interrupt in between does not
+    put it back on rt_view_bank), the view stays, and bank_stack,
+    bank_stack_depth and the registers are as the NES push and pop leave
+    them (the pop is the NES's, a view switch to the same view). One
+    difference: a lagging frame's NMI handler inside reads BANK_NUMBER_A000
+    of the caller's pair into zp_F0 (a scratch byte it then maps back),
+    as for spr_pair_flush. In the waves the map has no collision map
+    (bg_collision_no_map), so the call was almost all far-call cost.
+  Now 30 hw_map_pair calls a logic frame over the stretch. stage2_wave
+  (V/lfdist.py, 449 logic frames): mean 83.1 to 81.7, peak 136.2% to
+  132.2%, frames above 100%: 118 to 104, above 110%: 43 to 26, the highest
+  10-frame mean 115 to 111; bench (lagfree_profile) 80.9 to 79.4. Parity:
+  the 5 tests pass; stage3_2p and stage2_wave at 3000 frames the same as
+  before (stage3_2p's two residuals, $0009/$001E from 3480, are there
+  without this change too). Stage 3 2P's drift: with the enemy part alone
+  +5 at logic frame 3198 (one more lagged frame at 3098: the burst sits at
+  100% lag-free, where a shift of the frame's phase picks the frames that
+  lag; the logic is the same), with both -2 at 3200 (W/sdrift.py, at most
+  +1; bsnes the same). Bench lag-free: intro 57.2, attract 62.3 to 61.5,
+  stage 2 73.0 to 72.1, stage 2 2P 79.3 to 78.3, stage 3 66.4, stage 3 2P
+  79.7 to 79.4, stage2_wave 80.9 to 79.4. Pictures and OAM against the
+  last round's (O/imgcmp, oamcmp, 7 plays) identical; introcmp 1210/1210,
+  stagecmp 1832/1949/1827, U/flips.py 63.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
