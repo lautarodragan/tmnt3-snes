@@ -59,7 +59,7 @@ def runtime_labels():
     return sorted(set(out))
 
 
-RT_MODULES = ["ppu", "oam", "vblank", "apu", "data", "verify", "init", "hwentry", "nmi", "irq"]
+RT_MODULES = ["ppu", "oam", "vblank", "apu", "data", "verify", "init", "hwentry", "nmi", "irq", "build_id"]
 
 
 def program_labels():
