@@ -27,6 +27,17 @@ times each instruction runs per logic frame (at most as often as on the
 normal run: that takes out the wait loops the faster CPU spins in); each
 is charged the cycles it takes on the normal run. That is the number to
 bring under 100%.
+
+Two corrections keep it from moving with the normal run's lag (docs/
+snes-native.md 9, "The lag-free figure"): the counts are capped at the
+normal run's only where the overclocked run runs an instruction more than
+SPIN times as often (a wait loop: before, every instruction was capped,
+which undercounted the per-frame work a lagging run drops with its
+pictures), and the DMA starts are charged what the overclocked run's own
+transfers take (its "max" overclock costs 3 master cycles a CPU cycle and
+a DMA byte, the real DMA 8 a byte: DMA_COST), not the normal run's average,
+which grows with the transfers a lagging frame piles up. --cap-all gives
+the old figure.
 """
 import argparse
 import os
@@ -68,6 +79,21 @@ def feeder(c):
     """A function to call after every emulated frame: the VERIFY mailboxes
     (the RNG, sync.rng_value(i), and the pads) for the next logic frame i."""
     return sync.Feeder(c)
+
+
+# snes9x's "max" overclock makes every CPU cycle and every DMA byte cost 3
+# master cycles; a DMA byte costs 8 (SLOW_ONE_CYCLE)
+DMA_COST = 8 / 3
+SPIN = 2
+
+
+def dma_starts():
+    """The runtime's DMA starts (STA MDMAEN, $8D $0B $42) as profiler
+    indices: the runtime runs in bank $C0 (snes/snes.cfg). Only executed
+    ones count, so a match in data does no harm."""
+    import re
+    code = open(os.path.join(ROOT, "build", "snes", "runtime.bin"), "rb").read()
+    return [0xC00000 + m.start() for m in re.finditer(b"\x8d\x0b\x42", code)]
 
 
 def labels():
@@ -157,6 +183,9 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("stretches", nargs="*", default=["intro", "attract", "stage2", "stage2_2p"])
     ap.add_argument("--frames", type=int, default=1500)
+    ap.add_argument("--cap-all", action="store_true",
+                    help="the old lag-free figure (before 2026-12): every instruction capped at its "
+                    "normal-run count, the DMA starts charged the normal run's average")
     ap.add_argument("--no-verify", action="store_true",
                     help="the normal builds (the RNG, and so the plays, then depend on timing)")
     args = ap.parse_args(argv)
@@ -172,6 +201,7 @@ def main(argv):
     import numpy as np
     from tools.snes import profile
     lb = labels()
+    dma_pcs = dma_starts()
     prog = profile.program_labels()
     idle = [a for a, n in prog[31] if n == "reset_handler"][0]
     nxt = min(a for a, n in prog[31] if a > idle)
@@ -212,11 +242,26 @@ def main(argv):
         L.retro_prof_clear()
         of, ol = stretch(s, name, args.frames, begin=L.retro_prof_clear)
         ct2 = np.ctypeslib.as_array(L.retro_prof_counts(), shape=(1 << 24,)).astype(np.float64)
+        L.retro_prof_cycles.restype = ctypes.POINTER(ctypes.c_uint32)
+        cy2 = np.ctypeslib.as_array(L.retro_prof_cycles(), shape=(1 << 24,)).astype(np.float64)
         ct2[idle_mask] = 0
-        # (an instruction runs no more often per logic frame without lag than
-        # with it: the cap takes out the wait loops the faster CPU spins in)
-        lag_free_counts = np.minimum(ct2 / max(1, ol), per_logic)
-        lagfree = 100.0 * float((lag_free_counts * avg).sum()) / (262 * 1364)
+        # the wait loops the faster CPU spins in: an instruction that runs
+        # more than twice as often per logic frame as on the normal run is
+        # counted as often as there (args.cap_all: every instruction, the
+        # old figure)
+        oc_counts = ct2 / max(1, ol)
+        if args.cap_all:
+            lag_free_counts = np.minimum(oc_counts, per_logic)
+        else:
+            lag_free_counts = np.where(oc_counts > SPIN * per_logic, per_logic, oc_counts)
+        cost = avg.copy()
+        if not args.cap_all:
+            # the DMA starts: charged the bytes the overclocked run itself
+            # transfers (DMA_COST), not the normal run's average
+            for pc in dma_pcs:
+                if ct2[pc] > 0:
+                    cost[pc] = cy2[pc] / ct2[pc] * DMA_COST
+        lagfree = 100.0 * float((lag_free_counts * cost).sum()) / (262 * 1364)
         s.close()
         if of > ol * 1.02:
             print("  (the overclocked run lagged too: %d frames for %d logic frames)" % (of, ol))

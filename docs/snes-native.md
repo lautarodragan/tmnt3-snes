@@ -290,7 +290,41 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | native `draw_vram_screen` | 7a79863 | 86 | 86 | 103 | 115 |
 | sprite loop's direct page aligned; lag-frame OAM | (this) | 85 | 86 | 101 | 107 |
 | objects and CHR of one frame; `hw_map_pair` without the second write (**) | d401f48 | 85 | 85 | 98 | 110 |
-| status bar on BG2, no known picture (**) | (this) | 88 | 88 | 103 | 113 |
+| status bar on BG2, no known picture (**) | a7a0c29 | 88 | 88 | 103 | 113 |
+| the same on the new figure (***) | a7a0c29 | 88.1 | 88.7 | 106.8 | 115.3 |
+| sound driver runs per vblank, a packet per run (***) | 54297e9 | 89.3 | 90.0 | 108.3 | 116.4 |
+
+(***) From here the lag-free figure is the one below ("The lag-free
+figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
+2P 115.3.
+
+**The lag-free figure** (tools/snes/bench.py). It counts each instruction's
+runs per logic frame on an overclocked run that does not lag and charges
+each the cycles it takes on the normal run. Two parts of it moved with the
+normal run's lag, and are changed:
+
+* the counts were capped at the normal run's, to take out the wait loops
+  the faster CPU spins in. But a lagging normal run drops frames' pictures,
+  so it runs the per-frame work (rt_frame_end, tpl_apply, row_bit, the
+  vblank's transfers) less often per logic frame than a lag-free one: the
+  cap undercounted that work, more the more the run lagged. Now only an
+  instruction that runs more than twice as often as on the normal run is
+  capped (a wait loop: hundreds of times as often).
+* the DMA starts (the two `STA MDMAEN` of rt_vblank's queue) were charged
+  the normal run's average, which grows with the transfers a lagging frame
+  piles up. Now they are charged what the overclocked run's own transfers
+  take: snes9x's "max" overclock costs 3 master cycles for every CPU cycle
+  and every DMA byte, so its cycles times 8/3 are the real DMA's 8 a byte.
+
+Checked by adding a known cost: a loop of 1000 and 3000 iterations in
+rt_frame_end (once per logic frame; 9.1 points per 1000 on stage 2 2P), the
+normal run's lag going from 41.6% to 42.6% and 46.3% (stage 2 2P) and from
+5% to 37% (attract). The figure rose by the loop's cost within 0.1 and
+0.0 points on stage 2 2P (the old one: +1.2 and -1.0), 0.4 on stage 2 and
+0.7 on the attract (old: 0.9 and 0.3). Two builds with the code moved by a
+few bytes (no other change) read within 0.3. The old figure read low by
+about 2 (stage 2 2P) to 4 (stage 2, lag 28%) points; `--cap-all` still
+gives it.
 
 (**) Stage 2 2P's lag-free figure moves with the lag of the normal run
 (its DMA instructions are charged the normal run's average cycles, which
