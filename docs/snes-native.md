@@ -1595,6 +1595,61 @@ in the called code must still return into the right view.
   79.7 to 79.4, stage2_wave 80.9 to 79.4. Pictures and OAM against the
   last round's (O/imgcmp, oamcmp, 7 plays) identical; introcmp 1210/1210,
   stagecmp 1832/1949/1827, U/flips.py 63.
+* **The enemies' loop without a view switch per enemy** (AC;
+  src/bank_1F.asm `snes_enemy_loop`, snes/runtime/enemy.asm). update_enemies'
+  loop over the slots 7-0 runs from bank 31 (bank 1 jumps there after its
+  first part; bank 1's slot code ends at its rts, once per slot, in the
+  SNES build). Banks 2/3 are pushed for the first slot whose handler runs
+  (types 1-$4F, not state 0 of types 5 and up: snes_enemy_handlers' fast
+  part) and stay mapped across the slots, with bank_stack and
+  bank_stack_depth as the NES push leaves them (during a handler they are
+  the NES's exactly), until a slot needs bank 1's own code (a boss: bank
+  1's far_update_boss, update_boss_flash, update_enemy_shadow, loc_01DA82;
+  types $C0 and up: loc_01DB7F; the NES dispatch, types $50-$BF or state
+  0: snes_enemy_handlers, update_enemy_shadow, loc_01DA4E) or the loop
+  ends: then the NES pop (registers kept). Bank 1's work around the handler
+  (the timers and the type's checks; update_enemy_shadow and loc_01DA4E to
+  the slot's end) is the runtime's transcript (RUNTIME2: rt_enemy_pre,
+  rt_enemy_post), every RAM write in its order. tbl_enemy_types is bank 1's
+  data: with banks 2/3 mapped it is read in bank 1's view mirrored in banks
+  $00-$3F (the first try read bank 3's bytes there: parity caught it at
+  stage 2's logic frame 2036). One difference in between, as for
+  snes_far_bg_collision: a lagging frame's NMI handler between two slots
+  reads BANK_NUMBER_A000 of banks 2/3's view (zp_F0). tools/snes/profile.py
+  knows the module. Measured: stage2_wave (V/lfdist.py, 449 logic frames)
+  peak 132.2% to 130.9%, frames above 100%: 104 to 96, above 110%: 26 to
+  21, the highest 10-frame mean 111 to 110, mean 81.7 to 81.6; bench
+  lag-free: stage2_wave 79.4 (the same), and a little more elsewhere, where
+  few slots run a handler and the per-slot calls cost more than the switches
+  saved: attract 61.5 to 61.8, stage 2 72.1 to 72.2, stage 2 2P 78.3 to
+  78.5, stage 3 66.4 to 66.7, stage 3 2P 79.4 to 79.8 (its drift test
+  passes: W/sdrift.py at most +1, -1 at 3200, bsnes the same). In the
+  window of logic frames 115-150 (W/lfwin.py, a first version with one more
+  JSR per slot) the work less the idle loop 102.0 to 101.3. Small: the view
+  switches saved (hw_map_pair 3.7% to 3.2% over the stretch, the push and
+  the pop) are about what the transcripts cost more than bank 1's code (a
+  JSL and RTL each, the class's dispatch in bank 31).
+  **A transcript is no faster than the NES code it copies**: the views and
+  RUNTIME2 are both FastROM, the RAM the same WRAM, so a native routine
+  pays only where it does less (16-bit work, skipped checks, no remaps).
+  Bank 3's movement set (compute_enemy_next_x/y, apply_enemy_z_velocity,
+  set_enemy_attack_box: 3.4 points in the window, 30-40 instructions a
+  call, 8-bit adds of bytes 8 apart) and bank 1's per-slot checks (now
+  about 2.8 points: rt_enemy_pre 1.5, shadow 1.5 less, tail 1.1, in the
+  window) have little of that to offer: rewritten at their best they would
+  give perhaps 2-3 points of the 30 the peaks need. In the window the
+  runtime is 61 of 101 points (the sprite path about 20, the bands, PPU
+  writes, IRQ and vblank work about 25): that is where the peaks are.
+* **Stage 3 2P's residual** (`$0009`, `$001E` from logic frame 3480,
+  SNES_PARITY_PLAYS=stage3_2p): one logic frame only (AC/pdiff2.py, 3478-3484:
+  only 3480 differs), the last object's zp_09 and zp_1E as draw_objects
+  leaves them: NES $8C/$FA, SNES $8D/$F9; their sum (obj_y, $86) the same,
+  zp_1E = obj_z - sprite_wave_y one less: another object of the same obj_y
+  drawn last, or the same one cut off at another point (the 64 sprites used
+  up). No RAM but these two scratch bytes differs, before or after; the
+  objects drawn in that frame are not compared (OAM is not RAM). Not found
+  yet: a trace of rt_draw_objects at that frame against the NES
+  draw_objects' (slot by slot, zp_0C) would say which.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
