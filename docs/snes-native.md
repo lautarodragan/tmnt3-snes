@@ -293,7 +293,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | status bar on BG2, no known picture (**) | a7a0c29 | 88 | 88 | 103 | 113 |
 | the same on the new figure (***) | a7a0c29 | 88.1 | 88.7 | 106.8 | 115.3 |
 | sound driver runs per vblank, a packet per run (***) | 54297e9 | 89.3 | 90.0 | 108.3 | 116.4 |
-| sprite loop on pre-converted shadows, word stores (9.2) | (this) | 89.3 | 87.7 | 103.7 | 109.7 |
+| sprite loop on pre-converted shadows, word stores (9.2) | 8932dc7 | 89.3 | 87.7 | 103.7 | 109.7 |
+| leaner `rt_bands`; the template's scroll entries as code (9.2) | (this) | 89.1 | 87.7 | 100.5 | 106.5 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -568,4 +569,24 @@ in the called code must still return into the right view.
   790 master cycles, from about 1190. The objects shown are the same as
   before in every frame of 1500 logic frames of stage 1, 1 (2P), 2 (2P),
   3, 5 and the attract (overclocked VERIFY runs, old against new).
+* **The water's bands** (`rt_bands`, ppu.asm): the per-band loop
+  keeps the records (a full build needs them) but takes the latches from a
+  copy of `scroll_band_lines` (copied when the table's address changes)
+  and builds both values from one load (the all-new value x | nametable,
+  the first one that & $0107 | the old coarse X): 5.6% to 4.1% of a frame.
+  **The template's scroll entries** (tpl_compile, tpl_apply, split.inc):
+  the kind 1 entries of a buffer's patch list are compiled into code in
+  bank $7E (TPL_CODE_A/B: `lda value; and #$03FF; sta HOFS` per entry,
+  then RTL) that tpl_apply calls: 3.1% to 0.5%. The pictures are the same
+  as before in every frame (overclocked VERIFY runs of stage 1, 2 (2P), 3
+  and the attract, old against new).
+  Not done: the bands as HDMA values with no records at all (the records'
+  long stores are most of what is left: about 900 master cycles a band);
+  that needs the full build to take the bands from another place.
+  `tpl_apply_obj`'s copy of 32 bytes unrolled (or by MVN) makes
+  tests/test_snes_oam_chr.py fail in stage 2 2P (frames whose first OBSEL
+  entry has the status bar's banks: the NES NMI handler's `set_chr_banks`
+  lands below the picture's first line, the frame phase of item (2) above;
+  the objects shown are right in those frames), so it stays a loop until
+  the phase is fixed.
 

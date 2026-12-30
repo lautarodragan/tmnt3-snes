@@ -180,6 +180,8 @@ band_nt:        .res 2      ; its nametable: 0 or 256
 band_coarse:    .res 2      ; the coarse X (* 8) the PPU has before it
 band_line:      .res 2
 band_last:      .res 1      ; C at the end
+band_lat_src:   .res 2      ; the table band_lat is a copy of
+band_lat:       .res 14     ; the latches (rt_band_lines)
 .segment "CODE"
 ; set_chr_banks / set_chr_banks_lag (bank 31) in one call: R0 = $30, R1 =
 ; $32, R2-R5 = the 4 bytes at $34 (A = 0) or $38 (A = 1, the lagged NMI's),
@@ -345,25 +347,34 @@ band_last:      .res 1      ; C at the end
     tya
     and #$00FF
     tay
-    lda rt_split_count      ; X: the next record's offset (rt_split_count at the end)
+    lda rt_band_lines       ; the latches (the table is in bank 31: every view)
+    cmp band_lat_src
+    beq :++
+    sta band_lat_src
+    phx
+    tax
+    phy
+    ldy #0
+    sep #$20
+    .a8
+:   lda a:$0000,x
+    sta band_lat,y
+    inx
+    iny
+    cpy #14
+    bne :-
+    rep #$20
+    .a16
+    ply
+    plx
+:   lda rt_split_count      ; X: the next record's offset (rt_split_count at the end)
     asl
     asl
     tax
-@band:
-    lda $03AC,y
-    and #$0001
-    xba
-    sta band_nt
-    lda $039E,y
-    and #$00FF
-    sta band_x
+@band:                      ; Y: the band
     lda a:irq_cur
     clc
     adc #2
-    cmp #240
-    bcc :+
-    lda #240
-:   sta band_line
     cmp #230                ; (below the SNES picture: no records)
     bcs @recs_full
     cpx #(512 - 2) * 4
@@ -372,31 +383,27 @@ band_last:      .res 1      ; C at the end
     sta f:RT_SPLITS,x
     inc a
     sta f:RT_SPLITS + 4,x
-    lda band_x
-    ora band_nt
-    sta f:RT_SPLITS + 6,x
-    lda band_x
-    and #$0007
+    lda $03AC,y             ; (C: the nametable)
+    lsr
+    lda $039E,y
+    and #$00FF
+    bcc :+
+    ora #$0100
+:   sta f:RT_SPLITS + 6,x   ; all new
+    and #$0107
     ora band_coarse
-    ora band_nt
-    sta f:RT_SPLITS + 2,x
+    sta f:RT_SPLITS + 2,x   ; the old coarse X
     txa
     clc
     adc #8
     tax
 @recs_full:
-    lda band_x
+    lda $039E,y
     and #$00F8
     sta band_coarse
     cpy #$000D
     bcs @done               ; the last band: the next IRQ is the handler's own
-    stx band_rp
-    tya                     ; the latch: the table (bank 31, in every view) + k
-    clc
-    adc rt_band_lines
-    tax
-    lda a:$0000,x
-    ldx band_rp
+    lda band_lat,y          ; the latch: the next band's line
     and #$00FF
     sec
     adc a:irq_cur
@@ -404,7 +411,7 @@ band_last:      .res 1      ; C at the end
     bcs @past
     sta a:irq_cur
     iny
-    jmp @band
+    bra @band
 @past:
     lda #1
     sta band_last
@@ -415,6 +422,16 @@ band_last:      .res 1      ; C at the end
     sta rt_split_count
     jsr hash_count          ; (their shape: their number and the first line,
                             ; the lines from the table)
+    lda $039E,y             ; the last band's X, line
+    and #$00FF
+    sta band_x
+    lda a:irq_cur
+    clc
+    adc #2
+    cmp #240
+    bcc :+
+    lda #240
+:   sta band_line
     ; the PPU as the last band leaves it
     sep #$20
     .a8

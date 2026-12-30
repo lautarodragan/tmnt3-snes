@@ -95,6 +95,7 @@ np_key:     .res 2
 ao_n:       .res 2          ; assign_obj: the sets of its last full pass
 ao_cfg:     .res 32
 np_fast:    .res 2          ; tpl_compile, tpl_apply: the buffer's compiled list
+np_code:    .res 2          ; tpl_compile: the next byte of the buffer's code
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -115,6 +116,9 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bpl :-
     ldx #.loword(RT_HDMA_A)
     stx hdma_front
+    lda #$6B                    ; (the templates' code: none yet, RTL)
+    sta f:TPL_CODE_A
+    sta f:TPL_CODE_B
     rts
 .endproc
 
@@ -1032,6 +1036,8 @@ TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
 TPL_FAST_A = $A800              ; per buffer: its patch list compiled (tpl_compile):
 TPL_FAST_B = $AE00              ;   kind 1 sources (count, then HOFS and record value
 TPL_SLOW   = $400               ;   addresses), and at +TPL_SLOW the other entries
+TPL_CODE_A = $7EC000            ; per buffer: the kind 1 entries as code (tpl_compile:
+TPL_CODE_B = $7EC800            ;   9 bytes an entry, then RTL; run by tpl_apply)
 SRC_START  = $FFFF
 SRC_FIXED  = $FFFE
 
@@ -1341,11 +1347,14 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     rep #$20
     .a16
     ldx #TPL_FAST_A
+    ldy #.loword(TPL_CODE_A)
     lda tpl_patch
     cmp #TPL_PAT_A
     beq :+
     ldx #TPL_FAST_B
+    ldy #.loword(TPL_CODE_B)
 :   stx np_fast
+    sty np_code
     stz a:$0000,x               ; (counts)
     stz a:TPL_SLOW,x
     txa
@@ -1381,16 +1390,20 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda a:$0000,x               ; the HOFS's offset in the buffer
     clc
     adc b_buf
-    ldx np_key
+    ldx np_code                 ; as code: lda value; and #$03FF; sta HOFS
+    sta a:$0007,x
+    lda #$00AD                  ; (lda abs)
     sta a:$0000,x
-    pla
-    sta a:$0002,x
+    pla                         ; (the record value's address)
+    sta a:$0001,x
+    lda #$FF29                  ; and #$03FF
+    sta a:$0003,x
+    lda #$8D03                  ; (sta abs)
+    sta a:$0005,x
     txa
     clc
-    adc #4
-    sta np_key
-    ldx np_fast
-    inc a:$0000,x
+    adc #9
+    sta np_code
     plx
     bra @next
 @slow:
@@ -1415,6 +1428,9 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     dec tpl_end
     bne @entry
 @done:
+    ldx np_code
+    lda #$006B                  ; rtl
+    sta a:$0000,x
     plb
     rts
 .endproc
@@ -1445,28 +1461,17 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     plb
     rep #$20
     .a16
+    ; the kind 1 entries: the record's value, by the code tpl_compile made
     ldx #TPL_FAST_A
     lda tpl_patch
     cmp #TPL_PAT_A
-    beq :+
-    ldx #TPL_FAST_B
-:   stx np_fast
-    ; the kind 1 entries: the record's value
-    lda a:$0000,x
-    beq @slow_list
-    sta tpl_end
-:   lda a:$0004,x               ; the record's value
-    tay
-    lda a:$0000,y
-    and #$03FF
-    ldy a:$0002,x               ; the HOFS
-    sta a:$0000,y
-    inx
-    inx
-    inx
-    inx
-    dec tpl_end
-    bne :-
+    bne :+
+    stx np_fast
+    jsl TPL_CODE_A
+    bra @slow_list
+:   ldx #TPL_FAST_B
+    stx np_fast
+    jsl TPL_CODE_B
 @slow_list:
     ldx np_fast
     lda a:TPL_SLOW,x
