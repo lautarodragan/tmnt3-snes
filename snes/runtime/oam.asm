@@ -27,7 +27,7 @@
 
 .export rt_oam_dma, rt_oam_init, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .export rt_draw_pieces, rt_draw_oam_pieces, rt_hide_rest, rt_hide_to_end
-.import rt_ctrl
+.import rt_ctrl, rt_spr_pair, rt_pair_bank
 
 .segment "BSS"
 rt_oam_dirty:   .res 1
@@ -673,7 +673,7 @@ shadow_tab:
 .endrepeat
 .segment "CODE"
 
-.macro SHADOW_LOOP z40
+.macro SHADOW_LOOP z40, chk
     .local piece, neg, store, vflip, adv, next, full
 piece:                          ; Y: the piece, X: its objects (A 8, index 16 bits)
     lda a:0,y                   ; Y offset
@@ -710,8 +710,10 @@ adv:
     tax
     sep #$20
     .a8
+.if chk
     dec z:ZP_0C
     bmi full
+.endif
 next:
     iny
     iny
@@ -719,9 +721,13 @@ next:
     iny
     dec z:ZP_0B
     bne piece
+.if chk
     jmp shadow_done
 full:
     jmp shadow_full
+.else
+    jmp shadow_done_n
+.endif
 neg:
     clc
     adc z:ZP_0A
@@ -758,9 +764,15 @@ nd_end:     .res 2
     lda f:rt_ctrl
     and #CTRL_SPR16
     beq @slow_v
-    phb
-    pla
+    lda a:rt_spr_pair       ; the pair's view (draw_metasprite leaves its map for
+    beq :+                  ; draw_objects' end, src/bank_1E.asm) or the data bank's
     and #$1F
+    tax
+    lda a:rt_pair_bank,x
+    bra :++
+:   phb
+    pla
+:   and #$1F
     sta a:nd_view
     lda a:dp_var
     asl
@@ -779,7 +791,23 @@ nd_end:     .res 2
 @slow_v:
     lda a:dp_var
 @slow:
+    pha
+    lda a:rt_spr_pair
+    bne @slow_pair
+    pla
     jml draw_pieces_slow
+@slow_pair:                 ; (the pieces from the pair's view: the data bank)
+    phb
+    and #$1F
+    tax
+    lda a:rt_pair_bank,x
+    pha
+    plb
+    lda 2,s                 ; (the variant)
+    jsl draw_pieces_slow
+    plb
+    pla                     ; (C kept)
+    rtl
 @fast:
     phb                     ; (the view, for the return)
     pha
@@ -821,6 +849,19 @@ nd_end:     .res 2
     lda a:0,y               ; the count
     sta ZP_0B
     iny
+    bit ZP_0C               ; no more pieces (A) than sprites left (zp_0C, not
+    bmi @chk                ; negative: the NES's check stops at the first piece
+    cmp ZP_0C               ; then): the loop without the 64-sprite check, zp_0C
+    beq :+                  ; counted down at the end
+    bcs @chk
+:   lda ZP_1D
+    and #$40
+    bne :+
+    jmp loop_n
+:   sta a:nd_z40
+    stz a:nd_z40 + 1
+    jmp loop_nz
+@chk:
     lda ZP_1D
     and #$40
     bne :+
@@ -830,8 +871,40 @@ nd_end:     .res 2
     jmp loop_sz
 .endproc
 
-loop_s:  SHADOW_LOOP 0
-loop_sz: SHADOW_LOOP 1
+loop_s:  SHADOW_LOOP 0, 1
+loop_sz: SHADOW_LOOP 1, 1
+loop_n:  SHADOW_LOOP 0, 0
+loop_nz: SHADOW_LOOP 1, 0
+
+shadow_done_n:              ; (the loop without the check: zp_0C less the pieces drawn)
+    .a8
+    .i16
+    rep #$20
+    .a16
+    txa
+    sec
+    sbc #.loword(RT_OAM)
+    sbc a:w_base
+    lsr
+    sep #$20
+    .a8
+    pha
+    sec
+    sbc ZP_1B               ; (the pieces drawn * 4)
+    lsr
+    lsr
+    eor #$FF
+    sec
+    adc ZP_0C
+    sta ZP_0C
+    pla
+    sta ZP_1B
+    plp
+    .i8
+    tax                     ; (X: zp_1B, as the NES code leaves it)
+    plb
+    clc
+    rtl
 
 shadow_done:                ; (zp_0B 0)
     .a8

@@ -60,21 +60,72 @@ apu_queued:     .res 1
 .segment "CODE"
 
 ; --- register stores -----------------------------------------------------------
+; A register's store in a few instructions: its value, its written bit, and
+; for a length load ($4003/$4007/$400B/$400F) the channel's running bit if
+; it is enabled (apu_store's work, folded for the register); $4015 and an
+; indexed store past $4013 go through apu_store. A and P kept
 .macro APU_W n
     php
     sep #$20
-    sta f:apu_val
-    lda #n
-    jmp apu_store
+    sta f:rt_apu_packet + n
+    pha
+    lda f:rt_apu_packet + 20 + (n >> 3)
+    ora #(1 << (n & 7))
+    sta f:rt_apu_packet + 20 + (n >> 3)
+.if (n & 3) = 3 && n < $10
+    lda f:apu_enabled
+    and #(1 << (n >> 2))
+    ora f:rt_apu_packet + 23
+    sta f:rt_apu_packet + 23
+.endif
+    pla
+    plp
+    rtl
 .endmacro
 
 .macro APU_X n
+    .local slow
     php
     sep #$20
+    .a8
+    .i8
+    cpx #$14 - n                ; (the index registers 8 bits: the game's)
+    bcs slow
+    sta f:rt_apu_packet + n,x
+    phb
+    pha
+    phy
+    lda #$80
+    pha
+    plb                         ; WRAM variables through $0000-$1FFF
+    lda f:apu_wbyte + n,x
+    tay
+    lda f:apu_wbit + n,x
+    ora a:rt_apu_packet + 20,y
+    sta a:rt_apu_packet + 20,y
+    lda f:apu_lbit + n,x
+    beq :+
+    and a:apu_enabled
+    ora a:rt_apu_packet + 23
+    sta a:rt_apu_packet + 23
+:   ply
+    pla
+    plb
+    plp
+    rtl
+slow:
     sta f:apu_val
     txa
     clc
     adc #n
+    jmp apu_store
+.endmacro
+
+.macro APU_W_SLOW n
+    php
+    sep #$20
+    sta f:apu_val
+    lda #n
     jmp apu_store
 .endmacro
 
@@ -98,13 +149,32 @@ rt_apu_w10: APU_W $10
 rt_apu_w11: APU_W $11
 rt_apu_w12: APU_W $12
 rt_apu_w13: APU_W $13
-rt_apu_w15: APU_W $15
+rt_apu_w15: APU_W_SLOW $15
 rt_apu_w17:                     ; the frame counter: nothing to do
     rtl
 rt_apu_x00: APU_X $00
 rt_apu_x01: APU_X $01
 rt_apu_x02: APU_X $02
 rt_apu_x03: APU_X $03
+
+; per register $4000-$4013: its byte of the written bits (packet bytes
+; 20-22), its bit there, the running bit its length load sets (0: none)
+apu_wbyte:
+.repeat $14, i
+    .byte i >> 3
+.endrepeat
+apu_wbit:
+.repeat $14, i
+    .byte 1 << (i & 7)
+.endrepeat
+apu_lbit:
+.repeat $14, i
+    .if (i & 3) = 3 && i < $10
+        .byte 1 << (i >> 2)
+    .else
+        .byte 0
+    .endif
+.endrepeat
 
 ; entered with P pushed (by the stub), A8 = register, apu_val = value
 .proc apu_store

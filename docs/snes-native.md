@@ -301,7 +301,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | cd726e3 | 70.2 | 77.4 | 93.7 | 102.6 |
 | an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | 683dd65 | 68.4 | 77.4 | 93.8 | 102.4 |
 | the queue's rows and attribute bytes (9.2) | d507fe8 | 66.8 | 77.1 | 93.8 | 102.5 |
-| PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | (this) | 64.9 | 75.4 | 92.1 | 100.6 |
+| PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | d9bda89 | 64.9 | 75.4 | 92.1 | 100.6 |
+| the sprite pair mapped once per draw_objects; leaner remaps, APU stores, sound bank maps, sprite loop (9.2) | (this) | 64.0 | 74.2 | 89.4 | 96.4 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -798,6 +799,45 @@ in the called code must still return into the right view.
   starts at 241-248, and its prologue through the runtime takes 30-65 lines
   against the NES's 7-14), and the intro's scenes come about 4 frames later
   per scene than on the NES (a drift the lag-free comparison does not see).
+* **The sprite pair once per draw_objects** (src/bank_1E.asm, R). The NES's
+  draw_metasprite maps pair $10 or $12 for every object (its pointer tables
+  at $A000, its pieces); the SNES build reads the tables from that pair's
+  view by long addressing (`spr_lda`: banks $88 and $89, the views of
+  snes/views.txt that oam.asm's SPR_VIEW_A/B name), leaves the pair in
+  `rt_spr_pair` and maps it once at draw_objects' end (`spr_pair_flush`,
+  also before a full OAM's early return and before the unused $A000-only
+  map), so the bank registers, `bank_select_copy` and the bank stack end as
+  the NES leaves them. `rt_draw_pieces` takes the shadow from that pair's
+  view, and its general loop reads the pieces with the data bank on it
+  (restored before it returns). An NMI's push_bank_pair in between reads
+  BANK_NUMBER_A000 of the view mapped before and its pop maps that again.
+  `hw_map_pair` itself lost four instructions, and writes `bank_select_copy`
+  before the IRQs are on again (an IRQ handler writes it back to the bank
+  select: after `plp` it could leave the select on R7). Stage 2 2P: from 34
+  remaps a logic frame to about 25, `hw_map_pair` 6.9% to 5.2%.
+* **APU stores** (apu.asm): each `rt_apu_wNN` stores its value and written
+  bit directly (and the running bit of a length load), each `rt_apu_xNN`
+  by tables indexed by X; only $4015 and an index past $4013 go through
+  `apu_store`. About 5 stores a logic frame in stage 2 2P: 1.5% (apu_store) to
+  0.7% (the stores).
+* **The sound driver's bank maps** (bank $1A's channel loop, `hw_sound_bank`
+  in bank 31): the select and data writes of each channel's data bank at
+  $C000 in one call (the view from the runtime's table, `hw_map_pair`'s
+  guard), not two runtime calls (rt_mmc3_data about 990 master cycles each,
+  5 a frame); the channel loop keeps the NES size.
+* **The sprite loop without the 64-sprite check** (oam.asm, `loop_n` and
+  `loop_nz`): an object with no more pieces than sprites left (zp_0C not
+  negative) is drawn without the per-piece `dec zp_0C; bmi`, zp_0C counted
+  down once at the end. The parity test caught a first version that took
+  zp_0C as unsigned: a negative zp_0C (the NES stops at the first piece) drew
+  the whole object (stage 2 2P, logic frame 4179: zero page $08-$1F).
+  Pictures old against new (overclocked VERIFY, 1500 logic frames of stage
+  1, 2 (2P), 3, 5, the attract, the intro): the OAM the same in every frame;
+  the title logo's wave differs in three pictures (the old build dropped one
+  of them) and stage 3 in 12 single frames, the parallax bands one pixel on
+  (the old build showed the previous frame's band scroll there: the NES NMI
+  handler, now faster, writes it before the first split; not checked against
+  the NES). NES against SNES (introcmp): 1207 of 1210 as before.
 * **Next** (not done): the box scenes' frame end after a screen (a full
   build, about 100 lines: build_picture, write_entries, set_channel,
   assign_images) and their prologue (rt_ppu_write_2006/2000 and

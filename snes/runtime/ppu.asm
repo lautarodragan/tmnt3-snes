@@ -36,7 +36,7 @@
 .endif
 .export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank
+.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank, rt_spr_pair
 .import rt_chr_bg
 .export rt_nmi_prologue
 
@@ -55,6 +55,8 @@ rt_chr_dirty:   .res 1      ; bit n: Rn changed since the last vblank
 rt_prg:         .res 2      ; R6, R7
 rt_views_on:    .res 1      ; set by the port's start-up: R6/R7 switch views (not in tests)
 rt_view_bank:   .res 1      ; $80 + the view the game runs in
+rt_spr_pair:    .res 1      ; the pair draw_objects' sprites are drawn from, its map left
+                            ; for the end (src/bank_1E.asm, spr_pair_flush; 0: none)
 rt_vlog:        .res 1
 rt_nmitimen:    .res 1      ; NMITIMEN's value (the NMI held off around a view switch; irq.asm's timer)
 rt_pal:         .res 32     ; palette RAM
