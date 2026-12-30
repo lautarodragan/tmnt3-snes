@@ -896,6 +896,10 @@ vs_src:    .res 2           ; literal: the offset of the next byte at (zp_08)
 vs_left:   .res 2           ; bytes of the command left
 vs_k:      .res 2
 vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty at the end)
+vs_room:   .res 2           ; emit_fast: tiles left before the attributes (0: unknown)
+vs_x:      .res 2           ;   the tilemap offset of v (bit 15: RT_ATTR's)
+vs_n:      .res 2           ; emit's unrolled loops: the bytes left, the entry
+vs_jmp:    .res 2
 .segment "CODE"
 .proc rt_vram_screen
     php
@@ -905,6 +909,8 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
     .i16
     stz vs_nt
 @address:
+    ldx #0
+    stx vs_room
     jsl rt_ppu_read_2002
     ldy #1
     lda (VS_PTR),y
@@ -944,7 +950,7 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
 :   sta vs_left
     sep #$20
     .a8
-    jsr emit
+    jsr emit_fast
     lda #2
     bra @advance
 @new_address:
@@ -975,7 +981,7 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
 :   sta vs_left
     sep #$20
     .a8
-    jsr emit
+    jsr emit_fast
     lda VS_CNT
     inc
     bra @advance
@@ -994,7 +1000,7 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
 :   sta vs_left
     sep #$20
     .a8
-    jsr emit
+    jsr emit_fast
     lda vs_val
     sta VS_SEQ
     lda #2
@@ -1013,6 +1019,166 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
     stx rt_rows + 6
 :   plp
     rtl
+.endproc
+
+; emit, with a fast path for a command that stays in the tiles of one
+; nametable with increment 1 (the state, vs_room and vs_x, kept from one
+; command to the next): the unrolled loops straight away
+.proc emit_fast
+    .a8
+    .i16
+    rep #$20
+    .a16
+    lda vs_room
+    bne @known
+    lda rt_inc              ; the state from v
+    dec
+    bne @slow_far
+    lda rt_v
+    cmp #$3F00
+    bcs @slow_far
+    cmp #$2000
+    bcc @slow_far
+    and #$03FF
+    cmp #$03C0
+    bcc :+
+    jmp @attr_state
+@slow_far:
+    jmp @slow
+:   sta rt_off
+    lda #$03C0
+    sec
+    sbc rt_off
+    sta vs_room
+    ldx #1
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    ldx #2
+    lda #$0400
+:   ora rt_off
+    asl
+    sta vs_x
+    txa
+    sep #$20
+    .a8
+    tsb vs_nt
+    rep #$20
+    .a16
+@known:
+    lda vs_left
+    cmp vs_room
+    beq :+
+    bcs @slow
+:   bit vs_x                ; (bit 15: attribute bytes)
+    bpl :+
+    jmp @attrs
+:   sta vs_k
+    lda vs_room
+    sec
+    sbc vs_k
+    sta vs_room
+    lda rt_v
+    clc
+    adc vs_k
+    sta rt_v
+    ldx vs_x
+    ldy vs_k
+    sep #$20
+    .a8
+    lda vs_kind
+    beq @run
+    dec
+    beq @seq
+    rep #$21                ; literal
+    .a16
+    lda VS_PTR
+    adc vs_src
+    tay
+    lda vs_src
+    clc
+    adc vs_k
+    sta vs_src
+    sep #$20
+    .a8
+    jsr fill_literal
+    bra @done
+@run:
+    lda vs_val
+    jsr fill_run
+    bra @done
+@seq:
+    lda vs_val
+    jsr fill_seq
+    sta vs_val
+@done:
+    stx vs_x
+    rts
+@slow:
+    .a16
+    stz vs_room
+    sep #$20
+    .a8
+    jmp emit
+@attr_state:                ; attribute bytes: to RT_ATTR (row_palettes reads them;
+    .a16                    ; the nametable's rows are all dirty at the end)
+    sta rt_off
+    lda #$0400
+    sec
+    sbc rt_off
+    sta vs_room
+    lda rt_off
+    sec
+    sbc #$03C0
+    sta rt_off
+    ldx #1
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    ldx #2
+    lda #$0040
+:   ora rt_off
+    ora #$8000
+    sta vs_x
+    txa
+    sep #$20
+    .a8
+    tsb vs_nt
+    rep #$20
+    .a16
+    jmp @known
+@attrs:
+    .a16
+    sta vs_k
+    lda vs_room
+    sec
+    sbc vs_k
+    sta vs_room
+    lda rt_v
+    clc
+    adc vs_k
+    sta rt_v
+    lda vs_x
+    and #$7FFF
+    tax
+    ldy vs_k
+    sep #$20
+    .a8
+:   phy
+    jsr next_byte
+    ply
+    sta f:RT_ATTR,x
+    inx
+    dey
+    bne :-
+    rep #$20
+    .a16
+    txa
+    ora #$8000
+    sta vs_x
+    sep #$20
+    .a8
+    rts
 .endproc
 
 ; vs_left bytes of the command (vs_kind) to v on: runs of nametable tiles
@@ -1077,37 +1243,24 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
     beq @seq
     rep #$21                ; literal: k bytes from (zp_08) + vs_src
     .a16
+    lda VS_PTR
+    adc vs_src
+    tay                     ; (absolute: the data bank is the caller's view)
     lda vs_src
+    clc
     adc vs_k
-    sta rt_tmp
+    sta vs_src
     sep #$20
     .a8
-    ldy vs_src
-:   lda (VS_PTR),y
-    sta f:RT_TILEMAP,x
-    inx
-    inx
-    iny
-    cpy rt_tmp
-    bne :-
-    sty vs_src
+    jsr fill_literal
     bra @moved
 @run:
     lda vs_val
-:   sta f:RT_TILEMAP,x
-    inx
-    inx
-    dey
-    bne :-
+    jsr fill_run
     bra @moved
 @seq:
     lda vs_val
-:   sta f:RT_TILEMAP,x
-    inc
-    inx
-    inx
-    dey
-    bne :-
+    jsr fill_seq
     sta vs_val
 @moved:
     rep #$21
@@ -1158,6 +1311,153 @@ vs_nt:     .res 1           ; bit 0 / 1: nametable 0 / 1 written (its rows dirty
     jsr next_byte
     jsl ppu_write_2007_slow
     jmp @again
+.endproc
+
+; emit's loops, unrolled 32 at a time (A 8 bits, index 16 bits): to the
+; tilemap words from X, every other byte. fill_run: Y copies of A;
+; fill_seq: Y bytes A, A + 1 ... (A: the next); fill_literal: vs_k bytes
+; from Y (absolute, in the data bank)
+.proc fill_run
+    .a8
+    .i16
+@big:
+    cpy #32
+    bcs :+
+    jmp @tail
+:
+.repeat 32, j
+    sta f:RT_TILEMAP + 2 * j,x
+.endrepeat
+    pha
+    rep #$21
+    .a16
+    txa
+    adc #64
+    tax
+    tya
+    sbc #32 - 1             ; (C clear: - 32)
+    tay
+    sep #$20
+    .a8
+    pla
+    jmp @big
+@tail:
+    cpy #0
+    bne :+
+    rts
+:   pha
+    rep #$21
+    .a16
+    sty vs_n
+    txa
+    adc vs_n
+    adc vs_n
+    tax                     ; X + 2k, from block 32 - k
+    lda #32
+    sec
+    sbc vs_n
+    asl
+    asl
+    adc #.loword(@blocks)
+    sta vs_jmp
+    sep #$20
+    .a8
+    pla
+    jmp (vs_jmp)
+@blocks:
+.repeat 32, j
+    sta f:RT_TILEMAP - 64 + 2 * j,x
+.endrepeat
+@done:
+    rts
+.endproc
+
+.proc fill_seq
+    .a8
+    .i16
+@loop:
+    sta f:RT_TILEMAP,x
+    inc a
+    inx
+    inx
+    dey
+    bne @loop
+    rts
+.endproc
+
+.proc fill_literal
+    .a8
+    .i16
+    phx
+    ldx vs_k
+    stx vs_n
+    plx
+@big:
+    lda vs_n + 1
+    bne :+
+    lda vs_n
+    cmp #32
+    bcs :+
+    jmp @tail
+:
+.repeat 32, j
+    lda a:j,y
+    sta f:RT_TILEMAP + 2 * j,x
+.endrepeat
+    rep #$21
+    .a16
+    txa
+    adc #64
+    tax
+    tya
+    clc
+    adc #32
+    tay
+    lda vs_n
+    sec
+    sbc #32
+    sta vs_n
+    sep #$20
+    .a8
+    jmp @big
+@tail:
+    lda vs_n
+    bne :+
+    rts
+:   rep #$21
+    .a16
+    txa
+    adc vs_n
+    adc vs_n
+    tax                     ; X + 2k, Y + k - 32, from block 32 - k
+    tya
+    clc
+    adc vs_n
+    sec
+    sbc #32
+    tay
+    lda #32
+    sec
+    sbc vs_n
+    sta vs_jmp
+    asl
+    asl
+    asl                     ; (7 bytes a block)
+    sec
+    sbc vs_jmp
+    clc
+    adc #.loword(@blocks)
+    sta vs_jmp
+    sep #$20
+    .a8
+    jmp (vs_jmp)
+@blocks:
+.repeat 32, j
+    lda a:j,y
+    sta f:RT_TILEMAP - 64 + 2 * j,x
+.endrepeat
+@done:
+    rts
 .endproc
 
 ; A8 = the command's next byte (vs_kind); Y not kept

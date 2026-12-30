@@ -294,7 +294,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | the same on the new figure (***) | a7a0c29 | 88.1 | 88.7 | 106.8 | 115.3 |
 | sound driver runs per vblank, a packet per run (***) | 54297e9 | 89.3 | 90.0 | 108.3 | 116.4 |
 | sprite loop on pre-converted shadows, word stores (9.2) | 8932dc7 | 89.3 | 87.7 | 103.7 | 109.7 |
-| leaner `rt_bands`; the template's scroll entries as code (9.2) | (this) | 89.1 | 87.7 | 100.5 | 106.5 |
+| leaner `rt_bands`; the template's scroll entries as code (9.2) | 51532f7 | 89.1 | 87.7 | 100.5 | 106.5 |
+| bank 12's sprite loop, the hiding loops, screen loads (9.2) | (this) | 83.0 | 83.3 | 97.9 | 105.5 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -589,4 +590,25 @@ in the called code must still return into the right view.
   lands below the picture's first line, the frame phase of item (2) above;
   the objects shown are right in those frames), so it stays a loop until
   the phase is fixed.
+* **Bank 12's sprites and the hiding loops** (oam.asm): `rt_draw_oam_pieces`
+  (draw_metasprite_oam: the intro, the story, the title) has a fast loop
+  for 8x16 sprites that stay below the page's end (word stores, as the
+  shadow loop, but from the game's data: the attributes by the table);
+  `rt_hide_rest` and `rt_hide_to_end` no longer call nat_x per sprite: one
+  `hide_n` that jumps into 64 unrolled pairs of stores (or loops when the
+  run wraps at the buffer's end). The hidden objects' tile byte is now
+  $F0 too (not shown). The intro's first scene (logic frames 520-700)
+  went from 99.1% to 92.8% lag-free.
+* **Screen loads** (`rt_vram_screen`, ppu.asm): the RLE commands that
+  stay in one nametable's tiles with increment 1 go straight to unrolled
+  loops (`emit_fast`: the tilemap offset and the tiles left kept from one
+  command to the next; runs and literals 32 stores at a time, entered
+  Duff-style for the rest), and attribute bytes straight to RT_ATTR; the
+  rest goes through `emit` as before. The intro's two-screen loads take
+  about one SNES frame with the NMIs off (from about 1.45). Through the
+  intro the SNES now misses 1-2 vblanks *fewer* than the NES at some loads
+  (tests/test_snes_sound.py: within its 2), the story's steps 0 or 1.
+  Without the attribute path the sound test failed (3 more); the faster
+  sprite code alone made it fail too: these timing tests move with any
+  change of speed, so a speed-up is checked against them each time.
 

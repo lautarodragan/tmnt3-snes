@@ -741,6 +741,8 @@ vflip:
 nd_view:    .res 1
 nd_k:       .res 2              ; (high byte) oam_attr_tab[zp_08] ^ $20
 nd_z40:     .res 2              ; zp_1D & $40
+nd_n:       .res 2              ; hide_n: the object pairs, the buffer's end
+nd_end:     .res 2
 .segment "CODE"
 
 ; draw_metasprite's (A = 0) or draw_player2_metasprite's (A = 1) loop over
@@ -867,6 +869,24 @@ shadow_full:                ; (zp_0B: the pieces left, this one included)
     lda f:rt_ctrl
     and #CTRL_SPR16
     sta dp_big
+    beq @slow
+    rep #$20                ; the fast loop: 8x16, not past the page's end
+    .a16
+    lda (ZP_10)
+    and #$00FF
+    asl
+    asl
+    sta a:nd_n
+    lda ZP_0C
+    and #$00FF
+    clc
+    adc a:nd_n
+    cmp #$0101
+    sep #$20
+    .a8
+    bcs @slow
+    jmp oam_pieces_fast
+@slow:
     lda (ZP_10)
     sta ZP_0B
     lda ZP_0C
@@ -909,6 +929,132 @@ shadow_full:                ; (zp_0B: the pieces left, this one included)
     rtl
 .endproc
 
+; rt_draw_oam_pieces' fast loop: as put_objects for 8x16 sprites, the
+; objects written as words (A 8 bits, index 16 bits; D = 0, the data bank the
+; view: the pieces absolute, Y = zp_10)
+.macro OAM_PIECES hflip
+    .local piece, hidden, vflip, adv
+piece:
+    .a8
+    lda a:0,y               ; Y
+    clc
+    adc ZP_09
+    cmp #$EF
+    bcs hidden
+    sbc #4                  ; (C clear: - 5)
+    xba
+    lda a:3,y               ; X
+.if hflip
+    eor #$FF
+    clc
+    adc #$F9
+.endif
+    clc
+    adc ZP_0A
+    rep #$21
+    .a16
+    sta f:OBJ_BANK,x
+    adc #$0800
+    sta f:OBJ_BANK + 4,x
+    lda a:2,y               ; the attributes (the X offset above them)
+    eor ZP_08
+    and #$00FF
+    phx
+    tax
+    lda a:oam_attr_low - 1,x ; (the SNES attributes in the high byte)
+    plx
+    and #$FF00
+    sta a:nd_k
+    lda a:1,y               ; the top tile
+    and #$00FE
+    ora a:nd_k
+    bmi vflip
+    sta f:OBJ_BANK + 2,x
+    inc a
+    sta f:OBJ_BANK + 6,x
+adv:
+    .a16
+    txa
+    clc
+    adc #8
+    tax
+    sep #$20
+    .a8
+    iny
+    iny
+    iny
+    iny
+    dec ZP_0B
+    bne piece
+    jmp oam_pieces_done
+vflip:
+    .a16
+    sta f:OBJ_BANK + 6,x
+    inc a
+    sta f:OBJ_BANK + 2,x
+    bra adv
+hidden:
+    .a8
+    lda a:3,y               ; (not drawn: X, and Y $F0)
+.if hflip
+    eor #$FF
+    clc
+    adc #$F9
+.endif
+    clc
+    adc ZP_0A
+    sta f:OBJ_BANK,x
+    sta f:OBJ_BANK + 4,x
+    lda #$F0
+    sta f:OBJ_BANK + 1,x
+    sta f:OBJ_BANK + 5,x
+    rep #$20
+    bra adv
+    .a8
+.endmacro
+
+.proc oam_pieces_fast
+    .a8
+    .i16
+    lda (ZP_10)
+    sta ZP_0B
+    lda ZP_0C
+    jsr nat_begin
+    rep #$21
+    .a16
+    txa
+    adc #.loword(RT_OAM)
+    tax
+    sep #$20
+    .a8
+    ldy ZP_10
+    iny
+    bit ZP_08
+    bvs :+
+    jmp oam_loop_n
+:   jmp oam_loop_h
+.endproc
+
+oam_loop_n: OAM_PIECES 0
+oam_loop_h: OAM_PIECES 1
+
+oam_pieces_done:
+    .a8
+    .i16
+    rep #$20
+    .a16
+    txa
+    sec
+    sbc #.loword(RT_OAM)
+    sbc a:w_base
+    lsr
+    sep #$20
+    .a8
+    sta ZP_0C               ; (the offset after them, wrapping at 256)
+    ldx ZP_0C
+    plp
+    rtl
+
 ; draw_objects' end: NES sprites from offset zp_1B on hidden, zp_0C + 1 of
 ; them (at least one), the offset wrapping at 256; zp_0C ends at $FF and X
 ; past the last
@@ -919,23 +1065,92 @@ shadow_full:                ; (zp_0B: the pieces left, this one included)
     .a8
     .i16
     lda ZP_1B
-    sta dp_y                ; (the NES offset)
     jsr nat_begin
-:   lda #$F0
-    sta f:RT_OAM + 1,x
-    sta f:RT_OAM + 5,x
-    lda dp_y
-    clc
-    adc #4
-    sta dp_y
-    jsr nat_x
+    lda ZP_0C               ; zp_0C + 1 sprites, zp_0C ends at $FF; one if it is
+    bpl :+                  ; negative, and one less (the NES loop: DEC, BPL)
     dec ZP_0C
-    bpl :-
-    ldx dp_y
+    lda #1
+    bra :++
+:   inc a
+    pha
+    lda #$FF
+    sta ZP_0C
+    pla
+:   sta a:nd_n
+    stz a:nd_n + 1
+    asl
+    asl
+    clc
+    adc ZP_1B
+    pha                     ; X at the end: the offset after the last
+    rep #$20
+    .a16
+    jsr hide_n
+    sep #$30
+    .a8
+    .i8
+    plx                     ; (X's low byte)
     plp
     lda #$F4
     rtl
 .endproc
+
+; nd_n object pairs hidden from X (the drawing buffer's offset), wrapping
+; at its end: Y $F0 (and the tile after it: not shown)
+.proc hide_n
+    .a16
+    .i16
+    txa
+    clc
+    adc #.loword(RT_OAM)
+    tax
+    lda a:w_base
+    clc
+    adc #.loword(RT_OAM) + 512
+    sta a:nd_end
+    lda a:nd_n              ; not past the end: unrolled, from block 64 - n
+    asl
+    asl
+    asl
+    sta a:nd_k
+    txa
+    clc
+    adc a:nd_k
+    cmp a:nd_end
+    beq :+
+    bcs @loop
+:   sec
+    sbc #512                ; X so that block 63 is the last pair
+    tax
+    lda #.loword(hide_blocks) + 8 * 64 - 1
+    sec
+    sbc a:nd_k
+    pha
+    lda #$F0F0
+    rts                     ; (into hide_blocks)
+@loop:
+    lda #$F0F0
+    sta f:OBJ_BANK + 1,x
+    sta f:OBJ_BANK + 5,x
+    txa
+    clc
+    adc #8
+    cmp a:nd_end
+    bcc :+
+    sbc #512
+:   tax
+    dec a:nd_n
+    bne @loop
+    rts
+.endproc
+
+; hide_n's 64 object pairs, unrolled (A16 = $F0F0)
+hide_blocks:
+.repeat 64, j
+    sta f:OBJ_BANK + 1 + 8 * j,x
+    sta f:OBJ_BANK + 5 + 8 * j,x
+.endrepeat
+    rts
 
 ; draw_metasprite_oam's caller's end (bank 12): from NES offset zp_0C to the
 ; end of the page hidden; X ends at 0
@@ -946,20 +1161,19 @@ shadow_full:                ; (zp_0B: the pieces left, this one included)
     .a8
     .i16
     lda ZP_0C
-    sta dp_y
     jsr nat_begin
-:   lda #$F0
-    sta f:RT_OAM + 1,x
-    sta f:RT_OAM + 5,x
-    lda dp_y
-    clc
-    adc #4
-    sta dp_y
-    beq :+
-    jsr nat_x
-    bra :-
-:
+    rep #$20
+    .a16
+    lda ZP_0C               ; (256 - zp_0C) / 4 sprites, at least one
+    and #$00FF
+    eor #$00FF
+    lsr
+    lsr
+    inc a
+    sta a:nd_n
+    jsr hide_n
     plp
+    .a8
     .i8
     ldx #0
     lda #$F4
