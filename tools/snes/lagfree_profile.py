@@ -1,7 +1,8 @@
 """Where the lag-free work of a play's stretch goes, per routine (the method
 of tools/snes/bench.py's lag-free column: an overclocked run's instruction
-counts, capped by the normal run's per logic frame, charged the normal
-run's cycles), in percent of a frame per logic frame.
+counts, the wait loops capped by the normal run's per logic frame, charged
+the normal run's cycles, the DMA starts their own transfers), in percent of
+a frame per logic frame.
 
     python3 -m tools.snes.lagfree_profile PLAY [--frames N] [--top N]
 """
@@ -46,16 +47,21 @@ def main(argv):
         ct = np.ctypeslib.as_array(L.retro_prof_counts(), shape=(1 << 24,)).astype(np.float64)
         runs.append((cy.copy(), ct.copy(), n))
         c.close()
-    (cy, ct, n0), (_, ct2, n1) = runs
+    (cy, ct, n0), (cy2, ct2, n1) = runs
     avg = np.where(ct > 0, cy / np.maximum(ct, 1), 24.0)
-    w = np.minimum(ct2 / max(1, n1), ct / max(1, n0)) * avg
+    oc, pl = ct2 / max(1, n1), ct / max(1, n0)
+    counts = np.where(oc > bench.SPIN * pl, pl, oc)       # (bench.py: only wait loops capped)
+    for pc in bench.dma_starts():
+        if ct2[pc] > 0:
+            avg[pc] = cy2[pc] / ct2[pc] * bench.DMA_COST
+    w = counts * avg
     views, _ = read_views()
     rt = profile.runtime_labels()
     if args.procs:
         rt = [(a, n) for a, n in rt if "MACRO" not in n and "::" not in n]
     ra = [a for a, _ in rt]
     if args.save:
-        np.savez_compressed(args.save, w=w, n=np.minimum(ct2 / max(1, n1), ct / max(1, n0)), avg=avg)
+        np.savez_compressed(args.save, w=w, n=counts, avg=avg)
     prog = profile.program_labels()
     totals = {}
     for pc in np.nonzero(w)[0]:
