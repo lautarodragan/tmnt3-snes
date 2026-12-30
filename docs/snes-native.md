@@ -1245,9 +1245,9 @@ in the called code must still return into the right view.
     second PPUSCROLL write change t only. A frame's first write in a split
     (rt_split_on clear: its start state) goes the general way (rt_site's
     work, `site_first`, then the entry point). Per band of stage 3's
-    parallax (a PPUSTATUS read, two PPUADDR and two PPUSCROLL writes) from
-    about 8300 master cycles to about 5000 (V/irqtr.py). `rt_ppu_read_2002`
-    without ENTER/LEAVE.
+    parallax (a PPUSTATUS read, two PPUADDR and two PPUSCROLL writes, the
+    stubs included) from about 14700 master cycles to about 8000
+    (V/irqtr.py). `rt_ppu_read_2002` without ENTER/LEAVE.
   * **The site table** (irq.asm `site_line`; rt_irq_init): the direct
     table's entries are words (delta | late << 8; sites are 3 bytes apart
     at least), the line computed in 8 bits; rt_site, the fused writes and
