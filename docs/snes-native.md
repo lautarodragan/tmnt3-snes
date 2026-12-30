@@ -618,4 +618,36 @@ in the called code must still return into the right view.
   tiles (along a row with increment 1, or down a column with 32) straight
   into the tilemap shadow, their rows marked dirty once; any other byte
   through rt_ppu_write_2007. The intro's first scene: 92.8% to 89.3%.
+* **Where it stands** (5e949da, stage 2 2P lag-free 106.0%): game code
+  37%; the shadow sprite loop 11.3% (`loop_s` 9.0, `loop_sz` 2.3: about
+  790 master cycles a piece, the four word stores and three ROM loads are
+  most of it) and its call setup 2.7%; `hw_map_pair` 7.0% (about 22 calls
+  a logic frame, nearly all of them real pair switches: draw_metasprite's
+  push, map and pop per object, so a "same pair" fast exit saves nothing;
+  what would is mapping the sprite pair once per draw_objects pass, with
+  the bank stack left as the NES leaves it); `rt_bands` 4.1%;
+  `rt_ppu_write_2006` 3.8% and `_2005` 1.4% (set_scroll, the queue's
+  addresses, the split writes); the APU path about 5% (`rt_apu_poll` 2.7,
+  `apu_store` 1.5, `rt_apu_frame` 0.8: a packet is 9 handshakes of 3
+  bytes); `rt_vblank` 3.5%; `split_rec` 2.6%; `rt_frame_end` 2.5%;
+  `row_bit` 1.9%; `mmc3_data` 1.8%; `tpl_apply_obj` 1.6%.
+* **The intro's first scene still lags** (the rain, frames 490-860 from
+  power-on: 211 logic frames of 370 in the plain build, 202 before this
+  phase; the title menu at frame 1556, the NES's 1246 plus about 76 of
+  later boot). Its lag-free work is 89% now (logic frames 520-700, VERIFY),
+  but in the plain build every frame's picture is a full build: the scene
+  sets a different vertical scroll every frame (rt_split_start's t: $1300,
+  $0340, $7360, ... ; tpl_check's start comparison fails, TLOG), and a full
+  build with its 12 CHR records costs about 4000 instructions (100 lines),
+  so rt_frame_end, called from the last IRQ at line 233, ends 80-100 lines
+  into the next frame, and the NES NMI handler waits for it (TLOG 3/4/13).
+  Fixes, in order of value: (a) a patch for a frame whose only difference
+  from the buffer's template is the start's vertical scroll and that has
+  no scroll records: rebuild the scroll channel (CH_SCROLL, its own region
+  of the buffer) and keep the other four; (b) the CHR writes of the
+  scene's IRQs (12 a frame through `mmc3_data` and `rt_site`, about 2400
+  master cycles each, 8% of a frame); (c) a cheaper full build. Measure
+  with a TIME_LOG build (`make snes RT_FLAGS=-DTIME_LOG`, assembles again)
+  and the scratch tl.py (events per frame: 1 NMI, 3/4 frame end from the
+  last IRQ, 13 NES NMI handler start, 2 its end).
 
