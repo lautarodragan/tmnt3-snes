@@ -295,7 +295,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | sound driver runs per vblank, a packet per run (***) | 54297e9 | 89.3 | 90.0 | 108.3 | 116.4 |
 | sprite loop on pre-converted shadows, word stores (9.2) | 8932dc7 | 89.3 | 87.7 | 103.7 | 109.7 |
 | leaner `rt_bands`; the template's scroll entries as code (9.2) | 51532f7 | 89.1 | 87.7 | 100.5 | 106.5 |
-| bank 12's sprite loop, the hiding loops, screen loads (9.2) | (this) | 83.0 | 83.3 | 97.9 | 105.5 |
+| bank 12's sprite loop, the hiding loops, screen loads (9.2) | fc3b043 | 83.0 | 83.3 | 97.9 | 105.5 |
+| native `flush_ppu_queue` (9.2) | (this) | 80.8 | 83.2 | 97.4 | 106.0 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -611,4 +612,10 @@ in the called code must still return into the right view.
   Without the attribute path the sound test failed (3 more); the faster
   sprite code alone made it fail too: these timing tests move with any
   change of speed, so a speed-up is checked against them each time.
+* **flush_ppu_queue** (bank 30) calls `rt_flush_queue` (ppu.asm): per
+  entry the same PPUCTRL and PPUADDR writes through the runtime's entry
+  points, then the data bytes of an entry that stays in one nametable's
+  tiles (along a row with increment 1, or down a column with 32) straight
+  into the tilemap shadow, their rows marked dirty once; any other byte
+  through rt_ppu_write_2007. The intro's first scene: 92.8% to 89.3%.
 

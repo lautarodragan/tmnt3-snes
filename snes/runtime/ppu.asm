@@ -22,7 +22,7 @@
 .include "rt.inc"
 
 .export rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
-.export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
+.export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007, rt_flush_queue
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
 .export rt_hud, rt_hud2, rt_hud3, rt_hud_vofs
@@ -1457,6 +1457,288 @@ vs_jmp:    .res 2
     sta f:RT_TILEMAP - 64 + 2 * j,x
 .endrepeat
 @done:
+    rts
+.endproc
+
+
+; --- flush_ppu_queue (bank 30), native ------------------------------------------
+; The game's PPU queue (ppu_queue, $0300: entry types 1-5, bank_1E.asm's
+; flush_ppu_queue) written as the NES loop writes it: per entry PPUCTRL
+; (ppu_ctrl_copy & $7B | the increment), PPUADDR twice, through the
+; runtime's own entry points; the data bytes of an entry that stays in the
+; tiles of one nametable (increment 1 along a row, or 32 down a column)
+; straight into the tilemap shadow with its rows marked dirty once, any
+; other byte through rt_ppu_write_2007. Returns Y (8 bits) at the queue's
+; terminator, as the NES loop leaves it. The data bank is the game's view
+; (the low RAM in it), D = 0
+FQ          = $0300             ; src/ram.inc: ppu_queue
+FQ_CTRL     = $FF               ; ppu_ctrl_copy
+.segment "BSS"
+fq_type:    .res 1
+fq_kind:    .res 1              ; 0: fq_n copies of fq_val; 1: fq_n bytes from FQ + fq_src
+fq_val:     .res 1
+fq_n:       .res 2
+fq_src:     .res 2
+fq_y:       .res 2
+fq_r:       .res 2              ; (the nametable's first byte of rt_rows)
+fq_r1:      .res 2              ; (the last row)
+fq_cnt:     .res 2
+fq_last:    .res 2              ; (the last byte's offset in the nametable)
+fq_step:    .res 2
+.segment "CODE"
+fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
+
+.proc rt_flush_queue
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    ldy #0
+@entry:
+    lda a:FQ,y
+    bne :+
+    plp
+    .i8
+    rtl
+    .i16
+:   sta fq_type
+    rep #$20
+    .a16
+    and #$00FF
+    tax
+    sep #$20
+    .a8
+    lda z:FQ_CTRL
+    and #$7B
+    ora f:fq_incs - 1,x
+    jsl rt_ppu_write_2000
+    iny
+    lda a:FQ + 1,y
+    jsl rt_ppu_write_2006
+    lda a:FQ,y
+    jsl rt_ppu_write_2006
+    iny
+    iny
+    lda fq_type
+    cmp #3
+    bcc @string
+    beq @counted
+    lda a:FQ,y              ; a run: count (0: 256), byte
+    jsr count_n
+    lda a:FQ + 1,y
+    sta fq_val
+    stz fq_kind
+    iny
+    iny
+    jsr fq_put
+    jmp @entry
+@string:                    ; bytes until $FF
+    sty fq_src
+    ldx #0
+:   lda a:FQ,y
+    iny
+    cmp #$FF
+    beq :+
+    inx
+    bra :-
+:   stx fq_n
+    lda #1
+    sta fq_kind
+    jsr fq_put
+    jmp @entry
+@counted:                   ; a count, the bytes, then $FF (next entry) or a byte
+    lda a:FQ,y              ; < $80, an address and the same again
+    iny
+    jsr count_n
+    sty fq_src
+    rep #$21
+    .a16
+    tya
+    adc fq_n
+    pha                     ; (past the bytes)
+    sep #$20
+    .a8
+    lda #1
+    sta fq_kind
+    jsr fq_put
+    ply
+    iny
+    lda a:FQ - 1,y
+    bpl :+
+    jmp @entry
+:   lda a:FQ + 1,y
+    jsl rt_ppu_write_2006
+    lda a:FQ,y
+    jsl rt_ppu_write_2006
+    iny
+    iny
+    bra @counted
+.endproc
+
+; fq_n = A8 (0: 256)
+.proc count_n
+    .a8
+    sta fq_n
+    stz fq_n + 1
+    cmp #0
+    bne :+
+    inc fq_n + 1
+:   rts
+.endproc
+
+; fq_n bytes (fq_kind) to v on; Y kept
+.proc fq_put
+    .a8
+    .i16
+    sty fq_y
+    rep #$20
+    .a16
+    lda fq_n
+    bne :+
+    jmp @out
+:   sta fq_cnt
+    lda rt_v                ; in the tiles of one nametable all along?
+    cmp #$3F00
+    bcs @slow_far
+    cmp #$2000
+    bcc @slow_far
+    and #$03FF
+    sta rt_off
+    ldx rt_inc
+    cpx #1
+    beq @row
+    lda fq_cnt              ; down: the last at + 32 (n - 1)
+    dec a
+    asl
+    asl
+    asl
+    asl
+    asl
+    clc
+    adc rt_off
+    cmp #$03C0
+    bcs @slow_far
+    sta fq_last
+    lda #64
+    sta fq_step
+    bra @fast
+@slow_far:
+    jmp @slow
+@row:
+    lda rt_off
+    clc
+    adc fq_cnt
+    dec a
+    cmp #$03C0
+    bcs @slow_far
+    sta fq_last
+    lda #2
+    sta fq_step
+@fast:
+    ldx #0
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    ldx #4                  ; (the second nametable: rt_rows bytes 4-7)
+    lda #$0400
+:   stx fq_r
+    ora rt_off
+    asl
+    tax                     ; the tilemap byte
+    ldy fq_src
+@loop:
+    .a16
+    sep #$20
+    .a8
+    lda fq_kind
+    beq :+
+    lda a:FQ,y
+    iny
+    bra :++
+:   lda fq_val
+:   sta f:RT_TILEMAP,x
+    rep #$21
+    .a16
+    txa
+    adc fq_step
+    tax
+    dec fq_n
+    bne @loop
+    lda rt_off              ; the rows from v's to the last byte's: dirty
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    lda fq_last
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    sta fq_r1
+@mark:
+    txa
+    lsr
+    lsr
+    lsr
+    ora fq_r
+    tay
+    phx
+    txa
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    lda f:bits,x
+    ora rt_rows,y
+    sta rt_rows,y
+    rep #$20
+    .a16
+    plx
+    inx
+    cpx fq_r1
+    bcc @mark
+    beq @mark
+    lda fq_cnt              ; v + n * the increment
+    ldx rt_inc
+    cpx #1
+    beq :+
+    asl
+    asl
+    asl
+    asl
+    asl
+:   clc
+    adc rt_v
+    and #$3FFF
+    sta rt_v
+    bra @out
+@slow:
+    .a16
+    ldy fq_src
+    sep #$20
+    .a8
+@byte:
+    lda fq_kind
+    beq :+
+    lda a:FQ,y
+    iny
+    bra :++
+:   lda fq_val
+:   jsl rt_ppu_write_2007
+    rep #$20
+    .a16
+    dec fq_n
+    sep #$20
+    .a8
+    bne @byte
+@out:
+    sep #$20
+    .a8
+    ldy fq_y
     rts
 .endproc
 
