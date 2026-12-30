@@ -292,18 +292,19 @@ SOUND_OWED_MAX = 8
     ; the runtime, at its vblank: on the NES an NMI the PPUCTRL bit holds
     ; back past the vblank is lost) and now
     lda nmi_state_now
-    beq done                ; off: no NES NMI, as on the NES
-    bmi :+
+    bne :+
+    jmp done                ; off: no NES NMI, as on the NES
+:   bmi :+
     ; off, but in the NES NMI handler's start (from its PPUCTRL write without
     ; the NMI bit to set_scroll's, rt_nmi_prologue), where the NES never sees
     ; a vblank: only the SNES's PPU writes are that slow. The sound driver's
     ; run of that vblank is owed
     jsr owe
-    bra done
+    jmp done
 :   lda rt_ctrl
     bmi @nmi_on
     jsr owe                 ; (on then, off now: the NES ran it at the vblank)
-    bra done
+    jmp done
 @nmi_on:
     lda rt_view_bank
     sta rt_nmi_vec + 2
@@ -314,6 +315,7 @@ SOUND_OWED_MAX = 8
     jsl rt_verify_take_rng  ; (VERIFY builds: the harness's RNG for this frame)
     lda #1
     sta rt_nmi_prologue     ; (until a PPUCTRL write with the NMI bit, ppu.asm)
+    TLOG 13
     CALL_NES rt_nmi_vec, nmi_back
     sep #$20
     .a8
