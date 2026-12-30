@@ -265,7 +265,8 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | joypads | 342150b | 124 | 91 | 105 | 116 |
 | native `draw_vram_screen` | 7a79863 | 86 | 86 | 103 | 115 |
 | sprite loop's direct page aligned; lag-frame OAM | (this) | 85 | 86 | 101 | 107 |
-| objects and CHR of one frame; `hw_map_pair` without the second write (**) | (this) | 85 | 85 | 98 | 110 |
+| objects and CHR of one frame; `hw_map_pair` without the second write (**) | d401f48 | 85 | 85 | 98 | 110 |
+| status bar on BG2, no known picture (**) | (this) | 88 | 88 | 103 | 113 |
 
 (**) Stage 2 2P's lag-free figure moves with the lag of the normal run
 (its DMA instructions are charged the normal run's average cycles, which
@@ -292,8 +293,8 @@ What was done differently from sections 4 and 7:
 * **Status bar**: not a layer of its own yet. Its splits are the same in
   every frame, so a frame whose records so far match the template of the
   buffer it goes into skips the status bar's records and the template
-  comparison (the known picture, split.inc: rt_np_hud, np_build). The
-  water's bands still go through rt_bands' records and the template patch,
+  comparison (the known picture, split.inc: rt_np_hud, np_build; since
+  replaced by the status bar on BG2, 9.1). The water's bands still go through rt_bands' records and the template patch,
   now compiled per buffer.
 
 Where stage 2 2P's 116% goes now (lag-free profile): game code 37%;
@@ -383,10 +384,11 @@ in the called code must still return into the right view.
     512 bytes of the low table only, and the two blocks fit.
   * a frame whose status-bar template no longer matched the buffer it went
     into (np_build: an SNES vblank between the status bar's IRQ and the
-    frame end swaps the buffers) shows the last picture again, its HDMA
-    tables and CHR images, but its objects and palette went out new. Now
-    rt_frame_end reserves their budget, builds the picture, and queues them
-    only if it is a new one (`pic_again`); else they wait with it.
+    frame end swaps the buffers) showed the last picture again, its HDMA
+    tables and CHR images, but its objects and palette went out new.
+    rt_frame_end now reserves their budget, builds the picture, and queues
+    them after it, or not at all when it keeps the last picture (the known
+    picture is gone since, with the status bar on BG2, below).
 
   The VERIFY build with the third buffer hung in the story (L's report:
   bench stalled at logic frame ~1340). The cause was older and only
@@ -399,3 +401,27 @@ in the called code must still return into the right view.
   the NES NMI handler for after it (as for an NMI in the runtime); its
   second write of `rt_prg` went with it (no NMI handler runs in between
   any more). The "same bank" exit stays as it was: it is hot.
+* **The status bar on BG2** (reported on 04001eb: during stage 1's
+  downward scroll the status bar drawn 40-55 lines too high, or missing
+  with the nametables' attribute rows as garbage in its place). The
+  status bar was BG1 from the split's line, scrolled by the split's
+  `PPUADDR` record (`hud_vram_addr`: one of three places in the
+  nametables that move with the vertical scroll) and kept in the
+  pictures as records or as the known picture (`rt_np_hud`, `np_build`).
+  Now it is BG2 (mode 0), a second view of the same tilemaps (BG2SC
+  32x64: the NES's horizontal mirroring in the status bar), its scroll a
+  register from `hud_vram_addr` (`rt_hud`, ppu.asm); TM shows BG2 instead
+  of BG1 from the split's line; BG12NBA gives both layers the line's
+  image, so the status bar's CHR images are the ones of its bands; BG2's
+  palettes are BG1's (CGRAM 32-47). `status_bar_batch` (bank 31) leaves
+  one record per split (kind 7) and none of the splits' PPU writes; the
+  known-picture code is gone. A split line out of 186-196 (an IRQ model
+  off in a lagging frame) takes the last good one, and a frame whose
+  records were dropped while the splits are on keeps the last picture
+  (its objects and palette wait with it). Without the known picture,
+  `tpl_check` compares a hash of the records' shape kept as they are
+  written (ppu.asm `hash_word`; rt_bands and rt_wave add their count and
+  first line once) instead of every record. tests/test_snes_hud.py
+  compares the status bar with the NES through stage 1's vertical part,
+  lag-free and lagging (snes9x and bsnes did not show the reported
+  pictures, Mesen did: the two fallbacks are the guesses at its cause).

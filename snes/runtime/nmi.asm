@@ -24,7 +24,7 @@
 .export rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
 .import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_frame
 .import rt_bank_select
-.import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, np_frame
+.import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, hud_frame
 .import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
 
 .segment "BSS"
@@ -193,7 +193,7 @@ nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi
     ; NES NMI handler is still running). They would pile up frame after
     ; frame: dropped (the NES shows that frame's picture again)
     stz rt_split_on
-    stz np_frame
+    stz hud_frame
     rep #$20
     .a16
     stz rt_split_count

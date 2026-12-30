@@ -33,11 +33,10 @@
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
 .export hdma_front
-.export rt_np_hud, rt_np_split2
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, np_frame
+.import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
 .ifdef RT_TEST
-irq_cur = 0                 ; (no IRQ model in the tests: rt_np_hud says no there)
+irq_cur = 0                 ; (no IRQ model in the tests)
 .else
 .import irq_cur
 .endif
@@ -45,6 +44,7 @@ irq_cur = 0                 ; (no IRQ model in the tests: rt_np_hud says no ther
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4608
+IRQ_SPLIT_ON = $00E1        ; the game's irq_split_on (src/ram.inc): its splits armed
 Q_VRAM  = 1
 Q_OAM   = 2
 Q_CGRAM = 3
@@ -63,7 +63,10 @@ frame_ready: .res 1         ; rt_frame_end has prepared the queue and tables
 oam_high:   .res 1          ; the OAM's high table still to send (start-up)
 want_oam:   .res 2          ; rt_frame_end: the objects' size, the palette's (0: none)
 want_pal:   .res 2
-pic_again:  .res 1          ; build_picture kept the last picture (np_build)
+want_bg2:   .res 2
+bg2_stale:  .res 1          ; BG2's palettes (the status bar) behind BG1's
+reg_bg2v:   .res 2          ; BG2VOFS: the status bar (ppu.asm, rt_hud)
+last_hud:   .res 1          ; the last picture built had the status bar
 reg_inidisp: .res 1
 vb_tmp:     .res 2
 vb_row:     .res 2
@@ -85,6 +88,10 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz BGMODE
     lda #(VRAM_MAP >> 9) | 1
     sta BG1SC
+    lda #(VRAM_MAP >> 9) | 2  ; BG2, the status bar: the two nametables stacked (the
+    sta BG2SC               ; NES's horizontal mirroring in the status bar)
+    stz BG2HOFS
+    stz BG2HOFS
     lda #VRAM_BG >> 13
     sta BG12NBA
     stz OBSEL
@@ -99,11 +106,13 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz queue
     lda #1
     sta oam_high
+    sta bg2_stale
     stz WH0                 ; window 1: X 0-7 (the left column)
     lda #7
     sta WH1
+    lda #$22
+    sta W12SEL              ; window 1 on BG1 and BG2 (the status bar)
     lda #$02
-    sta W12SEL              ; window 1 on BG1
     sta WOBJSEL             ; and on OBJ
     stz WBGLOG
     stz WOBJLOG
@@ -210,7 +219,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ; one; only its mid-frame records are dropped)
     TLOG 12
     stz rt_split_on
-    stz np_frame
+    stz hud_frame
     ldx #0
     stx rt_split_count
     rep #$30
@@ -240,10 +249,9 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 @budget:
     stx budget
 
-    ; the objects and the palette: their budget first (they go with the
-    ; picture), queued after it unless it is the last picture again
-    ; (np_build): then they wait too, the frame shown as a whole (the NES
-    ; state of one frame: objects, palette, CHR banks, scroll)
+    ; the objects and the palette: their budget first, queued after the
+    ; picture's CHR images (all of them go with the picture: the NES state of
+    ; one frame)
     ldx #0
     lda rt_oam_dirty
     beq :++
@@ -259,22 +267,50 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ldx #160
     jsr reserve
 :   stx want_pal
-    stz pic_again
+    ldx #0                  ; BG2's palettes (the status bar): in the frames that
+    lda hud_frame           ; show it, when the palette changed since
+    beq :+
+    lda rt_pal_dirty
+    ora bg2_stale
+    beq :+
+    ldx #32
+    jsr reserve
+:   stx want_bg2
 
     ; the picture: HDMA tables from the frame-start state and the splits,
-    ; and the CHR images they need (split.inc)
+    ; and the CHR images they need (split.inc). A frame without the records
+    ; of its splits while the game has them on and the last picture had the
+    ; status bar (the records of a lagging frame dropped, nmi.asm) keeps the
+    ; last picture: without them it would be the playfield down to line 240
+    ; (the nametables' attribute rows where the status bar should be); its
+    ; objects and palette wait with it
     sep #$20
     .a8
-    jsr build_picture
-
-    lda pic_again
-    beq :+
+    lda rt_split_on
+    bne @build
+    lda last_hud
+    beq @build
+    lda a:IRQ_SPLIT_ON
+    beq @build
+    lda rt_mask
+    and #MASK_BG | MASK_SPR
+    beq @build
+    ldx hdma_front
+    stx b_buf
     ldx want_oam            ; (the budget back, for the rows)
     jsr unreserve
     ldx want_pal
     jsr unreserve
-    jmp @no_pal
-:
+    ldx want_bg2
+    jsr unreserve
+    jmp @no_bg2
+@build:
+    lda hud_frame
+    sta last_hud
+    jsr build_picture
+    ldx rt_hud_vofs         ; (BG2: the status bar, from its last split)
+    stx reg_bg2v
+
     ; OAM
     ldx want_oam
     beq @no_oam
@@ -319,7 +355,23 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ldx #128
     lda #Q_CGRAM
     jsr q_add
+    lda #1
+    sta bg2_stale
 @no_pal:
+    ldx want_bg2
+    beq @no_bg2
+    jsr unreserve
+    stz bg2_stale
+    ldx #.loword(cg_stage)  ; (BG2's palettes: the same colours, for the status bar)
+    stx q_src
+    lda #$7E
+    sta q_src + 2
+    ldx #32
+    stx vb_tmp
+    ldx #32
+    lda #Q_CGRAM
+    jsr q_add
+@no_bg2:
 
     ; tilemap rows, a run of dirty rows in one transfer
     rep #$20
@@ -398,7 +450,10 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     and #$06
     sta vb_tmp
     and #$02
-    lsr                     ; bit 1 (BG left hidden) -> BG1, bit 0
+    lsr                     ; bit 1 (BG left hidden) -> BG1, bit 0, and BG2 (the
+    sta reg_tmw             ; status bar), bit 1
+    asl
+    ora reg_tmw
     sta reg_tmw
     lda vb_tmp
     and #$04
@@ -407,7 +462,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ora reg_tmw
     sta reg_tmw
     stz rt_split_on
-    stz np_frame
+    stz hud_frame
     lda #1
     sta frame_ready
 
@@ -836,6 +891,10 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     sta HDMAEN
     lda reg_tmw
     sta TMW
+    lda reg_bg2v
+    sta BG2VOFS
+    lda reg_bg2v + 1
+    sta BG2VOFS
     lda reg_inidisp
     sta INIDISP
     lda #$80

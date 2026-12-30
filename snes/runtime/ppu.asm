@@ -25,11 +25,12 @@
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
+.export rt_hud, rt_hud2, rt_hud3, rt_hud_vofs
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table, rt_pair_view
-.export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start
+.export rt_ppu_init, rt_split_line, rt_split_line_late, rt_split_on, rt_split_count, rt_split_start, rt_split_hash
 .export rt_ctrl, rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
-.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, np_frame, rt_pair_bank
+.export rt_pal, rt_pal_dirty, rt_rows, rt_prg, rt_val, rt_w, rt_v, hud_frame, rt_pair_bank
 .import rt_chr_bg
 
 .segment "BSS"
@@ -68,11 +69,16 @@ rt_cnt:         .res 2
 rt_split_on:    .res 1      ; set by rt_split_line: the writes now come from the splits
 band_rp:        .res 2
 rt_pair_bank:   .res 32     ; the view of each pair as its bank (hw_map_pair, bank 31)      ; rt_bands: the next record's offset
-np_frame:       .res 1      ; the frame's picture is a known one (split.inc, rt_np_hud):
-                            ; the status bar's writes keep no records
+hud_frame:      .res 1      ; the status bar is the runtime's (rt_hud): its own writes
+                            ; keep no records
+rt_hud_vofs:    .res 2      ; BG2's vertical scroll: the status bar (rt_hud)
+hud_line:       .res 1      ; rt_hud: the last good line of split 1 (0: none yet)
+hud_shift:      .res 1      ; rt_hud: the lines the splits moved by
 rt_split_cur:   .res 1      ; the NES line they take effect at
 rt_split_late:  .res 1      ; set by rt_split_line_late: the writes come after cycle 257
 rt_split_count: .res 2      ; records in RT_SPLITS
+rt_split_hash:  .res 2      ; their shape (hash_word; split.inc, tpl_check)
+band_first:     .res 2      ; rt_bands, rt_wave: the first record's line (high byte 0)
 rt_split_kind:  .res 1
 rt_split_val:   .res 2
 rt_split_start: .res 12     ; the frame-start state: t (2), fine x, mask, mirror, R0-R5, spare
@@ -321,6 +327,7 @@ band_last:      .res 1      ; C at the end
     lda f:irq_cur
     clc
     adc #2
+    sta band_first
     ldx rt_split_on - 1     ; (high byte)
     cpx #$0100
     bcs :+
@@ -404,6 +411,8 @@ band_last:      .res 1      ; C at the end
     lsr
     lsr
     sta rt_split_count
+    jsr hash_count          ; (their shape: their number and the first line,
+                            ; the lines from the table)
     ; the PPU as the last band leaves it
     sep #$20
     .a8
@@ -507,6 +516,7 @@ band_last:      .res 1      ; C at the end
     lda f:irq_cur
     clc
     adc #2
+    sta band_first
     ldx rt_split_on - 1     ; (high byte)
     cpx #$0100
     bcs :+
@@ -557,6 +567,7 @@ band_last:      .res 1      ; C at the end
     iny
     bra @line
 @done:
+    jsr hash_count
     sep #$20
     .a8
     lda band_x              ; the PPU: coarse X, fine X; w = 1
@@ -1587,6 +1598,7 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     phx
     ldx #0
     stx rt_split_count
+    stx rt_split_hash
     lda rt_t
     sta rt_split_start
     lda rt_t + 1
@@ -1639,6 +1651,30 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     rts
 .endproc
 
+; rt_bands, rt_wave: their records in the hash as the record count and the
+; line of the first (16-bit A)
+.proc hash_count
+    .a16
+    lda rt_split_count
+    xba
+    ora band_first
+    jmp hash_word
+.endproc
+
+; rt_split_hash = rotated left + A (16-bit A, kept): the records' shape
+.proc hash_word
+    .a16
+    pha
+    lda rt_split_hash
+    asl
+    adc #0
+    clc
+    adc 1,s
+    sta rt_split_hash
+    pla
+    rts
+.endproc
+
 ; appends a record (line, kind A, rt_split_val) if in a split
 .proc split_rec
     .a8
@@ -1646,7 +1682,7 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     pha
     lda rt_split_on
     beq :+
-    lda np_frame
+    lda hud_frame
     bne :+
     lda rt_split_cur        ; below the SNES picture (NES line 230 on): no scroll
     cmp #230                ; or CHR record (nothing to draw; the mask and the
@@ -1678,6 +1714,29 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     sta f:RT_SPLITS + 2,x
     lda rt_split_val + 1
     sta f:RT_SPLITS + 3,x
+    ; the shape's hash (split.inc, tpl_check): the key as tpl_rec_key makes
+    ; it (kind 2 without fine X), the value but for kinds 1 and 6 (patched)
+    rep #$20
+    .a16
+    lda f:RT_SPLITS,x
+    pha
+    and #$0700
+    cmp #$0200
+    bne :+
+    lda 1,s
+    and #$8FFF
+    sta 1,s
+:   pla
+    jsr hash_word
+    and #$0700
+    cmp #$0100
+    beq :+
+    cmp #$0600
+    beq :+
+    lda rt_split_val
+    jsr hash_word
+:   sep #$20
+    .a8
 @full:
     sep #$20
     .a8
@@ -1875,6 +1934,137 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     plx
     plp
     rtl
+.endproc
+
+; --- the status bar (docs/snes-native.md 3) ------------------------------------
+; The status bar is BG2 (mode 0), a second view of the two nametables: its
+; scroll points at the HUD's rows (hud_vram_addr) with horizontal mirroring,
+; as the NES's split does, and TM shows it instead of BG1 from the split's
+; line. irq_status_bar's three splits (status_bar_batch, src/bank_1F.asm)
+; leave one record each (kind 7: value the HUD's address, then 1, then 2),
+; after rt_irq_mark has set their line; split.inc turns them into the CHR
+; sets of the HUD's bands, the OBJ set $FE below and the TM change; their
+; own PPU writes keep no records (hud_frame).
+
+; split 1: A (16) = hud_vram_addr. The status bar's line is the same in
+; every stage (NES line 190, 189 in stage 3): a line out of HUD_MIN-HUD_MAX
+; (the IRQ model off in a lagging frame: the status bar drawn 40-55 lines
+; too high was reported on 04001eb) takes the last good one, and the two
+; other splits move with it
+HUD_MIN = 186
+HUD_MAX = 196
+.proc rt_hud
+    ENTER
+    stz hud_shift
+    lda rt_split_cur
+    cmp #HUD_MIN
+    bcc @off
+    cmp #HUD_MAX + 1
+    bcs @off
+    sta hud_line
+    bra @line
+@off:
+    lda hud_line
+    beq @line               ; (none yet)
+    sec
+    sbc rt_split_cur
+    sta hud_shift
+    lda hud_line
+    sta rt_split_cur
+@line:
+    rep #$20
+    .a16
+    lda 5,s                 ; (A as entered)
+    and #$3FFF
+    sta rt_split_val
+    sta rt_v
+    and #$7FE0              ; (the PPUSCROLL write of 0: coarse X 0)
+    sta rt_t
+    ; BG2's vertical scroll: the nametable's row and fine Y the address
+    ; gives, at the split's line, as split.inc's SPLIT_VADJ (SNES line + 1
+    ; shows BG line VOFS + 1)
+    lda rt_v
+    and #$0800              ; (horizontal mirroring: the lower nametable)
+    lsr
+    lsr
+    lsr                     ; 256
+    sta rt_hud_vofs
+    lda rt_v
+    and #$03E0
+    lsr
+    lsr                     ; coarse Y * 8
+    clc
+    adc rt_hud_vofs
+    sta rt_hud_vofs
+    lda rt_v
+    xba
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0007              ; fine Y
+    clc
+    adc rt_hud_vofs
+    clc
+    adc #SPLIT_VADJ_HUD
+    sta rt_hud_vofs
+    lda rt_split_cur        ; - the line
+    and #$00FF
+    eor #$FFFF
+    sec
+    adc rt_hud_vofs
+    and #$03FF
+    sta rt_hud_vofs
+    sep #$20
+    .a8
+    lda #7
+    jsr split_rec
+    lda #1
+    sta hud_frame
+    sta rt_w
+    sta rt_mirror
+    stz rt_fine_x
+    ldy #$0800
+    sty rt_ntmask
+    lda #$FE
+    ldx #5
+:   sta rt_chr,x
+    dex
+    bpl :-
+    LEAVE
+.endproc
+SPLIT_VADJ_HUD = 5
+
+; split 2 (the HUD's letters: R0/R1 $F0/$F2) and 3 (R0/R1 $FE)
+.proc rt_hud2
+    ENTER
+    lda #$F0
+    sta rt_chr
+    lda #$F2
+    sta rt_chr + 1
+    ldx #1
+    bra hud_rec
+.endproc
+
+.proc rt_hud3
+    ENTER
+    lda #$FE
+    sta rt_chr
+    sta rt_chr + 1
+    ldx #2
+.endproc
+.proc hud_rec
+    lda rt_split_cur        ; (with split 1, if it moved)
+    clc
+    adc hud_shift
+    sta rt_split_cur
+    stx rt_split_val
+    stz hud_frame
+    lda #7
+    jsr split_rec
+    lda #1
+    sta hud_frame
+    LEAVE
 .endproc
 
 .proc rt_mmc3_mirror
