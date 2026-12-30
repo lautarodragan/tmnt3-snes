@@ -1350,7 +1350,9 @@ in the called code must still return into the right view.
   bench lag-free stage 3 75.1 to 67.6, stage 3 2P 89.1 to 81.5 (lag 11.2%
   to 5.0%), the others the same (intro 57.1, attract 64.7, stage 2 76.7,
   stage 2 2P 83.9). The drift test's stage 3 2P from +126 to +17: still an
-  expected failure. stagecmp stage 3 1832 (1822), stage 3 2P 1827 (1823),
+  expected failure. Per 100 logic frames (W/sdrift.py) it is +2 to logic
+  frame 3100, then +13 in 3100-3200 (both players, five or six enemies:
+  the burst the rest of the work has to go). stagecmp stage 3 1832 (1822), stage 3 2P 1827 (1823),
   stage 2 1947; introcmp 1210 of 1210. Old against new (O/imgcmp,
   oamcmp): stages 1, 2 2P, 5, attract and the intro identical; stage 3
   and 3 2P show about 50 fewer distinct pictures in 1500 frames (the bands'
