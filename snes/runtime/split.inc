@@ -96,6 +96,10 @@ ao_n:       .res 2          ; assign_obj: the sets of its last full pass
 ao_cfg:     .res 32
 np_fast:    .res 2          ; tpl_compile, tpl_apply: the buffer's compiled list
 np_code:    .res 2          ; tpl_compile: the next byte of the buffer's code
+np_scrolls: .res 2          ; tpl_compile: a scroll entry from a record
+vs_h:       .res 2          ; tpl_vscroll: HOFS, the pending entry's VOFS and line
+vs_v:       .res 2
+vs_line:    .res 2
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -1033,6 +1037,7 @@ TPL_PAT_B  = $A000
 TPL_OBJ_A  = $A400              ; per buffer: count, then offset and set per OBSEL entry
 TPL_OBJ_B  = $A600
 TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
+TPL_SCROLLS = $2FE              ; (in the signature) nonzero: a scroll entry from a record
 TPL_FAST_A = $A800              ; per buffer: its patch list compiled (tpl_compile):
 TPL_FAST_B = $AE00              ;   kind 1 sources (count, then HOFS and record value
 TPL_SLOW   = $400               ;   addresses), and at +TPL_SLOW the other entries
@@ -1075,12 +1080,40 @@ SRC_FIXED  = $FFFE
     jmp @new_bad
 :   ldx tpl_sig
     cmp f:$7E0000,x
-    bne @new
+    bne @to_new
     lda img_epoch
     cmp f:$7E0002,x
-    bne @new
+    bne @to_new
     jsr tpl_start_bytes         ; X = tpl_sig: compares the start (Z)
-    bne @new
+    beq @start_same
+    cpy #0                      ; only the vertical scroll (t & $7BE0) differs,
+    bne @to_new                  ; the records have the same shape and none of
+    ldy #2                      ; them moves the scroll: the scroll channel
+    jsr tpl_start_from          ; is built anew, the other four kept
+    bne @to_new
+    jsr tpl_hash_x
+    lda tpl_n
+    beq :+
+    lda rt_split_hash
+:   cmp tpl_hash,x
+    bne @to_new
+    ldx tpl_sig                 ; (no scroll entry from a record: as the hash is
+    lda f:$7E0000 + TPL_SCROLLS,x ; the same, none of this frame's records shows)
+    bne @to_new
+    TLOG 14
+    jsr tpl_vscroll
+    TLOG 20
+    ldx #2
+    jsr tpl_start_value
+    sep #$20
+    .a8
+    sta b_mask
+    rep #$20
+    .a16
+    bra @obj
+@to_new:
+    jmp @new
+@start_same:
     ; the records: their shape's hash against the buffer's (ppu.asm,
     ; hash_word: every record's key, and its value but for kinds 1 and 6,
     ; the scroll values the patch puts in)
@@ -1091,6 +1124,7 @@ SRC_FIXED  = $FFFE
 :   cmp tpl_hash,x
     bne @new
 @same:
+    TLOG 16
     ldx #2                      ; (b_mask: the start's, for the left-column window)
     jsr tpl_start_value
     sep #$20
@@ -1099,6 +1133,7 @@ SRC_FIXED  = $FFFE
     rep #$20
     .a16
     jsr tpl_apply
+@obj:
     jsr tpl_apply_obj
     sep #$20
     .a8
@@ -1106,6 +1141,7 @@ SRC_FIXED  = $FFFE
     rts
 @new:
     .a16
+    TLOG 15
     ; keep this frame's shape; the build records its scroll entries
     jsr tpl_hash_x
     lda tpl_n
@@ -1222,6 +1258,9 @@ SRC_FIXED  = $FFFE
 .proc tpl_start_bytes
     .a16
     ldy #0
+.endproc
+.proc tpl_start_from            ; (from start word Y)
+    .a16
 :   tyx
     jsr tpl_start_value
     pha
@@ -1257,6 +1296,204 @@ SRC_FIXED  = $FFFE
     iny
     cpy #10
     bne :-
+    rts
+.endproc
+
+; the buffer's template but the start's vertical scroll, and no scroll
+; entry from a record: its scroll channel written anew from the frame start
+; (the entries build_picture makes: the start's, then one at each of the
+; NES's vertical wraps), its patch list and compiled lists with them (all
+; from the start), the signature's start word this frame's (A16)
+.proc tpl_vscroll
+    .a16
+    lda rt_split_on - 1
+    and #$FF00
+    beq @current
+    lda rt_split_start
+    sta b_tmp
+    lda rt_split_start + 2
+    bra @state
+@current:
+    lda rt_t
+    sta b_tmp
+    lda rt_fine_x
+@state:
+    and #$0007
+    sta vs_h
+    lda b_tmp
+    and #$7BE0
+    ldx tpl_sig
+    sta f:$7E0004,x             ; (the signature's start word, tpl_start_value 0)
+    lda b_tmp
+    jsr v_to_x
+    ora vs_h
+    and #$03FF
+    sta vs_h
+    lda b_tmp
+    jsr v_to_y
+    stz b_lbase
+    jsr compute_wrap
+    lda b_y0
+    clc
+    adc #6 - 1
+    and #$03FF
+    sta vs_v
+    stz vs_line
+    phb
+    sep #$20
+    .a8
+    lda #$7E
+    pha
+    plb
+    rep #$20
+    .a16
+    ldx tpl_patch
+    stz a:$0000,x               ; (no entries yet)
+    lda b_buf
+    clc
+    adc #CH_SCROLL
+    tay                         ; Y: the next entry
+@wrap:
+    lda b_wrap                  ; the wraps above the picture's end
+    cmp #SNES_LINES + 6
+    bcs @last
+    lda b_y0                    ; (apply_wrap: the row after the wrap)
+    and #$00FF
+    cmp #240
+    lda b_y0
+    bcs :+
+    eor #$0100
+:   and #$0100
+    sta b_y0
+    lda b_wrap
+    sta b_lbase
+    jsr compute_wrap
+    lda b_y0
+    sec
+    sbc b_lbase
+    clc
+    adc #6 - 1
+    and #$03FF
+    pha                         ; the new VOFS
+    lda b_lbase
+    sec
+    sbc #6
+    bpl :+
+    lda #0
+:   cmp vs_line
+    beq @replace                ; (the same line: it replaces the pending one)
+    lda 1,s
+    cmp vs_v
+    beq @same                   ; (the same value: the entry goes on)
+    lda b_lbase
+    sec
+    sbc #6
+    jsr @entries                ; the pending entry down to that line
+    lda b_lbase
+    sec
+    sbc #6
+    sta vs_line
+@replace:
+    pla
+    sta vs_v
+    bra @wrap
+@same:
+    pla
+    bra @wrap
+@last:
+    lda #SNES_LINES
+    jsr @entries
+    sep #$20
+    .a8
+    lda #0
+    sta a:$0000,y               ; the end mark
+    rep #$20
+    .a16
+    ; the compiled lists (tpl_compile): no kind 1 entries, all from the start
+    ldx #TPL_FAST_A
+    lda #.loword(TPL_CODE_A)
+    ldy tpl_patch
+    cpy #TPL_PAT_A
+    beq :+
+    ldx #TPL_FAST_B
+    lda #.loword(TPL_CODE_B)
+:   stx np_fast
+    tay
+    lda #$006B                  ; (rtl)
+    sta a:$0000,y
+    stz a:$0000,x
+    ldy tpl_patch
+    lda a:$0000,y
+    sta a:TPL_SLOW,x
+    beq @done
+    sta tpl_end
+@copy:
+    lda a:$0002,y               ; offset, source
+    sta a:TPL_SLOW + 2,x
+    lda a:$0004,y
+    sta a:TPL_SLOW + 4,x
+    iny
+    iny
+    iny
+    iny
+    inx
+    inx
+    inx
+    inx
+    dec tpl_end
+    bne @copy
+@done:
+    plb
+    rts
+
+; the pending entry (vs_h, vs_v) from line vs_line to line A, at Y, in
+; entries of at most 127 lines, each in the patch list (data bank $7E)
+@entries:
+    sec
+    sbc vs_line
+    sta we_lines
+@more:
+    lda we_lines
+    beq @out
+    cmp #128
+    bcc :+
+    lda #127
+:   sta b_tmp + 2
+    sep #$20
+    .a8
+    sta a:$0000,y               ; line count
+    rep #$20
+    .a16
+    lda vs_h
+    sta a:$0001,y
+    lda vs_v
+    sta a:$0003,y
+    ldx tpl_patch               ; the patch entry: offset, from the start
+    lda a:$0000,x
+    inc a
+    sta a:$0000,x
+    asl
+    asl
+    clc
+    adc tpl_patch
+    tax
+    tya
+    inc a
+    sec
+    sbc b_buf
+    sta a:$0000 - 2,x
+    lda #SRC_START
+    sta a:$0000,x
+    tya
+    clc
+    adc #5
+    tay
+    lda we_lines
+    sec
+    sbc b_tmp + 2
+    sta we_lines
+    bra @more
+@out:
     rts
 .endproc
 
@@ -1364,6 +1601,7 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     clc
     adc #TPL_SLOW
     sta np_line
+    stz np_scrolls
     ldx tpl_patch
     lda a:$0000,x
     bne :+
@@ -1375,6 +1613,7 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda a:$0002,x               ; the source
     cmp #SRC_START
     beq @slow
+    inc np_scrolls
     asl
     asl
     tay
@@ -1431,6 +1670,9 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     ldx np_code
     lda #$006B                  ; rtl
     sta a:$0000,x
+    ldx tpl_sig
+    lda np_scrolls
+    sta a:TPL_SCROLLS,x
     plb
     rts
 .endproc

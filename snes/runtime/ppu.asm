@@ -25,6 +25,9 @@
 .export rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007, rt_flush_queue
 .export rt_ppu_read_2002, rt_ppu_read_2002_y, rt_ppu_read_2007
 .export rt_mmc3_select, rt_mmc3_data, rt_mmc3_data_x, rt_mmc3_data_y, rt_mmc3_mirror
+.ifndef RT_TEST
+.export rt_mmc3_data_irq, rt_mmc3_data_x_irq, rt_mmc3_data_y_irq, rt_story_chr
+.endif
 .export rt_hud, rt_hud2, rt_hud3, rt_hud_vofs
 .export rt_views_on, rt_view_bank, rt_vlog, rt_nmitimen, rt_bank_select
 .import rt_view_table, rt_pair_view
@@ -77,6 +80,7 @@ rt_hud_vofs:    .res 2      ; BG2's vertical scroll: the status bar (rt_hud)
 hud_line:       .res 1      ; rt_hud: the last good line of split 1 (0: none yet)
 hud_shift:      .res 1      ; rt_hud: the lines the splits moved by
 rt_split_cur:   .res 1      ; the NES line they take effect at
+chr_site:       .res 2      ; (rt_mmc3_data_irq: the site's address, its delta and flag)
 rt_split_late:  .res 1      ; set by rt_split_line_late: the writes come after cycle 257
 rt_split_count: .res 2      ; records in RT_SPLITS
 rt_split_hash:  .res 2      ; their shape (hash_word; split.inc, tpl_check)
@@ -2480,6 +2484,294 @@ view_tail:                  ; (rt_map_pair: R6 and R7 set, the NMI held off)
     plb                     ; the data bank
     LEAVE
 .endproc
+
+.ifndef RT_TEST
+;  irq_story_chr's splits (src/bank_1F.asm, the SNES build): A = 0, R0-R5
+; from ram_0388-ram_038D (the picture's banks), 1: R0-R5 $FE (the text);
+; each at the line of its site in snes/irq_sites.inc (irq_cur + 2 or 3,
+; not late), as six rt_mmc3_data_irq calls would set them
+story_delta: .byte 2, 2, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3
+.proc rt_story_chr
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    sep #$20
+    .a8
+    lda f:apu_chunk             ; (APU_POLL)
+    ora f:apu_queued
+    beq :+
+    jsl rt_apu_poll
+:   ldx #0
+@reg:
+    lda 5,s                     ; (A)
+    beq :+
+    lda #$FE
+    bra :++
+:   lda f:$000388,x
+:   sta rt_val
+    lda 5,s
+    beq :+
+    txa
+    clc
+    adc #6
+    bra :++
+:   txa
+:   rep #$20
+    .a16
+    and #$00FF
+    phx
+    tax
+    lda f:story_delta,x
+    plx
+    and #$00FF
+    clc
+    adc f:irq_cur
+    cmp #240
+    bcc :+
+    lda #240
+:   tay
+    sep #$20
+    .a8
+    jsr chr_rec
+    inx
+    cpx #6
+    bne @reg
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
+.endproc
+
+; register X (0-5) gets rt_val from NES line Y (8-bit A): rt_split_line,
+; mmc3_data and split_rec for a CHR register, not late
+.proc chr_rec
+    .a8
+    .i16
+    lda rt_split_on
+    bne :+
+    tya
+    jsl rt_split_line           ; (the frame-start state)
+:   tya
+    sta rt_split_cur
+    lda #0
+    sta f:rt_split_late
+    lda rt_val
+    cmp rt_chr,x
+    beq @done
+    sta rt_chr,x
+    lda f:bits,x
+    ora rt_chr_dirty
+    sta rt_chr_dirty
+    lda hud_frame
+    bne @done
+    cpy #230
+    bcs @done
+    rep #$20
+    .a16
+    lda rt_split_count
+    cmp #512
+    bcs @done16
+    inc rt_split_count
+    asl
+    asl
+    phx
+    tax
+    tya
+    and #$00FF
+    ora #$0400
+    sta f:RT_SPLITS,x           ; line, kind 4
+    pha
+    lda rt_val - 1
+    and #$FF00
+    ora 3,s                     ; register, value
+    sta f:RT_SPLITS + 2,x
+    plx
+    pha
+    lda rt_split_hash           ; hash_word of both
+    asl
+    adc #0
+    stx chr_site
+    clc
+    adc chr_site
+    asl
+    adc #0
+    clc
+    adc 1,s
+    sta rt_split_hash
+    pla
+    plx
+@done16:
+    sep #$20
+    .a8
+@done:
+    rts
+.endproc
+
+; the CHR writes of the game's IRQ handler (src/hw.inc, HW_STUB_SITE_CHR):
+; rt_site and rt_mmc3_data in one call. The site's line from RT_SITE_HASH as
+; rt_site finds it; a CHR register (R0-R5) set in a split above the
+; picture's end is recorded here (split_rec's record and hash), anything
+; else goes through rt_split_line and mmc3_data as before
+.proc rt_mmc3_data_x_irq
+    ENTER
+    txa
+    bra mmc3_data_irq
+.endproc
+
+.proc rt_mmc3_data_y_irq
+    ENTER
+    tya
+    bra mmc3_data_irq
+.endproc
+
+.proc rt_mmc3_data_irq
+    ENTER
+.endproc
+.proc mmc3_data_irq            ; (the frame of mmc3_data; the stub's JSR return at 12,s)
+    .a8
+    .i16
+    sta rt_val
+    lda f:apu_chunk             ; (APU_POLL: A is free here)
+    ora f:apu_queued
+    beq :+
+    jsl rt_apu_poll
+:   rep #$20
+    .a16
+    lda 12,s                    ; the site: at $E000 and up, the direct table
+    cmp #$E000
+    bcc @hash
+    tax
+    lda f:RT_SITE_DIRECT,x
+    and #$00FF
+    beq @default
+    bit #$0080
+    beq :+
+    eor #$0180                  ; (late: the flag in the high byte)
+:   sta chr_site
+    and #$00FF
+    bra @line
+@hash:
+    sta chr_site                ; rt_site's lookup (irq.asm, site_hash)
+    asl
+    xba
+    eor chr_site
+    and #$00FF
+    asl
+    asl
+    tax
+@find:
+    lda f:RT_SITE_HASH,x
+    beq @default                ; an empty slot: not in the table
+    cmp chr_site
+    beq @found
+    txa
+    clc
+    adc #4
+    and #$03FC
+    tax
+    bra @find
+@default:
+    stz chr_site                ; the next line, not late
+    lda #1
+    bra @line
+@found:
+    lda f:RT_SITE_HASH + 2,x    ; the delta, the late flag
+    sta chr_site
+    and #$00FF
+@line:
+    clc
+    adc f:irq_cur
+    cmp #240
+    bcc :+
+    lda #240
+:   sep #$20
+    .a8
+    tay                         ; (Y: the line)
+    lda rt_split_on             ; the common case: in a split, above line 230,
+    beq @to_slow                ; no status bar, R0-R5
+    lda hud_frame
+    bne @to_slow
+    cpy #230
+    bcs @to_slow
+    lda rt_bank_select
+    and #$07
+    cmp #6
+    bcc @fast
+@to_slow:
+    jmp @slow
+@fast:
+    sty rt_split_cur            ; (split_line_common, the split on)
+    lda chr_site + 1
+    beq :+
+    lda #1
+:   sta f:rt_split_late
+    rep #$20
+    .a16
+    lda rt_bank_select
+    and #$0007
+    tax
+    sep #$20
+    .a8
+    lda rt_val
+    cmp rt_chr,x
+    beq @done
+    sta rt_chr,x
+    lda f:bits,x
+    ora rt_chr_dirty
+    sta rt_chr_dirty
+    rep #$20                    ; the record (split_rec): line, kind 4; register, value
+    .a16
+    lda rt_split_count
+    cmp #512
+    bcs @done
+    inc rt_split_count
+    asl
+    asl
+    phx
+    tax
+    tya
+    and #$00FF
+    ora #$0400
+    sta f:RT_SPLITS,x
+    pha                         ; (the key for the hash)
+    lda rt_val - 1              ; (value in the high byte)
+    and #$FF00
+    ora 3,s                     ; register
+    sta f:RT_SPLITS + 2,x
+    plx                         ; the key
+    pha                         ; the value word
+    lda rt_split_hash           ; hash_word: rotate left, add (the key, the value)
+    asl
+    adc #0
+    stx chr_site
+    clc
+    adc chr_site
+    asl
+    adc #0
+    clc
+    adc 1,s
+    sta rt_split_hash
+    pla
+    plx
+@done:
+    LEAVE
+@slow:
+    .a8
+    tya                         ; (rt_site's call)
+    ldx chr_site
+    cpx #$0100                  ; (the late flag)
+    bcs :+
+    jsl rt_split_line
+    bra :++
+:   jsl rt_split_line_late
+:   lda rt_val
+    jmp mmc3_data
+.endproc
+.endif
 
 ; the game's map_bank_pair / pop_bank_pair in one call (src/bank_1F.asm,
 ; hw_map_pair): A = the bank for R7 ($A000), A + 1 for R6 ($C000), the bank

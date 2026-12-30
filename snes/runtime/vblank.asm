@@ -54,6 +54,7 @@ Q_MAX   = 72
 .segment "BSS"
 vb_pshift:  .res 2          ; row_palettes: the quadrant's shift, groups left
 vb_pcnt:    .res 2
+vb_m:       .res 4          ; rt_frame_end: a nametable's dirty rows still to look at
 queue:      .res Q_SIZE * Q_MAX + 1
 q_end:      .res 2
 q_src:      .res 3
@@ -308,6 +309,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     lda hud_frame
     sta last_hud
     jsr build_picture
+    TLOG 17
     ldx rt_hud_vofs         ; (BG2: the status bar, from its last split)
     stx reg_bg2v
 
@@ -334,11 +336,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     beq @no_pal
     jsr unreserve
     stz rt_pal_dirty
-    ldy #0
-:   jsr colour
-    iny
-    cpy #32
-    bne :-
+    jsr colours
     ldx #.loword(cg_stage)
     stx q_src
     lda #$7E
@@ -374,6 +372,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
 @no_bg2:
 
     ; tilemap rows, a run of dirty rows in one transfer
+    TLOG 18
     rep #$20
     .a16
     lda rt_rows             ; (none dirty: most frames)
@@ -384,62 +383,78 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     jmp @nt_done
 :   stz vb_nt
 @nt:
+    ; this nametable's rows 0-29 (bits 30, 31 are not rows), shifted out
+    ; one by one into the carry; vb_row the row of the next bit
+    lda vb_nt
+    asl
+    asl
+    tax
+    lda rt_rows,x
+    sta vb_m
+    lda rt_rows + 2,x
+    and #$3FFF
+    sta vb_m + 2
     stz vb_row
-@row:
-    lda vb_row              ; a whole byte of clean rows: skip it
-    and #$0007
-    bne @check
-    jsr row_bit
-    sep #$20
-    .a8
-    lda rt_rows,y
-    rep #$20
-    .a16
-    bne @check
+@scan:
+    lda vb_m
+    bne @bit
+    lda vb_m + 2            ; 16 clean rows at once
+    beq @all                ; (none left)
+    sta vb_m
+    stz vb_m + 2
     lda vb_row
     clc
-    adc #8
+    adc #16
     sta vb_row
-    cmp #30
-    bcc @row
-    bra @nt_next
-@check:
-    jsr row_dirty
-    bcc @row_next
+@bit:
+    lsr vb_m + 2
+    ror vb_m
+    bcs @dirty
+    inc vb_row
+    bra @scan
+@dirty:
     lda vb_row
     sta vb_run
-:   lda budget
+@run:
+    lda budget
     cmp #64
-    bcc @row_out
+    bcc @out
     sbc #64
     sta budget
-    jsr row_clean
     inc vb_row
-    lda vb_row
-    cmp #30
-    bcs @row_out
-    jsr row_dirty
-    bcs :-
-@row_out:
-    jsr rows_queue
-    lda vb_row
-    cmp #30
-    bcs @nt_next
-    jsr row_dirty
-    bcc @row_next
+    lsr vb_m + 2
+    ror vb_m
+    bcs @run
+    jsr rows_queue          ; rows vb_run .. vb_row - 1
+    inc vb_row              ; (the clean row after them)
+    bra @scan
+@out:
+    jsr rows_queue          ; the budget is spent: the rest stays dirty
     jsr defer
-    bra @nt_next
-@row_next:
-    inc vb_row
     lda vb_row
-    cmp #30
-    bcc @row
-@nt_next:
+    bra @clean
+@all:
+    lda #30
+@clean:
+    asl                     ; rows below A done: clean
+    asl
+    tax
+    lda vb_nt
+    asl
+    asl
+    tay
+    lda rt_rows,y
+    and f:rows_keep,x
+    sta rt_rows,y
+    lda rt_rows + 2,y
+    and f:rows_keep + 2,x
+    sta rt_rows + 2,y
     lda vb_nt
     bne @nt_done
     inc vb_nt
-    bra @nt
+    jmp @nt
 @nt_done:
+    TLOG 19
 
     ; the left-column mask: window 1 (X 0-7) on BG1 / OBJ where PPUMASK
     ; bits 1 / 2 hide them (as the frame starts)
@@ -465,6 +480,7 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     stz hud_frame
     lda #1
     sta frame_ready
+    jsr late_flush
 
     rep #$30
     plb
@@ -473,6 +489,48 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     pla
     plp
     rtl
+.endproc
+
+; a frame end that ran into the vblank (its NMI found no frame ready, the
+; picture would wait a frame): the transfers now, if the rest of the vblank
+; holds them (the queue's bytes at 170 a line, counted as 128, and 6 lines)
+.proc late_flush
+    .a8
+    .i16
+    lda STAT78
+    lda SLHV
+    lda OPVCT
+    xba
+    lda OPVCT
+    and #$01
+    xba
+    rep #$20
+    .a16
+    cmp #225
+    bcc @out
+    sta vb_tmp
+    lda #BUDGET
+    sec
+    sbc budget
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc #6
+    adc vb_tmp
+    cmp #261
+    bcs @out
+    sep #$20
+    .a8
+    jsl rt_vblank
+@out:
+    sep #$20
+    .a8
+    rts
 .endproc
 
 .proc defer
@@ -516,6 +574,29 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     tax
     pla
     sta cg_stage,x
+    sep #$20
+    .a8
+    rts
+.endproc
+
+; the 32 palette RAM bytes into cg_stage, as colour does one (unrolled)
+.proc colours
+    .a8
+    .i16
+    rep #$20
+    .a16
+.repeat 32, n
+    lda rt_pal + n
+    and #$003F
+    asl
+    tax
+    lda f:rt_nes_palette,x
+  .if n < 16
+    sta cg_stage + 2 * n
+  .else
+    sta cg_stage + 2 * (16 + 16 * ((n - 16) >> 2) + ((n - 16) & 3))
+  .endif
+.endrepeat
     sep #$20
     .a8
     rts
@@ -631,26 +712,31 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     rts
 .endproc
 
+;  rows_keep: per row count n, the bits of rt_rows to keep (rows n and up)
+rows_keep:
+.repeat 31, n
+    .dword ($FFFFFFFF << n) & $FFFFFFFF
+.endrepeat
+
 ; queues rows vb_run .. vb_row - 1 of nametable vb_nt
 ; A16 = a row (0-29) of nametable vb_nt: its tilemap words' high bytes, the
 ; palettes, from the attribute bytes (the NES writes only keep the tile
-; numbers and mark the row, ppu.asm nt_write)
+; numbers and mark the row, ppu.asm nt_write). Unrolled, data bank $7E
 .proc row_palettes
     .a16
     .i16
     phx
     phy
+    phb
     pha
-    and #$0002              ; quadrant: rows 2, 3 of a block take bits 4-7
-    asl
-    sta vb_pshift
-    lda 1,s
     and #$001C
     asl                     ; (row >> 2) * 8: the attribute row
     ldx vb_nt
     beq :+
     ora #$0040
-:   tay                     ; Y = the first attribute byte
+:   clc
+    adc #.loword(RT_ATTR)
+    tay                     ; Y = the first attribute byte (bank $7E)
     lda 1,s
     xba
     lsr
@@ -659,45 +745,53 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     beq :+
     ora #$0800
 :   tax                     ; X = the row's first word in RT_TILEMAP
-    lda #8
-    sta vb_pcnt
+    lda 1,s
     sep #$20
     .a8
-@group:
-    phx
-    tyx
-    lda f:RT_ATTR,x
-    plx
-    phy
-    ldy vb_pshift
-    beq :++
-:   lsr
-    dey
-    bne :-
-:   ply
     pha
-    and #$03
-    asl
-    asl
-    sta f:RT_TILEMAP + 1,x
-    sta f:RT_TILEMAP + 3,x
+    lda #^RT_TILEMAP
+    pha
+    plb
     pla
+    and #$02                ; quadrant: rows 2, 3 of a block take bits 4-7
+    beq :+
+    jmp @high
+:
+.repeat 8, k
+    lda a:k,y               ; the palette of the left pair: bits 0-1
+    asl
+    asl
     and #$0C
-    sta f:RT_TILEMAP + 5,x
-    sta f:RT_TILEMAP + 7,x
-    rep #$21
-    .a16
-    txa
-    adc #8
-    tax
-    sep #$20
-    .a8
-    iny
-    dec vb_pcnt
-    bne @group
+    sta a:.loword(RT_TILEMAP) + 8 * k + 1,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 3,x
+    lda a:k,y               ; the right pair: bits 2-3
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 5,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 7,x
+.endrepeat
+    jmp @done
+@high:
+.repeat 8, k
+    lda a:k,y               ; bits 4-5
+    lsr
+    lsr
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 1,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 3,x
+    lda a:k,y               ; bits 6-7
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$0C
+    sta a:.loword(RT_TILEMAP) + 8 * k + 5,x
+    sta a:.loword(RT_TILEMAP) + 8 * k + 7,x
+.endrepeat
+@done:
     rep #$20
     .a16
     pla
+    plb
     ply
     plx
     rts

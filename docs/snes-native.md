@@ -296,7 +296,9 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 | sprite loop on pre-converted shadows, word stores (9.2) | 8932dc7 | 89.3 | 87.7 | 103.7 | 109.7 |
 | leaner `rt_bands`; the template's scroll entries as code (9.2) | 51532f7 | 89.1 | 87.7 | 100.5 | 106.5 |
 | bank 12's sprite loop, the hiding loops, screen loads (9.2) | fc3b043 | 83.0 | 83.3 | 97.9 | 105.5 |
-| native `flush_ppu_queue` (9.2) | (this) | 80.8 | 83.2 | 97.4 | 106.0 |
+| native `flush_ppu_queue` (9.2) | 5e949da | 80.8 | 83.2 | 97.4 | 106.0 |
+| the start's vertical scroll patched; IRQ CHR writes in one call; the row scan and `row_palettes` (9.2) | (P, a-c) | 72.6 | 78.4 | 93.7 | 102.3 |
+| direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | (this) | 70.2 | 77.4 | 93.7 | 102.6 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
 figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
@@ -650,4 +652,85 @@ in the called code must still return into the right view.
   with a TIME_LOG build (`make snes RT_FLAGS=-DTIME_LOG`, assembles again)
   and the scratch tl.py (events per frame: 1 NMI, 3/4 frame end from the
   last IRQ, 13 NES NMI handler start, 2 its end).
+* **The intro's first scene, phase D's first step** (P). Measured with
+  TLOG on the plain build (the frame end's parts: 14 the template check,
+  17 after build_picture, 18/19 around the rows): the full build was not
+  the only cost. The frame end there (from the last IRQ) was the template
+  check, then about 20 lines of `tpl_apply_obj`, then **40-50 lines of
+  tilemap rows** (the row loop called `row_dirty`/`row_bit` for each of the
+  60 rows, rows 30-31's bits are never cleaned so the last byte always
+  looked dirty, and `row_palettes` cost about 6400 master cycles a row), and
+  each IRQ CHR write cost about 4400 master cycles (`rt_site`,
+  `rt_split_line`, `mmc3_data`, `split_rec`, two `hash_word`), 12 a frame.
+  Done:
+  * (a) **the start's vertical scroll** (split.inc, `tpl_vscroll`): a frame
+    whose start differs from the buffer's template only in t & $7BE0, with
+    the same records' hash and a template with no scroll entry from a
+    record (`TPL_SCROLLS` in the signature, set by `tpl_compile`), gets
+    its scroll channel written anew (the start's entry and one per
+    vertical wrap, entries of at most 127 lines, as build_picture writes
+    them), with its patch list and compiled lists (all from the start);
+    the other four channels stay. About 11 lines, then 5.
+  * (b) **the IRQ CHR writes** (`rt_mmc3_data_irq`, ppu.asm; the stubs
+    `HW_STUB_SITE_CHR`, src/hw.inc): one call does rt_site's lookup, the
+    split line, the register and its record with the hash, for a CHR
+    register in a split above line 230 with no status bar; anything else
+    goes the old way (rt_split_line, mmc3_data). About 2450 master cycles a
+    write.
+  * (c) **the rows**: the frame end shifts each nametable's 30 bits out
+    once (16 clean rows at a time), cleans the done rows with one mask
+    (`rows_keep`); `row_palettes` is unrolled with the data bank on $7E
+    (about 3000 master cycles a row). These help every stretch (stage 2
+    2P 106.0 to 102.3).
+
+  * (d) the sites at $E000-$FFFF (all of irq_sites.inc's) also in a
+    direct table (`RT_SITE_DIRECT`, bank $7F, a byte per address: delta,
+    $80 if late; cleared by a DMA in rt_irq_init): about 2140 master
+    cycles a write.
+  * (e) **irq_story_chr** (the intro's and the story's IRQ handler) has an
+    SNES version of the same size (src/bank_1F.asm): each split's six CHR
+    writes are one call, `rt_story_chr` (ppu.asm), with the lines of the
+    old sites (irq_cur + 2 for R0/R1 and the text split's R2, + 3 for the
+    rest; `story_delta`), recorded by `chr_rec` as rt_mmc3_data_irq does.
+    The IRQ went from 26-31 lines to 13.
+  * (f) the palette's 32 colours unrolled (`colours`).
+  * (g) **the late flush** (`late_flush`, vblank.asm): a frame end that
+    runs past the vblank's start (its NMI found no frame ready) does the
+    vblank's transfers itself when the rest of the vblank holds the queue
+    (its bytes at 128 a line, plus 6 lines, before line 261). The intro's
+    box scenes (logic frames ~880-1150: the frame end starts at line 214,
+    after the last IRQ, and ends at 238) showed every other picture a frame
+    late and dropped the next (`frame_ready` still set); now every picture
+    goes out in its vblank.
+
+  The rain's frame end went from about 85 lines to about 40 (TLOG); the
+  plain build's title menu from frame 1556 to 1350 (the NES 1246 + ~76
+  boot); the rain runs 46-50 logic frames per 50 (was 25), the box scenes
+  ~47. Against the NES (nes-lagfree vs snes-lagfree, a picture per logic
+  frame from power-on; checked at (a)-(c)): before, 1032 of 1210 NES
+  pictures had an equal SNES one within 0-3 frames (the overclocked SNES
+  itself dropped every other picture of the rain: its full builds ended
+  after the vblank); after, 1186, 1161 of them at a constant offset of 2.
+  Left unmatched: 24 (a picture at some scene starts, the overclocked run
+  dropping one in a scene's first frames; the old build dropped another
+  one there). TLOG ids added: 14 the vertical-scroll patch, 15 a full
+  build, 16 a patched template, 20 after tpl_vscroll, 17 after
+  build_picture, 18/19 the rows.
+
+  **Open: tests/test_snes_sound.py's driver runs fail by one** (3 vblanks
+  more than the NES at three sound starts late in the intro, the limit 2).
+  Understood, not fixed: in the box scenes a heavy frame (a part of the
+  screen drawn by `draw_vram_screen`, `fill_run`/`emit_fast`, with the
+  game's NMIs off inside the NES NMI handler, after its set_scroll) still
+  runs into the next vblank on the SNES, whose NES NMI handler starts
+  about 15 lines later than the NES's (line 250: the frame end from the
+  last IRQ at line 214), so that vblank has the NMIs off and no driver run
+  (lost, as on the NES, which is not that late). Before (a) the SNES
+  missed fewer there by other lag. The fix is speed or the phase in those
+  frames (the NES NMI handler starting at line ~235).
+  **Also open: tests/test_snes_oam_chr.py** fails at this state (stage 2
+  2P with or without the late flush, stage 1 only with it: frames whose
+  first OBSEL entry shows the status bar's banks or the last frame's, the
+  phase trap of `tpl_apply_obj` above); it passed with (a)-(d) and (f).
+  This state is on a branch, not on main, until both pass.
 

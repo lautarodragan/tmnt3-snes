@@ -104,6 +104,34 @@ site_mid:       .res 2
     inx
     cpx #1024
     bne :-
+    ; the direct table of the sites at $E000-$FFFF (rt_mmc3_data_irq):
+    ; cleared by a DMA of one zero byte to WRAM
+    sep #$20
+    .a8
+    lda #0
+    sta f:WMADDL
+    lda #$E0
+    sta f:WMADDM
+    lda #1
+    sta f:WMADDH
+    lda #$08                ; (fixed source, one register)
+    sta f:DMAP0
+    lda #<WMDATA
+    sta f:BBAD0
+    rep #$20
+    .a16
+    lda #.loword(zero_byte)
+    sta f:A1T0L
+    lda #$2000
+    sta f:DAS0L
+    sep #$20
+    .a8
+    lda #^zero_byte
+    sta f:A1B0
+    lda #1
+    sta f:MDMAEN
+    rep #$20
+    .a16
     lda f:SITES
     and #$00FF
     beq @done
@@ -131,6 +159,25 @@ site_mid:       .res 2
     lda f:SITES + 3,x       ; delta, late
     plx
     sta f:RT_SITE_HASH + 2,x
+    pha                     ; (the direct table: delta | $80 if late)
+    lda f:site_want
+    cmp #$E000
+    bcc @not_direct
+    phx
+    tax
+    lda 3,s
+    cmp #$0100
+    and #$007F
+    bcc :+
+    ora #$0080
+:   sep #$20
+    .a8
+    sta f:RT_SITE_DIRECT,x
+    rep #$20
+    .a16
+    plx
+@not_direct:
+    pla
     tya
     clc
     adc #4
@@ -143,6 +190,8 @@ site_mid:       .res 2
     plp
     rtl
 .endproc
+
+zero_byte: .byte 0
 
 ; A (16) = a site's address: X = its slot's offset in RT_SITE_HASH
 .proc site_hash

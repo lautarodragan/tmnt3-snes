@@ -153,7 +153,9 @@ def stubs_text(sites):
     def kind(n):
         if n.startswith("ppu_read_"):
             return "HW_STUB_READ_Y" if n.endswith("_y") else "HW_STUB_READ"
-        if re.match(r"ppu_write_200[0156]|mmc3_data|mmc3_mirror", n):
+        if n.startswith("mmc3_data"):
+            return "HW_STUB_SITE_CHR"
+        if re.match(r"ppu_write_200[0156]|mmc3_mirror", n):
             return "HW_STUB_SITE"
         return "HW_STUB"
     out += ['    %-15s "%s"' % (kind(n), n) for n in names]

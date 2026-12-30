@@ -227,6 +227,19 @@ hw_joy2_read:
     plp
     rts
 .endmacro
+.macro HW_STUB_SITE_CHR name    ; (the same: in the IRQ handler one call does both)
+.ident(.concat("hw_", name)):
+    php
+    sei
+    bit rt_in_irq
+    bpl :+
+    jsl .ident(.concat("rt_", name, "_irq"))
+    plp
+    rts
+:   jsl .ident(.concat("rt_", name))
+    plp
+    rts
+.endmacro
 .macro HW_STUB_READ name
 .ident(.concat("hw_", name)):
     php
