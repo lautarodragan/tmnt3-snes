@@ -94,6 +94,7 @@ np_line:    .res 2          ; (tpl_compile's scratch)
 np_key:     .res 2
 ao_n:       .res 2          ; assign_obj: the sets of its last full pass
 ao_cfg:     .res 32
+ao_ok:      .res 1          ; its sets all whole in their images (no block deferred)
 np_fast:    .res 2          ; tpl_compile, tpl_apply: the buffer's compiled list
 np_code:    .res 2          ; tpl_compile: the next byte of the buffer's code
 np_scrolls: .res 2          ; tpl_compile: a scroll entry from a record
@@ -2446,31 +2447,19 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda n_obj
     cmp ao_n
     bne @full
+    lda ao_ok - 1               ; (high byte)
+    and #$FF00
+    beq @full
     ldx #0
     ldy #0                      ; the set
-@same:
-    cpy n_obj
+@same:                          ; (the images hold the last pass's sets whole:
+    cpy n_obj                   ; only obj_set's passes change them)
     beq @fast
     lda obj_cfg,x
     cmp ao_cfg,x
     bne @full
     lda obj_cfg + 2,x
     cmp ao_cfg + 2,x
-    bne @full
-    lda cfg_slot + 8,y
-    and #$0007
-    asl
-    asl
-    phx
-    tax
-    lda obj_slot,x
-    sta b_tmp
-    lda obj_slot + 2,x
-    plx
-    cmp obj_cfg + 2,x
-    bne @full
-    lda b_tmp
-    cmp obj_cfg,x
     bne @full
     inx
     inx
@@ -2494,6 +2483,8 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     bpl :-
     sep #$20
     .a8
+    lda #1                      ; (obj_block clears it for a block deferred)
+    sta ao_ok
     ldx #7
 :   stz slot_used,x
     dex
@@ -2931,7 +2922,10 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
 @defer:
     lda #$FF
     sta obj_slot,x
-    jsr defer
+    cmp vb_run                  ; (bank $FF: assign_obj's test takes the mark
+    beq :+                      ; for the bank, as before)
+    stz ao_ok
+:   jsr defer
     lda #1                      ; (as bg_block)
     sta tpl_abort
 @done:

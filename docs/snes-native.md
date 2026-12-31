@@ -1769,7 +1769,12 @@ in the called code must still return into the right view.
   the scores are computed then; at stage2_wave's worst frame (logic frame
   132) obj_set, obj_score and obj_block 3.6 points to 1.95. row_dirty,
   row_clean and row_bit (vblank.asm, called from nowhere) removed for the
-  room in bank $C0.
+  room in bank $C0. assign_obj's test of every frame (the same sets as
+  its last full pass, each whole in its image) no longer reads the images:
+  only obj_set's passes change obj_slot and the OBJ sets' cfg_slot, so a
+  pass that deferred no block (ao_ok, cleared by obj_block's deferral but
+  for bank $FF, whose mark the old test took for the bank) leaves them
+  whole until the next one: 0.55% of a frame to 0.34 in stage2_wave.
 * **The drift test from its lowest point** (tests/test_snes_drift.py):
   besides the growth since the boot, the drift may not grow by more than
   TOLERANCE from its lowest point so far, so that where the NES lags more
@@ -1779,13 +1784,14 @@ in the called code must still return into the right view.
   at most +2 from its lowest (the stage start's load, logic frame 1381 or
   1394).
 * **Where it stands** (AE): stage2_wave per logic frame (AD/lfdtop.py,
-  449 frames) mean 77.2 to 77.1, peak 124.5% to 123.2% (logic frame 132,
-  the spawn), frames above 100%: 50 to 49, above 110%: 7. Bench lag-free:
-  intro 53.9 to 53.8, attract 57.6, stage 2 68.0 to 67.9, stage 2 2P 74.3
-  to 74.0, stage 3 62.7 to 62.4, stage 3 2P 75.7 to 75.4, stage2_wave
-  75.0 to 74.9. Pictures and OAM against AD's round (O/imgcmp, oamcmp, 7
-  plays) identical; introcmp 1210/1210, stagecmp 1832/1949/1827,
-  U/flips.py 62; the drift test's stage 3 2P at most +1 (snes9x, bsnes).
+  449 frames) mean 77.2 to 76.9, peak 124.5% to 123.3% (logic frame 132,
+  the spawn), frames above 100%: 50 to 46, above 110%: 7. Bench lag-free:
+  intro 53.9 to 53.6, attract 57.6 to 57.4, stage 2 68.0 to 67.7, stage 2
+  2P 74.3 to 73.9, stage 3 62.7 to 62.2, stage 3 2P 75.7 to 75.1,
+  stage2_wave 75.0 to 74.7. Pictures and OAM against AD's round
+  (O/imgcmp, oamcmp, 7 plays) identical; introcmp 1210/1210, stagecmp
+  1832/1949/1827, U/flips.py 62; the drift test's stage 3 2P at most +1
+  (snes9x, bsnes).
   The waves' peaks stay above 100%: of frame 132's 123 points the
   runtime's per-frame work (the vblank, the bands and their records, the
   NMI handler's writes, the frame end, the APU) is about 30, the far calls
