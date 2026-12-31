@@ -798,56 +798,6 @@ skip:
     jmp q_add
 .endproc
 
-; C = row vb_row of nametable vb_nt is dirty (A16)
-.proc row_dirty
-    .a16
-    jsr row_bit
-    sep #$20
-    .a8
-    and rt_rows,y
-    rep #$20
-    .a16
-    beq :+
-    sec
-    rts
-:   clc
-    rts
-.endproc
-
-.proc row_clean
-    .a16
-    jsr row_bit
-    sep #$20
-    .a8
-    eor #$FF
-    and rt_rows,y
-    sta rt_rows,y
-    rep #$20
-    .a16
-    rts
-.endproc
-
-; Y = byte of rt_rows, A8 = bit, for vb_nt / vb_row
-.proc row_bit
-    .a16
-    lda vb_row
-    lsr
-    lsr
-    lsr
-    ldy vb_nt
-    beq :+
-    ora #4
-:   tay
-    lda vb_row
-    and #$0007
-    tax
-    sep #$20
-    .a8
-    lda f:bits,x
-    rep #$20
-    .a16
-    rts
-.endproc
 
 ;  rows_keep: per row count n, the bits of rt_rows to keep (rows n and up)
 rows_keep:

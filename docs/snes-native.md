@@ -1723,6 +1723,74 @@ in the called code must still return into the right view.
   objects' stale bytes); introcmp 1210/1210, stagecmp 1832/1949/1827,
   U/flips.py 62; the drift test's stage 3 2P at most +1 (snes9x and bsnes;
   from 3100 the SNES lags less than the NES: -7 at 3200).
+* **The bubble sort's order of equal obj_y, exactly** (AE; scratch
+  AE/b2.py, b3.py). sort_draw_order makes n - 1 passes p = 0 .. n - 2, each
+  comparing x = n - 1 down to p + 1 and swapping when obj_y at x is not
+  below the one at x - 1. Each pass carries to position p the rightmost of
+  the largest keys, and an element moves right only when the largest key
+  to its right jumps over it, one per pass; from that:
+  * the order of the elements of a key v depends only on the elements of
+    keys >= v (those below never jump over them);
+  * the result is what this gives: take the input from its end to its
+    start; put each element after the others of its key, and turn every
+    group of a lower key by one (its first element to its end). So the
+    highest key comes out in the reverse of the input order, and a lower
+    key's group turns once for every higher element to the left of its
+    members;
+  * two equal keys (a2 the higher slot, the earlier of the two in the
+    input, which is the slots from 15 down; c the elements above them):
+    with L the elements of the c whose slot is above a2's, a2 comes first
+    when L is odd, else the other one.
+  Checked against the NES's loop (a transcript in Python) on 4 million
+  random inputs with ties (none differ), and an implementation of it
+  (keys obj_y << 8 | slot kept sorted from call to call by insertion, the
+  pairs put in order, three equal by the NES's passes) against sn_net on
+  random inputs in the runtime itself (a test build with `-D
+  SORT_SELFTEST`, scratch AE/st2.py and AE/oam_v3.asm: about 1.1 million
+  over three versions of it, none differ).
+  Not kept: in stage2_wave sort_order cost 1.27% of a frame (its find
+  loop over the 16 slots alone is about 0.6, the last result reused in
+  264 of 449 calls, the passes 0.32) and the new one 1.54. The slots found
+  change in about 100 calls (spawns, objects shown or hidden): there the
+  passes (55 comparisons for 11 objects, about 1100 CPU cycles) are about
+  what an insertion from the last order and the pairs' counts cost, and
+  less where many objects are new at once (logic frame 36 of the stretch:
+  5.3 points by insertion, the passes' worst case is better than an
+  insertion's from the slots' order). The model stays useful for a sort
+  that must reproduce the NES's order (an O(n log n) sort plus the pairs'
+  rule) where the comparisons cost more than here.
+* **The OBJ sets' images** (split.inc obj_set; AE): the scores of the
+  three images and the four blocks' checks inline (no obj_score and no
+  obj_block call for a block the image holds already: obj_block only
+  loads), and first the free image that holds all four blocks, which is
+  the one the scores pick (the first best), with nothing to load. The
+  images, the queue and obj_block's scratch bytes are left as before
+  (test_snes_oam_chr). Small: a spawn's new set needs its blocks loaded,
+  the scores are computed then; at stage2_wave's worst frame (logic frame
+  132) obj_set, obj_score and obj_block 3.6 points to 1.95. row_dirty,
+  row_clean and row_bit (vblank.asm, called from nowhere) removed for the
+  room in bank $C0.
+* **The drift test from its lowest point** (tests/test_snes_drift.py):
+  besides the growth since the boot, the drift may not grow by more than
+  TOLERANCE from its lowest point so far, so that where the NES lags more
+  than the SNES (stage 2 in two players: -109 by the end of its 1500 logic
+  frames, the waves -373, stage 3 in two players -54) the SNES cannot lose
+  those frames back where the NES does not lag. At e7306a7 every play is
+  at most +2 from its lowest (the stage start's load, logic frame 1381 or
+  1394).
+* **Where it stands** (AE): stage2_wave per logic frame (AD/lfdtop.py,
+  449 frames) mean 77.2 to 77.1, peak 124.5% to 123.2% (logic frame 132,
+  the spawn), frames above 100%: 50 to 49, above 110%: 7. Bench lag-free:
+  intro 53.9 to 53.8, attract 57.6, stage 2 68.0 to 67.9, stage 2 2P 74.3
+  to 74.0, stage 3 62.7 to 62.4, stage 3 2P 75.7 to 75.4, stage2_wave
+  75.0 to 74.9. Pictures and OAM against AD's round (O/imgcmp, oamcmp, 7
+  plays) identical; introcmp 1210/1210, stagecmp 1832/1949/1827,
+  U/flips.py 62; the drift test's stage 3 2P at most +1 (snes9x, bsnes).
+  The waves' peaks stay above 100%: of frame 132's 123 points the
+  runtime's per-frame work (the vblank, the bands and their records, the
+  NMI handler's writes, the frame end, the APU) is about 30, the far calls
+  5, the sprite path about 20 (the sort 4: the find over 16 slots and the
+  NES's passes after a spawn), the game's own code about 45.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840

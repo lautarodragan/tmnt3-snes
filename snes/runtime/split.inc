@@ -2665,7 +2665,11 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     rts
 .endproc
 
-; X = OBJ set
+; X = OBJ set: the free image holding most of its blocks (score 1 + the
+; blocks held, the first best), then its blocks (obj_block where one is not
+; there yet). Inline, as obj_score and four obj_block calls left the
+; images, the queue and the scratch bytes (best, b_tmp, ch_new, vb_row,
+; vb_nt, vb_run)
 .proc obj_set                  ; X = OBJ set
     .a8
     .i16
@@ -2685,11 +2689,57 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     stz b_tmp + 2
     lda #$FF
     sta best
+    ; (the first free image holding all four blocks is the one the scores
+    ; pick, and nothing is loaded: most full passes)
+    rep #$20
+    .a16
+    ldx #0
     ldy #0
+@whole_try:
+    lda slot_used,y
+    and #$00FF
+    bne :+
+    lda obj_slot,x
+    cmp b_tmp
+    bne :+
+    lda obj_slot + 2,x
+    cmp ch_new
+    bne :+
+    tyx
+    jmp @whole
+:   inx
+    inx
+    inx
+    inx
+    iny
+    cpy #3
+    bne @whole_try
+    sep #$20
+    .a8
+    ldx #0                      ; obj_slot index
+    ldy #0                      ; the image
 @try:
     lda slot_used,y
     bne @skip
-    jsr obj_score               ; A = 1 + blocks image Y holds
+    lda #1
+    sta best + 1                ; the score
+    lda obj_slot,x
+    cmp b_tmp
+    bne :+
+    inc best + 1
+:   lda obj_slot + 1,x
+    cmp b_tmp + 1
+    bne :+
+    inc best + 1
+:   lda obj_slot + 2,x
+    cmp ch_new
+    bne :+
+    inc best + 1
+:   lda obj_slot + 3,x
+    cmp ch_new + 1
+    bne :+
+    inc best + 1
+:   lda best + 1
     cmp b_tmp + 2
     bcc @skip
     beq @skip
@@ -2697,6 +2747,10 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     tya
     sta best
 @skip:
+    inx
+    inx
+    inx
+    inx
     iny
     cpy #3
     bne @try
@@ -2724,54 +2778,86 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     .a16
     lda best
     and #$0007
-    tax
+    asl
+    asl
+    tax                         ; obj_slot index of block 0
     sep #$20
     .a8
     ldy #0
-:   phy
+@block:
+    cpy #2
+    bcs :+
+    lda b_tmp,y
+    bra :++
+:   lda ch_new - 2,y
+:   cmp obj_slot,x
+    beq @there
     phx
-    jsr obj_block
-    plx
-    ply
-    iny
-    cpy #4
-    bne :-
-    rts
-.endproc
-
-; A = how many of the set's blocks (b_tmp, b_tmp + 1, ch_new, ch_new + 1) image Y holds
-.proc obj_score                ; A = 1 + how many of the set's blocks image Y holds
-    .a8
-    phx
+    phy
     rep #$20
     .a16
-    tya
-    and #$00FF
-    asl
-    asl
+    txa
+    lsr
+    lsr
+    tax                         ; the image
+    sep #$20
+    .a8
+    jsr obj_block
+    ply
+    plx
+    bra @next
+@there:
+    cpy #3                      ; (the last: obj_block's scratch as it leaves it)
+    bne @next
+    sta vb_run
+    sty vb_nt
+    rep #$20
+    .a16
+    txa
+    lsr
+    lsr
+    sta vb_row
+    sep #$20
+    .a8
+@next:
+    inx
+    iny
+    cpy #4
+    bne @block
+    rep #$20
+    .a16
+    txa
+    lsr
+    lsr
+    dec a                       ; (X the image, Y 4: as the loop of calls left them)
     tax
     sep #$20
     .a8
-    lda #1
-    sta best + 1
-    lda obj_slot,x
-    cmp b_tmp
-    bne :+
-    inc best + 1
-:   lda obj_slot + 1,x
-    cmp b_tmp + 1
-    bne :+
-    inc best + 1
-:   lda obj_slot + 2,x
-    cmp ch_new
-    bne :+
-    inc best + 1
-:   lda obj_slot + 3,x
-    cmp ch_new + 1
-    bne :+
-    inc best + 1
-:   plx
-    lda best + 1
+    rts
+@whole:                         ; X = the image (A 16 bits)
+    sep #$20
+    .a8
+    txa
+    sta best
+    lda #5
+    sta b_tmp + 2               ; (its score; best + 1, the last free image's
+    lda #1                      ; score, is not read after)
+    sta slot_used,x
+    lda b_tmp + 3
+    rep #$20
+    .a16
+    and #$0007
+    tay
+    sep #$20
+    .a8
+    txa
+    sta cfg_slot + 8,y
+    lda ch_new + 1              ; (obj_block's scratch, as block 3 leaves it)
+    sta vb_run
+    stx vb_row
+    ldy #3
+    sty vb_nt
+    iny
     rts
 .endproc
 

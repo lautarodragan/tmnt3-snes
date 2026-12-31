@@ -9,7 +9,11 @@ lose drifts (stage2_wave: stage 2's surfing waves, where the NES lags a
 third of its frames, from 1850 logic frames into the play, bench.SKIP; stage 3 lost 14 frames per 100 logic frames before the frame
 end's window ran the next NES NMI handler during a full build; stage 3 in
 two players drifted +13 in its last 300 logic frames until the native
-draw_objects: docs/snes-native.md 9.2).
+draw_objects: docs/snes-native.md 9.2). Nor may it grow by more than
+TOLERANCE from its lowest point so far: where the NES lags more than the
+SNES (stage 2 in two players, the waves), the SNES may not lose those
+frames back later where the NES does not lag (a lag of the SNES hidden
+behind the NES's own).
 
     python3 -m pytest tests/test_snes_drift.py
     SNES_DRIFT_PLAYS="stage4 stage5" python3 -m pytest tests/test_snes_drift.py
@@ -73,6 +77,13 @@ def test_no_drift(name, roms):
     drift = [sfc[i] - nes[i] for i in range(n)]
     worst = max(range(BOOT, n), key=lambda i: drift[i])
     grown = drift[worst] - drift[BOOT]
-    print("%s: offset %+d at logic frame %d, %+d at the end, at most %+d (logic frame %d)"
-          % (name, drift[BOOT], BOOT, drift[-1] - drift[BOOT], grown, worst))
+    low, rise, rise_at = drift[BOOT], 0, BOOT
+    for i in range(BOOT, n):
+        low = min(low, drift[i])
+        if drift[i] - low > rise:
+            rise, rise_at = drift[i] - low, i
+    print("%s: offset %+d at logic frame %d, %+d at the end, at most %+d (logic frame %d), "
+          "%+d from its lowest (logic frame %d)"
+          % (name, drift[BOOT], BOOT, drift[-1] - drift[BOOT], grown, worst, rise, rise_at))
     assert grown <= TOLERANCE, "the SNES drifts %+d frames by logic frame %d" % (grown, worst)
+    assert rise <= TOLERANCE, "the SNES drifts %+d frames from its lowest by logic frame %d" % (rise, rise_at)
