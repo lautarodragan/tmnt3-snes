@@ -227,6 +227,78 @@ only the sound starts and the pause/fade commands. Open questions:
 Escalation rule (the user's): if audio parity through the 65816 path
 starts to cost significant effort, this milestone moves up in priority.
 
+**What the driver costs now** (AF; scratch AF/sndshare.py: AD/lfdtop.py's
+run with the work of every frame classified, the sound being bank 26's
+code, hw_sound_bank, the APU stores, rt_apu_frame, rt_apu_poll,
+rt_apu_pump, rt_sound_take, play_sound and update_sound). stage2_wave, 449
+logic frames: 6.9% of a frame on average, 8.7 in the frames above 100%,
+12-18 in the frames where notes or effects start (logic frame 132, the
+worst one: 14.1 of its 123.3; frame 420: 18.7); the polls of the packet's
+chunks alone are 0.9 on average and up to 2.0. With the sound's work taken
+away, the frames above 100% would be 11 instead of 46, none above 110%
+(7), the peak 109-110% instead of 123. That is the largest single item
+left in the waves (the sprite path's 20 points are many routines; the
+runtime's fixed part is the vblank's DMAs and the records), so by the
+escalation rule this milestone comes before the remaining generic cuts.
+
+**Design: the NES driver on the SPC700, the 65816 sending requests.**
+* What moves: bank 26's code (sound_frame, update_channel and the channel
+  loop, the stream interpreter, the effect code, sound_start,
+  stop_all_sounds, fade_out_music, play_sample's start) as SPC700 code,
+  translated instruction by instruction (the SPC700 has the 6502's
+  registers and most of its addressing modes; tools/snes/spcasm.py
+  assembles it), its RAM ($00D0-$00DA, $0100-$0195) in the SPC's direct
+  page 1, its tables and the channel data of banks $0F, $1A-$1D ($1B: the
+  effects) in ARAM. The APU writes it makes go to the sound program's
+  existing register shadow (snes/sound/apu.s) directly, so the NES APU
+  emulation there is unchanged: same registers, same per-run packet
+  semantics (one apply per run of the driver, its two half-frame clocks).
+* What the 65816 keeps: play_sound and stop_all_sounds become a queue of
+  requests (the id; in the order the game makes them), and update_sound /
+  update_sound_lagged (with sound_call_busy, rt_sound_owed and the runs owed
+  by held-up NMIs, exactly as now) send one *tick* each: the requests made
+  since the last tick, then "run sound_frame once". The SPC runs
+  sound_start for each request and then sound_frame, in that order: the
+  order in which the NES runs them, so the APU writes are the NES's, run
+  for run. A tick is one or two transfers (a few hundred master cycles),
+  in place of sound_frame, the stores, the packet and its chunks.
+* The game's reads of the driver's RAM: outside bank 26 only
+  sound_channel_id+4/+5 (bank 8's area_clear_step_1 waits for the effect
+  channels' ids $7C, $92, $93 to end) and one write of sound_channel_id+4
+  (bank 5's dirtbag_cart_start), both by name and neither run in the CDL
+  traces (to be confirmed with the CDL's readers of $0100-$0195 before
+  starting). The SPC answers each tick with
+  those two bytes (port 2-3, with the tick's echo); the 65816 writes them
+  to its RAM when the tick is acknowledged, before the logic of that frame
+  reads them (a wait only if the SPC has not answered by then: the tick
+  goes at the NMI's start, the logic reads them much later). Bank 5's
+  write becomes a request ("set channel 4's id").
+* RAM parity: the rest of the driver's RAM is no longer written by the
+  65816; the parity test excludes $00D0-$00DA and $0100-$0195 but for the
+  two mirrored bytes, and a VERIFY build can ask the SPC for a dump of its
+  page 1 (a slow transfer, tests only) to compare it with the NES's RAM at
+  the same runs.
+* ARAM: the sound program, its tables and the DMC samples take about
+  37 KB; the code about 3-4 KB more; the data must be measured with the CDL
+  (the effects' bank $1B resident, the current song's bank(s) uploaded at
+  sound_start of a song, while the game is in a load or a transition; the
+  upload a few ms by the IPL-style loop). If it does not fit, the pulse
+  samples' 6 lengths or the pitch table are the first to shrink.
+* Time on the SPC: the driver is about 3500 65816 cycles a run now
+  (stubs included); the SPC700 runs at 1.024 MHz, so about 2-3 ms a run,
+  10-15% of its frame, next to the APU emulation's work.
+* Tests: test_snes_sound.py's standalone comparison feeds recorded
+  requests and ticks (tools/snes/apu_log.py records the play_sound ids and
+  the driver runs per frame besides the APU writes) and compares the SPC's
+  register writes per run with the NES's, then the audio as now; the
+  in-game tests (the sound runs per vblank, rt_sound_owed, the intro's
+  timing) stay as they are, since the ticks are sent where sound_frame ran.
+* Gain (estimated from the measurement above): about 6.5 of the 6.9 points
+  on average and 8 of the 8.7 in the frames above 100%; with no other
+  change the waves' peak about 110%, 11 frames above 100%.
+* The option "the music never freezes" (the SPC ticking on its own timer)
+  comes for free afterwards, off by default.
+
 ## 7. The IRQ replay, handler by handler
 
 The replay stays as the fallback. Each handler with a native equivalent is
@@ -1797,6 +1869,39 @@ in the called code must still return into the right view.
   NMI handler's writes, the frame end, the APU) is about 30, the far calls
   5, the sprite path about 20 (the sort 4: the find over 16 slots and the
   NES's passes after a spawn), the game's own code about 45.
+* **The sound driver's share** (AF; scratch AF/sndshare.py, section 6):
+  6.9% of a frame on average in stage2_wave, 8.7 in the frames above 100%,
+  14.1 of logic frame 132's 123.3 (notes and effects starting; frame
+  420: 18.7). Without it 11 frames would be above 100% instead of 46, none
+  above 110%, the peak about 109%: the SPC700 driver (section 6, its design)
+  is now the largest single cut left, ahead of the generic ones below.
+* **The sound driver's multiplications** (src/bank_1A.asm set_note_length,
+  scale_by_timer, the SNES build; snes/runtime/apu.asm rt_note_length,
+  rt_scale_by_timer): the length loop (one add per unit, up to 16) and
+  scale_by_timer's (up to 256) by the multiplier, under SEI (the IRQ
+  handler's division shares RDMPY), the RAM as the loops leave it
+  (sound_temp 0, sound_save_x the product's high byte >> 4; 0 as 256).
+  The NES sizes kept (bank 26's addresses the same). Small: at logic frame
+  132 1.55 points to about 0.9 (the JSL and the SEI cost back part of it);
+  stage2_wave peak 123.3% to 122.8%, frames above 100%: 46 to 44, above
+  110%: 7, mean 76.9 to 76.8. Bench lag-free: intro 53.6, attract 57.4,
+  stage 2 67.7 to 67.6, stage 2 2P 73.9 to 73.8, stage 3 62.2 to 62.1,
+  stage 3 2P 75.1, stage2_wave 74.7 to 74.6. Pictures and OAM against AE's
+  round (O/imgcmp, oamcmp, 7 plays) identical; introcmp 1210/1210,
+  stagecmp 1832/1949/1827, U/flips.py 62; the drift test's stage 3 2P the
+  same as AE's (snes9x, bsnes); the parity tests pass.
+  Tried and left out: hw_sound_bank's view through a table per R6 kept for
+  the last R7 (0.80 to 0.77 points: the JSL costs what the index's
+  arithmetic did; most of the routine is its fast path, 5 calls a frame);
+  `hide_blocks` only between the old and the new count: 0.68 points on
+  average but 0.04 in the frames above 100% (the peaks draw most objects),
+  so no help where it is needed. rt_bands in the waves, measured per
+  instruction: 2.8 points, of which bands_values' 13-14 blocks about 1.9
+  (0.13 a band) and the PPU state at the end about 0.5; the bands as HDMA
+  values with no records would save most of the 1.9 and tpl_apply's band
+  entries (about 0.5), not more: about 2 points, for a change of the
+  template's entries (kind 1 values from the band state, not from records)
+  and of the full build's input.
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840

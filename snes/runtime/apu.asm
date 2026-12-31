@@ -740,3 +740,109 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
     plp
     rtl
 .endproc
+
+.ifndef RT_TEST
+; --- the sound driver's multiplications (bank 26, the SNES build) ------------
+; set_note_length's and scale_by_timer's loops (one add per unit of the
+; multiplier, up to 16 and 256) by the multiplier: the same RAM as the loops
+; leave it (sound_temp 0, sound_save_x the product's high byte >> 4), A as
+; they return it; the flags as the callers need them (none: the next
+; instruction sets them). Under SEI: the IRQ handler's division (irq.asm
+; advance) shares RDMPY. Called from the game's code (A, X, Y 8 bits; D 0;
+; the data bank a view, with the WRAM at $0000-$1FFF)
+.export rt_note_length, rt_scale_by_timer
+WRMPYA = $4202
+WRMPYB = $4203
+RDMPYL = $4216
+SND_STREAM        = $D0         ; sound_stream (src/ram.inc)
+SND_TEMP          = $D2         ; sound_temp
+SND_SAVE_X        = $D4         ; sound_save_x
+SND_BASE_LEN      = $0100       ; sound_base_len,x
+SND_TIMER         = $0106       ; sound_timer,x
+SND_RELEASE       = $018C       ; sound_release,x
+SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
+
+.segment "CODE2"
+; set_note_length but its last load: sound_timer = (the stream byte's low
+; nibble, 0 = 16) x sound_base_len (8 bits); for channels 0-2
+; sound_release_timer = scale_by_timer(sound_release & $0F) when not 0, else 0
+.proc rt_note_length
+    .a8
+    .i8
+    php
+    sei
+    lda (SND_STREAM),y
+    and #$0F
+    bne :+
+    lda #$10
+:   sta f:WRMPYA
+    lda a:SND_BASE_LEN,x
+    sta f:WRMPYB
+    stz SND_TEMP            ; (the loop leaves it 0)
+    nop                     ; (8 cycles for the product)
+    nop
+    lda f:RDMPYL
+    sta a:SND_TIMER,x
+    cpx #$03
+    bcs @done
+    lda a:SND_RELEASE,x
+    and #$0F
+    beq @set
+    jsr snd_scale
+@set:
+    sta a:SND_RELEASE_TIMER,x
+@done:
+    plp
+    rtl
+.endproc
+
+; scale_by_timer: A (0 = 256) x sound_timer,x >> 4
+.proc rt_scale_by_timer
+    .a8
+    .i8
+    php
+    sei
+    jsr snd_scale
+    plp
+    rtl
+.endproc
+
+; A x sound_timer,x (A 0: 256) >> 4: A its low byte, sound_save_x its high
+; byte, sound_temp 0. A 8 bits (B not kept)
+.proc snd_scale
+    .a8
+    .i8
+    sta f:WRMPYA
+    cmp #0
+    beq @n256
+    lda a:SND_TIMER,x
+    sta f:WRMPYB
+    stz SND_TEMP            ; (8 cycles for the product)
+    rep #$20
+    .a16
+    nop
+    lda f:RDMPYL
+@shift:
+    .a16
+    lsr a
+    lsr a
+    lsr a
+    lsr a
+    sep #$20
+    .a8
+    xba
+    sta SND_SAVE_X
+    xba
+    rts
+@n256:                      ; (256 adds: t * 256)
+    .a8
+    stz SND_TEMP
+    lda a:SND_TIMER,x
+    xba
+    lda #0
+    rep #$20
+    .a16
+    bra @shift
+.endproc
+.endif
+
