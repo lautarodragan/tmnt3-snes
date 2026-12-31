@@ -25,6 +25,9 @@ RT_VIEW_LOG  = $7E4F00      ; the last 64 view switches: return address (3 bytes
 RT_SPLITS    = $7E5000      ; 512 records of the frame's mid-frame writes (4 bytes)
 RT_HDMA_A    = $7E6000      ; HDMA tables, double-buffered (split.asm)
 RT_HDMA_B    = $7E7000
+TPL_BAND     = $334         ; split.inc's template signatures (bank $7E, from the signature):
+                            ; its band entries (14 bytes; ppu.asm rt_tpl_band_set,
+                            ; rt_tpl_bands), 0: none
 RT_SITE_HASH = $7E8000      ; 256 x 4 bytes: irq_sites.inc by address hash (irq.asm)
 RT_SITE_DIRECT = $7F0000    ; sites at $E000-$FFFF by address: the word delta | late << 8, 0 none
 

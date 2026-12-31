@@ -46,6 +46,7 @@
 irq_cur = 0                 ; (no IRQ model in the tests)
 .else
 .import irq_cur, rt_irq_line, rt_irq_window, nmi_pending
+.import rt_bands_flush, rt_tpl_bands, rt_tpl_band_set, rt_bands_keep, split_epoch, bc_x, bc_xend, bc_y0, bc_epoch, bk_n, bk_x0, bd_pend
 .endif
 .import rt_pal_ok, rt_pal_col, rt_pal, rt_pal_dirty, rt_pal_chg, rt_rows, rt_oam_dirty, rt_oam_src, rt_oam_queued
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette

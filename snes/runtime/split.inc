@@ -104,6 +104,11 @@ vs_line:    .res 2
 to_sig:     .res 2          ; tpl_other: this buffer's signature, the other buffer, offsets
 to_buf:     .res 2
 to_n:       .res 2
+tb_s0:      .res 2          ; tpl_band_run: the bands' first record, their records (0: not
+tb_len:     .res 2          ;   a run: compiled as the others), the next one, its first
+tb_i:       .res 2          ;   entry's offset, the entries left
+tb_off:     .res 2
+tb_cnt:     .res 2
 .segment "CODE"
 
 ch_size: .byte 4, 1, 1, 1, 1
@@ -242,6 +247,9 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     bne :+
     ldx #0
 :   stx b_left
+.ifndef RT_TEST
+    jsl rt_bands_keep           ; (the bands' records, for tpl_compile)
+.endif
     jsr rec_copy
     jsr fe_open
 @record:
@@ -1178,6 +1186,9 @@ SRC_FIXED  = $FFFE
     bcc :+
     jmp @same
 :   TLOG 15
+.ifndef RT_TEST
+    jsl rt_bands_flush          ; (a full build: the records' values)
+.endif
     ; keep this frame's shape; the build records its scroll entries
     jsr tpl_hash_x
     lda tpl_n
@@ -1234,6 +1245,9 @@ SRC_FIXED  = $FFFE
     rts
 @new_bad:
     .a16
+.ifndef RT_TEST
+    jsl rt_bands_flush
+.endif
     ldx tpl_sig
     lda #$FFFF                  ; (no template)
     sta f:$7E0000,x
@@ -1345,7 +1359,7 @@ SRC_FIXED  = $FFFE
     clc
     adc #TPL_SCROLLS
     tay
-    lda #TPL_CHLEN + 10 - TPL_SCROLLS
+    lda #TPL_BAND + 14 - TPL_SCROLLS ; (to TPL_CHLEN and TPL_BAND)
     jsr copy7e
     ; the patch list, the OBSEL list
     lda tpl_patch
@@ -1535,7 +1549,29 @@ ch_end:  .word CH_BG1SC, CH_NBA, CH_OBSEL, CH_TM, $1000 ; (tpl_other: each table
 
 .proc tpl_start_bytes
     .a16
+    lda rt_split_on - 1         ; (in a split, most frames: the three words inline)
+    and #$FF00
+    beq @generic
+    ldx tpl_sig
     ldy #0
+    lda rt_split_start
+    and #$7BE0
+    cmp f:$7E0004,x
+    bne @out
+    ldy #2
+    lda rt_split_start + 3      ; mask, mirror
+    cmp f:$7E0006,x
+    bne @out
+    ldy #4
+    lda rt_split_start + 5      ; R0, R1
+    cmp f:$7E0008,x
+    bne @out
+    lda #0
+@out:
+    rts
+@generic:
+    ldy #0
+    jmp tpl_start_from
 .endproc
 .proc tpl_start_from            ; (from start word Y)
     .a16
@@ -1692,6 +1728,7 @@ ch_end:  .word CH_BG1SC, CH_NBA, CH_OBSEL, CH_TM, $1000 ; (tpl_other: each table
     sbc b_buf
     ldx tpl_sig
     sta a:TPL_CHLEN,x
+    stz a:TPL_BAND,x            ; (no band entries)
     ; the compiled lists (tpl_compile): no kind 1 entries, all from the start
     ldx #TPL_FAST_A
     lda #.loword(TPL_CODE_A)
@@ -1849,6 +1886,77 @@ ch_end:  .word CH_BG1SC, CH_NBA, CH_OBSEL, CH_TM, $1000 ; (tpl_other: each table
     rts
 .endproc
 
+; tpl_compile (data bank $7E): rt_bands' records of this frame (bc_x to
+; bc_xend), when each is the source of one scroll entry, in their order, 5
+; bytes apart: the template's TPL_BAND (records, the first one's offset, the
+; first band, the first entry's offset), their values left to rt_tpl_bands
+; (ppu.asm: from the band state when the frame's bands are the same); tb_s0,
+; tb_len the records' indexes (tb_len 0: none, the code reads the records)
+.proc tpl_band_run
+    .a16
+    .i16
+    ldx tpl_sig
+    stz a:TPL_BAND,x
+    stz tb_len
+.ifndef RT_TEST
+    lda bk_n                    ; (rt_bands_keep: before the window)
+    bne :+
+@oj:
+    jmp @out
+:   sta tb_cnt                  ; (scratch: the records)
+    lda bk_x0
+    lsr a
+    lsr a
+    sta tb_s0
+    stz tb_i
+    ldx tpl_patch
+    lda a:$0000,x
+    beq @oj
+    sta tb_len                  ; (scratch: the entries left)
+@scan:
+    inx
+    inx
+    lda a:$0002,x               ; the source
+    sec
+    sbc tb_s0
+    cmp tb_cnt
+    bcs @next                   ; (not one of them; SRC_START too)
+    cmp tb_i
+    bne @bad                    ; (out of order, or in two entries)
+    lda tb_i
+    bne :+
+    lda a:$0000,x
+    sta tb_off
+    bra @ok
+:   asl a
+    asl a
+    clc
+    adc tb_i
+    adc tb_off
+    cmp a:$0000,x
+    bne @bad
+@ok:
+    inc tb_i
+@next:
+    inx
+    inx
+    dec tb_len
+    bne @scan
+    lda tb_i
+    cmp tb_cnt
+    bne @bad
+    sta tb_len
+    ldx tpl_sig
+    lda tb_off
+    jsl rt_tpl_band_set
+    rts
+@bad:
+    stz tb_len
+@out:
+.endif
+    rts
+.endproc
+
 ; the patch: the horizontal scroll replayed through the records (kinds 1,
 ; 2, 6), then every scroll entry's HOFS from its source
 TPL_HX = $A800                  ; (bank $7E) the scroll after each record
@@ -1885,6 +1993,7 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     adc #TPL_SLOW
     sta np_line
     stz np_scrolls
+    jsr tpl_band_run
     ldx tpl_patch
     lda a:$0000,x
     bne :+
@@ -1897,6 +2006,12 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     cmp #SRC_START
     beq @slow
     inc np_scrolls
+    pha
+    sec
+    sbc tb_s0
+    cmp tb_len
+    pla
+    bcc @next                   ; (a band record: rt_tpl_bands)
     asl
     asl
     tay
@@ -1948,7 +2063,8 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     inx
     inx
     dec tpl_end
-    bne @entry
+    beq @done
+    jmp @entry
 @done:
     ldx np_code
     lda #$006B                  ; rtl
@@ -1987,16 +2103,32 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     rep #$20
     .a16
     ; the kind 1 entries: the record's value, by the code tpl_compile made
+.ifndef RT_TEST
+    ldx tpl_sig                 ; (no band entries, rt_bands' values deferred:
+    lda a:TPL_BAND,x            ; the code reads them from the records)
+    bne :+
+    lda bd_pend
+    beq :+
+    jsl rt_bands_flush
+:
+.endif
     ldx #TPL_FAST_A
     lda tpl_patch
     cmp #TPL_PAT_A
     bne :+
     stx np_fast
     jsl TPL_CODE_A
-    bra @slow_list
+    bra @bands
 :   ldx #TPL_FAST_B
     stx np_fast
     jsl TPL_CODE_B
+@bands:
+.ifndef RT_TEST
+    ldx tpl_sig                 ; the band entries (ppu.asm, from the bands' state)
+    lda a:TPL_BAND,x
+    beq @slow_list
+    jsl rt_tpl_bands
+.endif
 @slow_list:
     ldx np_fast
     lda a:TPL_SLOW,x
@@ -2018,6 +2150,14 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
 :   asl
     asl
     tay                         ; its record
+.ifndef RT_TEST
+    lda bd_pend                 ; (kind 6 reads the kind 1 records before it:
+    beq :+                      ; the bands' values, if deferred and after them)
+    cpy bc_x
+    bcc :+
+    jsl rt_bands_flush
+:
+.endif
     jsr tpl_hx                  ; kinds 2, 6
 @put:
     and #$03FF

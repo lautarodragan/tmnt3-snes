@@ -209,6 +209,7 @@ rt_split_masks: .res 1      ; the frame-start mask ORed with the splits' PPUMASK
 JOYSER0 = $4016
 JOYSER1 = $4017
 .export rt_bands, rt_band_lines, rt_set_chr, rt_read_pads, rt_read_pads_verify
+.export split_epoch, bc_x, bc_xend, bc_y0, bc_epoch, bk_n, bk_x0, bd_pend
 .segment "BSS"
 rt_band_lines:  .res 2      ; (set by the caller: scroll_band_lines)
 band_x:         .res 2      ; the band's X scroll
@@ -232,6 +233,22 @@ bc_xend:        .res 2      ; at the end: the next record's offset, Y, irq_cur, 
 bc_yend:        .res 2
 bc_irq:         .res 2
 bc_last:        .res 1
+; the bands' values deferred (rt_bands' fast path): the band state as the
+; bands' writes read it, for the template's band entries (rt_tpl_bands,
+; split.inc's tpl_apply) or, when something reads the records, their values
+; (rt_bands_flush)
+bd_pend:        .res 2      ; nonzero: the records bc_x to bc_xend have no values yet
+bd_epoch:       .res 2      ; split_epoch of their frame
+bc_key:         .res 2      ; bc_x | bc_y0 << 12, and the records (rt_tpl_bands)
+bc_n:           .res 2
+bk_n:           .res 2      ; rt_bands_keep: the frame's band records (0: none), bc_x,
+bk_x0:          .res 2      ;   bc_key, bc_y0 (a full build's, before the next frame's
+bk_key:         .res 2      ;   IRQs can come in)
+bk_y0:          .res 2
+bd_snap:        .res 29     ; the first band's coarse X before it (at bd_snap + bc_y0), then
+                            ; $039E-$03B9: the bands' X (BD_X + k), PPUCTRL (BD_NT + k)
+BD_X  = bd_snap + 1
+BD_NT = bd_snap + 15
 ; rt_wave's records made in the NES NMI handler (its IRQ before the logic
 ; is done: the lag-free NES runs the logic before its first line): their
 ; values again from the table when the handler is done (rt_wave_fix)
@@ -373,6 +390,23 @@ wave_last:      .res 2      ; the last line's value
     rtl
 .endproc
 
+BD_MAX = 14                     ; (the bands at most: 0-13)
+; band Y - (j + 1)'s two values from the kept state (A8, data bank $7E;
+; Y the band after the last, X the place after the last): the nametable bit
+; at X + nt1 - st * (j + 1) and X + nt2 - st * (j + 1), its X at
+; X + lo2 - ..., its fine X over the coarse X before it at X + lo1 - ...
+.macro BD_BAND j, nt1, nt2, lo2, lo1, st
+    lda a:BD_NT - (j + 1),y
+    and #$01
+    sta a:nt1 - st * (j + 1),x
+    sta a:nt2 - st * (j + 1),x
+    lda a:BD_X - (j + 1),y
+    sta a:lo2 - st * (j + 1),x
+    eor a:BD_X - (j + 2),y
+    and #$07
+    eor a:BD_X - (j + 2),y
+    sta a:lo1 - st * (j + 1),x
+.endmacro
 .proc rt_bands
     php
     rep #$30
@@ -393,6 +427,13 @@ wave_last:      .res 2      ; the last line's value
     jsl rt_split_line       ; the frame's first record: keeps the frame-start state
 :   rep #$20
     .a16
+    lda bd_pend             ; (an earlier call's values still deferred: theirs first)
+    beq :+
+    lda split_epoch
+    cmp bd_epoch
+    bne :+
+    jsl rt_bands_flush
+:
     lda rt_t
     and #$001F
     asl
@@ -443,8 +484,9 @@ wave_last:      .res 2      ; the last line's value
     lda rt_band_lines
     cmp bc_src
     bne @headers
-    jmp bands_values
+    jmp bands_defer
 @headers:
+    stz bd_pend             ; (the values are written here)
     stx bc_x                ; (kept at the end)
     sty bc_y0
     lda a:irq_cur
@@ -498,6 +540,20 @@ wave_last:      .res 2      ; the last line's value
 @done:
     stx bc_xend             ; (for the next frame's)
     sty bc_yend
+    txa                     ; (rt_tpl_bands' keys)
+    sec
+    sbc bc_x
+    lsr a
+    lsr a
+    sta bc_n
+    lda bc_y0
+    xba
+    asl a
+    asl a
+    asl a
+    asl a
+    ora bc_x
+    sta bc_key
     lda a:irq_cur
     sta bc_irq
     lda split_epoch
@@ -551,34 +607,17 @@ bands_done:
     rep #$20
     .a16
     lda $03AC,y             ; t: nametable bits, coarse X, fine Y and coarse Y (the
-    and #$0003              ; second PPUSCROLL write: the same value)
+    and #$0003              ; second PPUSCROLL write: the same value: bt_t)
     xba
     asl
     asl
     sta rt_tmp
     lda band_x
-    lsr
-    lsr
-    lsr
-    ora rt_tmp
-    sta rt_tmp
-    lda band_x
-    and #$0007
-    xba
     asl
-    asl
-    asl
-    asl
-    ora rt_tmp
-    sta rt_tmp
-    lda band_x
-    and #$00F8
-    asl
-    asl
-    ora rt_tmp
-    sta rt_tmp
+    tax
     lda rt_t
     and #$8000
+    ora f:bt_t,x
     ora rt_tmp
     sta rt_t
     ; the counter: at the last band's line (0 there), its latch
@@ -608,82 +647,35 @@ bands_done:
     sec
     rtl
 
-BV_MAX = 14                     ; (the bands at most: 0-13)
-.macro BV_BAND j
-    sep #$20
-    .a8
-    lda a:$03AC - (j + 1),y         ; the nametable bit, over the X scroll
-    and #$01
-    xba
-    lda a:$039E - (j + 1),y
-    rep #$20
+.a16
+; the same headers as the last frame's at the same place (A16; X the first
+; record, Y the first band): the values are not written, the band state is
+; kept instead (BD_X, BD_NT: $039E-$03B9 as the bands' writes read it, and
+; the first band's coarse X before it); the end as the last frame's
+bands_defer:
     .a16
-    sta a:.loword(RT_SPLITS) + 6 - 8 * (j + 1),x    ; all new
-    and #$0107
-    ora a:band_coarse
-    sta a:.loword(RT_SPLITS) + 2 - 8 * (j + 1),x    ; the old coarse X
-    lda a:$039E - (j + 1),y
-    and #$00F8
-    sta a:band_coarse
-.endmacro
-; the bands' values into the last frame's records (their headers are there:
-; the same lines from the same place), then the end as the last frame's
-; (A 16 bits; X the first record, Y the first band): unrolled, entered at
-; the first band's block (bv_entry by the records' count)
-bands_values:
-    .a16
-    phb
-    sep #$20
-    .a8
-    lda #$7E                ; (RT_SPLITS absolute; the low WRAM there too)
-    pha
-    plb
-    rep #$20
-    .a16
-    stx band_line           ; (scratch: the first record)
-    lda bc_xend
-    sec
-    sbc band_line           ; the records * 8
-    bne :+
-    jmp bv_end
-:
-    lsr a
-    lsr a
-    tax                     ; the records * 2
-    lsr a
-    sta band_line
-    tya
-    clc
-    adc band_line
-    tay                     ; Y: the band after the last, X: the record after it
-    lda f:bv_entry - 2,x
-    ldx bc_xend
-    sta band_line
-    jmp (band_line)         ; (in the low WRAM: bank 0's)
-    ; one block per band from the last one's (j = 0) back: band Y - (j + 1),
-    ; its records at X - 8 * (j + 1)
-.repeat BV_MAX, k
-    .ident(.sprintf("bv_%d", BV_MAX - 1 - k)):
-    BV_BAND (BV_MAX - 1 - k)
+.repeat 14, k
+    lda a:$039E + 2 * k
+    sta bd_snap + 1 + 2 * k
 .endrepeat
-bv_end:
-    plb
     lda split_epoch         ; (this frame's now)
+    sta bd_epoch
     sta bc_epoch
-    ldy bc_yend
-    lda bc_irq
-    sta a:irq_cur
     sep #$20
     .a8
+    lda band_coarse         ; (the PPU's coarse X * 8 before the first band)
+    sta bd_snap,y           ; (BD_X + Y - 1)
+    lda #1
+    sta bd_pend
     lda bc_last
     sta band_last
     rep #$20
     .a16
+    ldx bc_xend
+    ldy bc_yend
+    lda bc_irq
+    sta a:irq_cur
     jmp bands_done
-bv_entry:
-.repeat BV_MAX, n
-    .word .loword(.ident(.sprintf("bv_%d", n)))
-.endrepeat
 .endproc
 .endif
 
@@ -4024,6 +4016,222 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
 
 .ifndef RT_TEST
 .segment "CODE2"
+; rt_bands: t's bits from both PPUSCROLL writes of X: (X & 7) << 12 | (X & $F8) << 2 | X >> 3
+bt_t:
+.repeat 256, xv
+    .word ((xv & 7) << 12) | ((xv & $F8) << 2) | (xv >> 3)
+.endrepeat
+; rt_bands' deferred values (bands_defer) into their records, if they are
+; still to be written (bd_pend, this frame's): the values the bands' writes
+; leave there (kind 1 at the band's line + 2: its nametable and fine X over
+; the coarse X before it; at the next line: its nametable and X), from the
+; state they read (BD_X, BD_NT). For what reads the records (a full build,
+; the template's other entries). Registers and flags kept
+.export rt_bands_flush
+.proc rt_bands_flush
+    php
+    rep #$30
+    .a16
+    .i16
+    pha
+    phx
+    phy
+    phb
+    lda f:bd_pend
+    beq bf_oj
+    lda #0
+    sta f:bd_pend
+    lda f:split_epoch
+    cmp f:bd_epoch
+    beq :+                  ; (another frame's: not wanted)
+bf_oj:
+    jmp bf_out
+:
+    sep #$20
+    .a8
+    lda #$7E                ; (RT_SPLITS absolute; the low WRAM there too)
+    pha
+    plb
+    rep #$20
+    .a16
+    lda bc_xend
+    sec
+    sbc bc_x                ; the records * 4
+    beq bf_oj
+    lsr a
+    tax                     ; the records * 2 (the bands * 4)
+    lsr a
+    lsr a
+    clc
+    adc bc_y0
+    tay                     ; Y: the band after the last
+    lda f:bf_entry - 4,x
+    sta band_line           ; (scratch)
+    ldx bc_xend             ; X: the record after the last
+    sep #$20
+    .a8
+    jmp (band_line)         ; (in the low WRAM: bank 0's)
+.repeat ::BD_MAX, k
+    .ident(.sprintf("bf_%d", ::BD_MAX - 1 - k)):
+    BD_BAND (::BD_MAX - 1 - k), .loword(RT_SPLITS) + 3, .loword(RT_SPLITS) + 7, .loword(RT_SPLITS) + 6, .loword(RT_SPLITS) + 2, 8
+.endrepeat
+bf_out:
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    rtl
+bf_entry:
+.repeat ::BD_MAX, n
+    .word .loword(.ident(.sprintf("bf_%d", n))), 0
+.endrepeat
+.endproc
+
+; tpl_apply's band entries (split.inc; A16, I16, data bank $7E, X = the
+; template's signature): its TPL_BAND records' values into their HOFS (5
+; bytes apart, at the buffer b_buf + the first one's offset), from the band
+; state rt_bands kept when the frame's bands are the template's (the same
+; records, first band and count), else from the records
+.import b_buf
+.export rt_tpl_bands
+.proc rt_tpl_bands
+    .a16
+    .i16
+    lda bd_pend
+    beq bt_rj
+    lda split_epoch
+    cmp bd_epoch
+    bne bt_rj
+    lda bc_key
+    cmp a:TPL_BAND + 2,x
+    bne bt_rj
+    lda bc_n
+    cmp a:TPL_BAND,x
+    beq bt_state
+bt_rj:
+    jmp bt_records
+bt_state:                   ; from the band state
+    lda a:TPL_BAND + 8,x
+    sta band_line           ; (scratch: the first band's block)
+    lda a:TPL_BAND + 6,x
+    tay                     ; Y: the band after the last
+    lda a:TPL_BAND + 4,x
+    clc
+    adc b_buf
+    tax                     ; X: the entry after the last, from RT_HDMA_A
+    sep #$20
+    .a8
+    jmp (band_line)         ; (in the low WRAM: bank 0's)
+.repeat ::BD_MAX, k
+    .ident(.sprintf("bt_%d", ::BD_MAX - 1 - k)):
+    BD_BAND (::BD_MAX - 1 - k), .loword(RT_HDMA_A) + 1, .loword(RT_HDMA_A) + 6, .loword(RT_HDMA_A) + 5, .loword(RT_HDMA_A), 10
+.endrepeat
+    rep #$20
+    .a16
+    rtl
+bt_records:
+    .a16
+    jsl rt_bands_flush      ; (if theirs are still deferred)
+    lda a:TPL_BAND,x
+    sta band_line           ; (scratch: the records left)
+    lda a:TPL_BAND + 10,x
+    clc
+    adc b_buf
+    pha
+    lda a:TPL_BAND + 12,x
+    tay
+    plx
+:   lda .loword(RT_SPLITS) + 2,y
+    and #$03FF
+    sta a:$0000,x
+    iny
+    iny
+    iny
+    iny
+    inx
+    inx
+    inx
+    inx
+    inx
+    dec band_line
+    bne :-
+    rtl
+bt_entry:
+.repeat ::BD_MAX, n
+    .word .loword(.ident(.sprintf("bt_%d", n))), 0
+.endrepeat
+.endproc
+
+; a full build (split.inc, before its records are copied): this frame's
+; band records, if it has them (bk_n, bk_x0, bk_key, bk_y0). Registers and
+; flags kept
+.export rt_bands_keep
+.proc rt_bands_keep
+    php
+    rep #$20
+    .a16
+    pha
+    lda #0
+    sta f:bk_n
+    lda f:bc_epoch
+    cmp f:split_epoch
+    bne :+
+    lda f:bc_n
+    sta f:bk_n
+    lda f:bc_x
+    sta f:bk_x0
+    lda f:bc_key
+    sta f:bk_key
+    lda f:bc_y0
+    sta f:bk_y0
+:   pla
+    plp
+    rtl
+.endproc
+
+; split.inc's tpl_band_run: this frame's band records (bk_n from bk_x0) as
+; the template's band entries, the first one's at A (from the buffer; X =
+; the signature, data bank $7E): TPL_BAND the records, the key (bc_key), the
+; entry after the last from RT_HDMA_A less the buffer, the band after the
+; last, the first band's block in rt_tpl_bands, the first entry, the first
+; record
+.export rt_tpl_band_set
+.proc rt_tpl_band_set
+    .a16
+    .i16
+    sta a:TPL_BAND + 10,x
+    lda bk_x0
+    sta a:TPL_BAND + 12,x
+    lda bk_key
+    sta a:TPL_BAND + 2,x
+    lda bk_n
+    sta a:TPL_BAND,x
+    sta band_line           ; (scratch)
+    asl a
+    asl a
+    clc
+    adc band_line           ; the entries' bytes
+    adc a:TPL_BAND + 10,x
+    sec
+    sbc #.loword(RT_HDMA_A)
+    sta a:TPL_BAND + 4,x
+    lda band_line
+    lsr a
+    clc
+    adc bk_y0
+    sta a:TPL_BAND + 6,x
+    phx
+    lda band_line
+    asl a
+    tax                     ; the bands * 4
+    lda f:rt_tpl_bands::bt_entry - 4,x
+    plx
+    sta a:TPL_BAND + 8,x
+    rtl
+.endproc
+
 ; start_irq_splits' writes (bank 31, loc_1FF55D, the SNES build) after its
 ; $E000 + Y write (Y = irq_split_on, not 0) in one call: PPUSTATUS, PPUSCROLL
 ; 0 and 0, PPUSTATUS, $C000 = $FF, $C001, PPUADDR $00 $00 $10 $10 $00 $00

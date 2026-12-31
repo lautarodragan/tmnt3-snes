@@ -1902,6 +1902,81 @@ in the called code must still return into the right view.
   entries (about 0.5), not more: about 2 points, for a change of the
   template's entries (kind 1 values from the band state, not from records)
   and of the full build's input.
+* **The water bands as HDMA values** (AG; ppu.asm `bands_defer`,
+  `rt_bands_flush`, `rt_tpl_bands`, `rt_tpl_band_set`, `rt_bands_keep`;
+  split.inc `tpl_band_run`). When rt_bands reuses the last frame's
+  headers (its fast path), it no longer writes the records' values: it
+  keeps the band state the bands' writes read, $039E-$03B9 (X and PPUCTRL
+  of the 14 bands, 14 word copies) and the PPU's coarse X before the first
+  band (bd_snap), and marks the values deferred (bd_pend, bd_epoch: this
+  frame's split_epoch). A template whose band records are each the source
+  of one scroll entry, in their order, 5 bytes apart (tpl_band_run, at the
+  compile after a full build, from the frame's bands as rt_bands_keep saw
+  them before the build's window lets the next frame's IRQs in) keeps them
+  out of its compiled code (TPL_CODE) and in TPL_BAND (records, a key of
+  the first record and band, where its entries end, the block to enter):
+  tpl_apply writes their HOFS from the kept state, two values per band in
+  one unrolled block (8-bit: the nametable bit to both entries' high bytes,
+  X to the second's low byte, its fine X over the coarse X before it to the
+  first's), when the frame's bands are the template's (bc_key, bc_n);
+  otherwise from the records, as the compiled code did. Whatever else reads
+  the records gets their values first (rt_bands_flush, from the kept
+  state): a full build (tpl_check's @new after tpl_other, @new_bad), a
+  template without band entries (its code reads them), a kind 6 entry after
+  the bands (tpl_hx reads back; bd_pend tested first, so the scenes with
+  many kind 2 and 6 entries pay one load), a second rt_bands call in the
+  frame. The state is kept, not read at the frame's end, because other
+  code writes it after the bands' IRQ in the same frame (the area's end in
+  bank 8 clears $0390-$03BF; banks 4, $0A, $0B, $0E use parts of it). The
+  template's other kind 1 entries keep their compiled code.
+  Also: bands_done's t from a table (bt_t: X's bits from both PPUSCROLL
+  writes); tpl_start_bytes's three words inline in a split.
+  Measured per instruction (AG/pcsave.py, stage2_wave): the bands' work
+  3.4 points to 2.6 (the values and the WRAM code 2.5 to 1.8; the state's
+  copy 0.4 of it), the template's start check 0.5 to 0.2. stage2_wave per
+  logic frame (AD/lfdtop.py, 449 frames) mean 76.8 to 75.8, peak 122.7% to
+  121.8%, frames above 100%: 44 to 36, above 110%: 7 to 5. Bench lag-free:
+  intro 53.6 to 53.4, attract 57.4 to 57.1, stage 2 67.6 to 66.6, stage 2
+  2P 73.8 to 72.8, stage 3 62.1 to 62.0, stage 3 2P 75.1 to 74.9,
+  stage2_wave 74.6 to 73.6. Pictures and OAM against AF's round
+  (O/imgcmp, oamcmp, 7 plays) identical, and
+  stage2_wave's pictures per emulated frame (450 logic frames) identical;
+  introcmp 1210/1210, stagecmp 1832/1949/1827, U/flips.py 62; the drift
+  test's stage 3 2P the same as AF's (snes9x, bsnes).
+  Tried and left out:
+  * `tpl_apply_obj` without its work when nothing changed (the template's
+    last apply at the same assign_obj full pass, ao_ok, the start's R2-R5
+    the same: 0.52% of a frame to 0.29 on average, 0.42 in the frames
+    above 100%, where spawns change the sets): S/stagecmp's stage 2 lost
+    the picture of logic frame 1653 (the "SCENE" card's last fade step,
+    shown for one frame), the one set_scroll's version lost in AD's round:
+    with the frame's end a little faster the overclocked SNES shows logic
+    frame 1654's objects at that vblank and keeps the last HDMA buffer
+    (AG/scdump.py: the OBJ state the same, the OAM one frame ahead). A
+    timing point any speed-up of the frame's end can move; not understood
+    yet.
+  * A combined far call (push, map, call, pop, map in one runtime call,
+    the target and the pair inline after a JSR): reading the parameters
+    ((1,s),y twice, the return address rewritten for the target's RTS)
+    costs more than the stubs it saves (push_bank_pair_NN's LDA/BNE and
+    JMP, pop_bank_pair's JMP: about 10 CPU cycles a round trip). Veneers
+    calling hw_push_pair and a bank-31 pop directly save those 10 cycles
+    (about 0.2 points for the 9 round trips every frame makes:
+    update_players, update_hud, update_aux_objects, spawn_stage_objects,
+    dispatch_stage_object, check_object_hits, animate_enemies,
+    update_enemy_common, sub_1E858D), but need 11 bytes where the NES
+    veneers have 9. hw_map_pair itself is about 70 CPU cycles: the view
+    switch (PHA, PLB, PHA, PEA, RTL: 21) and the NES-visible state
+    (bank_select_copy, the MMC3 shadows, A and the flags as the NES's ADC
+    leaves them) are most of it.
+* **Where it stands** (AG): stage2_wave per logic frame mean 75.8, peak
+  121.8% (logic frame 132, the spawn), 36 frames above 100%, 5 above 110%;
+  without the sound driver (AF/sndshare.py) 9 frames would be above 100%,
+  none above 110%, the peak about 108%. In the frames above 100% the
+  runtime is about 61 points: the sprite path (obj_draw, fast and its
+  pieces, order, the sort: about 15), the vblank's transfers (3.9), the far
+  calls (hw_map_pair and the push and pop, 5), the enemies' loop and
+  transcripts (5), split_rec (1.5), the frame end (1.4), the bands (2.6).
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1925,8 +2000,8 @@ in the called code must still return into the right view.
   spawn_stage_objects, check_object_hits, animate_enemies ...), the sort's
   comparisons (an exact model of the bubble sort's order of equal obj_y
   without comparing every pair would cut most of its 4 points), the
-  bands as HDMA values without records at all (bands_values, split_rec,
-  tpl_apply's band entries: about 3), the per-object state of draw_objects
+  bands' values (done in AG's round: their remaining 2.6 points are the
+  state's copy, the blocks and rt_bands' end), the per-object state of draw_objects
   (obj_draw, fast, order, slot_vars: about 1100 master cycles an object
   besides the pieces), the game's own enemy logic (banks 1 and 3);
   set_scroll's writes in one call (above: its picture at stage 2's 1653
