@@ -608,9 +608,28 @@ bands_done:
     sec
     rtl
 
+BV_MAX = 14                     ; (the bands at most: 0-13)
+.macro BV_BAND j
+    sep #$20
+    .a8
+    lda a:$03AC - (j + 1),y         ; the nametable bit, over the X scroll
+    and #$01
+    xba
+    lda a:$039E - (j + 1),y
+    rep #$20
+    .a16
+    sta a:.loword(RT_SPLITS) + 6 - 8 * (j + 1),x    ; all new
+    and #$0107
+    ora a:band_coarse
+    sta a:.loword(RT_SPLITS) + 2 - 8 * (j + 1),x    ; the old coarse X
+    lda a:$039E - (j + 1),y
+    and #$00F8
+    sta a:band_coarse
+.endmacro
 ; the bands' values into the last frame's records (their headers are there:
 ; the same lines from the same place), then the end as the last frame's
-; (A 16 bits; X the first record, Y the first band)
+; (A 16 bits; X the first record, Y the first band): unrolled, entered at
+; the first band's block (bv_entry by the records' count)
 bands_values:
     .a16
     phb
@@ -621,32 +640,33 @@ bands_values:
     plb
     rep #$20
     .a16
-    cpx bc_xend
-    beq @end
-@band:
-    sep #$20
-    .a8
-    lda $03AC,y             ; the nametable bit, over the X scroll
-    and #$01
-    xba
-    lda $039E,y
-    rep #$20
-    .a16
-    sta .loword(RT_SPLITS) + 6,x    ; all new
-    and #$0107
-    ora band_coarse
-    sta .loword(RT_SPLITS) + 2,x    ; the old coarse X
-    lda $039E,y
-    and #$00F8
-    sta band_coarse
-    txa
+    stx band_line           ; (scratch: the first record)
+    lda bc_xend
+    sec
+    sbc band_line           ; the records * 8
+    bne :+
+    jmp bv_end
+:
+    lsr a
+    lsr a
+    tax                     ; the records * 2
+    lsr a
+    sta band_line
+    tya
     clc
-    adc #8
-    tax
-    iny
-    cpx bc_xend
-    bne @band
-@end:
+    adc band_line
+    tay                     ; Y: the band after the last, X: the record after it
+    lda f:bv_entry - 2,x
+    ldx bc_xend
+    sta band_line
+    jmp (band_line)         ; (in the low WRAM: bank 0's)
+    ; one block per band from the last one's (j = 0) back: band Y - (j + 1),
+    ; its records at X - 8 * (j + 1)
+.repeat BV_MAX, k
+    .ident(.sprintf("bv_%d", BV_MAX - 1 - k)):
+    BV_BAND (BV_MAX - 1 - k)
+.endrepeat
+bv_end:
     plb
     lda split_epoch         ; (this frame's now)
     sta bc_epoch
@@ -660,6 +680,10 @@ bands_values:
     rep #$20
     .a16
     jmp bands_done
+bv_entry:
+.repeat BV_MAX, n
+    .word .loword(.ident(.sprintf("bv_%d", n)))
+.endrepeat
 .endproc
 .endif
 
@@ -1505,7 +1529,7 @@ general:
 ; status bar's handler. The APU is polled once a split with writes (the
 ; stubs poll at every PPUADDR and CHR write).
 .import irq_cur, irq_clk, irq_cnt, irq_frame_n
-.import rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count
+.import rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_in_irq
 .segment "BSS"
 px_new:     .res 2
 px_ptr:     .res 2          ; the table px_s and px_d were taken from
@@ -3997,6 +4021,177 @@ bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
     ldy rt_ret
     rtl
 .endproc
+
+.ifndef RT_TEST
+.segment "CODE2"
+; start_irq_splits' writes (bank 31, loc_1FF55D, the SNES build) after its
+; $E000 + Y write (Y = irq_split_on, not 0) in one call: PPUSTATUS, PPUSCROLL
+; 0 and 0, PPUSTATUS, $C000 = $FF, $C001, PPUADDR $00 $00 $10 $10 $00 $00
+; $10 $10 $00 $00, $C000 = A (irq_first_line), $C001. When each of them
+; would go its fast way (no split: no records; the IRQ registers'
+; IRQ_FAST conditions), the PPUADDR writes' APU polls and the
+; state they leave: t and v 0, the toggle 0, fine X 0, the vblank flag read
+; and cleared, the counter's latch A and its reload asked (the MMC3 model
+; clocks by lines, not by A12). Z set: done (C, V kept); Z clear: nothing
+; done, the caller makes the writes
+.export rt_start_splits
+.proc rt_start_splits
+    php
+    sep #$30
+    .a8
+    .i8
+    pha
+    lda a:rt_split_on
+    bne @no
+    lda f:rt_in_irq
+    bmi @fast
+    lda f:rt_nmi_writes     ; (IRQ_FAST: the NES NMI handler's vblank part, the
+    bpl @no                 ; timer off, the frame not begun)
+    lda f:rt_nmitimen
+    and #$20
+    bne @no
+    lda f:irq_clk + 1
+    inc a
+    bne @no
+    lda f:irq_clk
+    cmp #$FE
+    bne @no
+@fast:
+    lda f:apu_chunk         ; (the PPUADDR writes' polls: none when no packet is
+    ora f:apu_queued        ; on its way)
+    beq :++
+    ldx #10
+:   jsr fs_poll
+    dex
+    bne :-
+:
+    pla
+    sta f:rt_irq_latch
+    lda #1
+    sta f:rt_irq_reload
+    lda #0
+    sta f:irq_cnt
+    lda #$80
+    trb a:rt_vbl
+    stz a:rt_ret
+    stz a:rt_w
+    stz a:rt_fine_x
+    stz a:rt_val
+    rep #$20
+    .a16
+    stz a:rt_t
+    stz a:rt_v
+    stz a:rt_split_val
+    stz a:rt_tmp
+    plp
+    sep #$02                ; (Z)
+    rtl
+@no:
+    .a8
+    pla
+    plp
+    rep #$02
+    rtl
+.endproc
+
+; the NES NMI handler's first PPU writes in one call (bank 31, the SNES
+; build): disable_nmi_and_rendering. When none of the writes
+; would keep a record (no split, not in the game's IRQ handler: no site),
+; the runtime's state as the writes leave it, through the same steps without
+; the stubs and the entry points' work (fs_2006 with its APU poll; PPUCTRL by rt_ppu_write_2000). (set_scroll the same way: one
+; picture fewer in S/stagecmp's stage 2, a lag frame of the overclocked run
+; at logic frame 1654 from the NMI handler's shorter prologue; left out.) Z set: done
+; (C, V kept); Z clear: nothing done, the caller makes the writes
+G_MASK     = $00FE              ; (src/ram.inc)
+G_CTRL     = $00FF
+
+; C clear: the fast way (A 8 bits)
+.proc fs_ok
+    .a8
+    lda a:rt_split_on
+    bne @no
+    lda f:rt_in_irq
+    bmi @no
+    clc
+    rts
+@no:
+    sec
+    rts
+.endproc
+
+fs_yes:
+    plp
+    sep #$02                ; (Z)
+    rtl
+fs_no:
+    plp
+    rep #$02
+    rtl
+
+; disable_nmi_and_rendering: PPUCTRL ppu_ctrl_copy & $7F, PPUADDR 0 0,
+; PPUMASK ppu_mask_copy & $E7
+.export rt_disable_nmi_rendering
+.proc rt_disable_nmi_rendering
+    php
+    sei
+    sep #$20
+    .a8
+    jsr fs_ok
+    bcs fs_no
+    lda a:G_CTRL
+    and #$7F
+    jsl rt_ppu_write_2000
+    lda #$00
+    jsr fs_2006
+    lda #$00
+    jsr fs_2006
+    lda a:G_MASK
+    and #$E7
+    sta a:rt_mask           ; (rt_ppu_write_2001 with no split)
+    bra fs_yes
+.endproc
+
+; APU_POLL (A 8 bits; X, Y kept)
+.proc fs_poll
+    .a8
+    lda f:apu_chunk
+    ora f:apu_queued
+    beq :+
+    jsl rt_apu_poll
+:   rts
+.endproc
+
+; rt_ppu_write_2006 with no split (A 8 bits: the value)
+.proc fs_2006
+    .a8
+    pha
+    jsr fs_poll
+    pla
+    sta a:rt_val
+    lda a:rt_w
+    bne @second
+    lda a:rt_val
+    and #$3F
+    sta a:rt_t + 1
+    lda #1
+    sta a:rt_w
+    rts
+@second:
+    lda a:rt_val
+    sta a:rt_t
+    stz a:rt_w
+    rep #$20
+    .a16
+    lda a:rt_t
+    sta a:rt_v
+    sta a:rt_split_val
+    sep #$20
+    .a8
+    rts
+.endproc
+
+.segment "CODE"
+.endif
 
 .proc status
     .a8

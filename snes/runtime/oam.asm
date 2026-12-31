@@ -162,9 +162,12 @@ nx:
 ; the vblank), each against the page of two DMAs before (oam_last): only the
 ; sprites that changed since then are converted (all of them when PPUCTRL's
 ; sprite size changed); the attributes through a table.
-RT_OAM2 = $7EB400               ; (bank $7E: the second buffer, 544 bytes)
-RT_OAM3 = $7EB800               ; (the third: the native drawing's, while a frame end
+RT_OAM2 = $7E1A00               ; (the low WRAM: the second buffer, 544 bytes)
+RT_OAM3 = $7E1C20               ; (the third: the native drawing's, while a frame end
                                 ; left for the next NMI has queued the other two's)
+.assert RT_OAM3 + $220 <= $7E1E40, error, "the OAM buffers below the runtime's stack's room"
+.import __BSS_RUN__, __BSS_SIZE__
+.assert __BSS_RUN__ + __BSS_SIZE__ <= .loword(RT_OAM), error, "the runtime's RAM below the OAM buffers"
 .proc rt_oam_dma
     php
     APU_POLL
@@ -694,18 +697,18 @@ piece:                          ; Y: the piece, X: its objects (A 8, index 16 bi
 store:                          ; (C clear)
     rep #$20
     .a16
-    sta f:OBJ_BANK,x            ; X, Y
+    sta a:.loword(OBJ_BANK),x            ; X, Y
     adc #$0800
-    sta f:OBJ_BANK + 4,x
+    sta a:.loword(OBJ_BANK) + 4,x
     lda a:1,y                   ; tile, attributes
 .if z40
     ora a:nd_z40
 .endif
     eor a:nd_k
     bmi vflip
-    sta f:OBJ_BANK + 2,x
+    sta a:.loword(OBJ_BANK) + 2,x
     inc a
-    sta f:OBJ_BANK + 6,x
+    sta a:.loword(OBJ_BANK) + 6,x
 adv:
     txa
     clc
@@ -739,9 +742,9 @@ neg:
     bra store
 vflip:
     .a16
-    sta f:OBJ_BANK + 6,x
+    sta a:.loword(OBJ_BANK) + 6,x
     inc a
-    sta f:OBJ_BANK + 2,x
+    sta a:.loword(OBJ_BANK) + 2,x
     bra adv
     .a8
 .endmacro
@@ -964,13 +967,19 @@ shadow_full:                ; (zp_0B: the pieces left, this one included)
 NAT_BANK = $80 + 23             ; (sprites.py: NATIVE_FIRST, NATIVES: A n, A h, B n, B h)
 NAT_Z40  = 5                    ; (sprites.py: the same with bit 6 of the tiles set, Z40_FIRST)
 TAB_BANK = $C0 + 27             ; (sprites.py: TABLE_BANK)
-TAB_YF   = TAB_BANK << 16
-TAB_YL   = TAB_YF + $0800
-TAB_XF   = TAB_YF + $1000
-TAB_XL   = TAB_YF + $1800
-TAB_N    = TAB_YF + $2000
-TAB_NB   = TAB_YF + $2800
-TAB_PTR  = TAB_YF + $8000
+TAB      = TAB_BANK << 16       ; the records: (m * $400 + set * $100 + number) * 16
+TAB_PTR  = TAB                  ; the pointer (a word)
+TAB_YF   = TAB + 2              ; zp_09's range: first, length
+TAB_YL   = TAB + 3
+TAB_XF   = TAB + 4              ; zp_0A's
+TAB_XL   = TAB + 5
+TAB_N    = TAB + 6              ; the pieces
+TAB_NB   = TAB + 7              ; their bank (TAB_NBZ: bit 6 of the tiles set)
+TAB_N2   = TAB + 8              ; n * 2 (a word), n * 4, the pair, n * 8 (a word)
+TAB_N4   = TAB + 10
+TAB_PAIR = TAB + 11
+TAB_N8   = TAB + 12
+TAB_NBZ  = TAB + 14
 FAST_MAX = 22                   ; (sprites.py: NATIVE_MAX)
 
 ; the game's RAM (src/ram.inc)
@@ -993,18 +1002,19 @@ ZP_1A = $1A
 
 .segment "BSS"
 nf_z:       .res 1              ; zp_09 less zp_1E
-nf_n4:      .res 2              ; the pieces * 4 (the low byte)
 nf_obj:     .res 2              ; the next object's place (.loword, RT_OAM's bank)
 nf_k:       .res 2              ; the object's flips: oam_attr_tab[zp_08] ^ $20 in the
                                 ; high byte, the low byte 0
 nf_base:    .res 2              ; zp_0A | (zp_09 less zp_1E) << 8
 nf_jmp:     .res 2              ; the first piece's code (piece n - 1)
-nf_t:       .res 2              ; the tables' index: m * $4000 + t * $100 + j
 nf_ok:      .res 1              ; 8x16 sprites (PPUCTRL)
 sc_n:       .res 1              ; the last sort: its count - 1 (0: none), slots found,
 sc_slot:    .res 16             ; result and equal neighbours (sc_eq + i: the
 sc_out:     .res 16             ; result's i and i + 1)
 sc_eq:      .res 16
+sn_n2:      .res 1              ; the count * 2 (sort_order's passes)
+or_x:       .res 16             ; order's first pass: each slot's zp_0A, off the
+or_off:     .res 16             ; screen (bit 7)
 
 .ifndef RT_TEST
 .segment "CODE2"
@@ -1078,8 +1088,8 @@ sc_eq:      .res 16
     sta ZP_1A
     ldx #$00
     stx ZP_0D
-@slot_loop:
-    ldy G_ORDER,x
+@slot_loop:                 ; (the first pass keeps each slot's zp_0A and whether
+    ldy G_ORDER,x           ; it is on the screen for the second: or_x, or_off)
     lda G_X,y
     cpy #$02
     bcc @parity
@@ -1087,8 +1097,10 @@ sc_eq:      .res 16
     bcs @parity
     adc G_RESUME+6,y
     sta ZP_0A
+    sta a:or_x,x
     ror a
     eor G_RESUME+6,y
+    sta a:or_off,x          ; (bit 7: off the screen)
     bmi @next_slot
     lda ZP_0A
     and #$40
@@ -1097,6 +1109,8 @@ sc_eq:      .res 16
     beq @draw
 @parity:
     sta ZP_0A
+    sta a:or_x,x
+    stz a:or_off,x
     and #$40
     cmp ZP_1A
     bne @next_slot
@@ -1119,23 +1133,13 @@ sc_eq:      .res 16
     bcc @slot_loop
     ldx #$00
     stx ZP_0D
-@second_pass:
+@second_pass:               ; (zp_0A as the first pass computed it)
     ldy G_ORDER,x
     bmi @next2
-    lda G_X,y
-    cpy #$02
-    bcc @set_x
-    cpy #$0A
-    bcs @set_x
-    adc G_RESUME+6,y
+    lda a:or_x,x
     sta ZP_0A
-    ror a
-    eor G_RESUME+6,y
+    lda a:or_off,x
     bmi @next2
-    bpl @draw2
-@set_x:
-    sta ZP_0A
-@draw2:
     jsr slot_vars
     dey
     bne @others2
@@ -1253,15 +1257,16 @@ sc_eq:      .res 16
 ; draw_player2_metasprite: set 0's tables, the pair $10/$11, then the
 ; general loop's player 2 variant
 .proc obj_draw_p2
-    asl a
-    tax                     ; (X: the number * 2, as the NES leaves it)
+    xba                     ; the record: set 0, not mirrored
     lda #0
-    rol a                   ; t: 0 or 1 (the second half)
     xba
-    txa
     rep #$30
     .a16
     .i16
+    asl a
+    asl a
+    asl a
+    asl a
     tax
     lda f:TAB_PTR,x
     sta ZP_10
@@ -1280,28 +1285,31 @@ sc_eq:      .res 16
 .proc obj_draw
     .a8
     .i8
-    asl a
-    sta a:nf_t              ; j: the number * 2
-    lda #0
-    rol a                   ; (the second half)
+    xba                     ; (the number in B)
+    ldx ZP_08
+    lda a:oam_attr_low,x    ; the object's flips (as the general loop's nd_k)
+    eor #$20
+    sta a:nf_k + 1
     ldx ZP_1F
-    ora f:set_t,x           ; t = set * 2 + the half
-    tax
-    lda f:pair_of_t,x
-    sta a:rt_spr_pair       ; (mapped at the end: spr_pair_flush)
-    txa
+    lda f:set_r,x           ; the set (sets above 3: set 0, as the NES's compares)
     bit ZP_08
     bvc :+
-    ora #$40                ; (mirrored: m = 1)
-:   sta a:nf_t + 1
+    ora #4                  ; (mirrored: m = 1)
+:   xba
     rep #$30
     .a16
     .i16
-    ldx a:nf_t
+    asl a
+    asl a
+    asl a
+    asl a
+    tax                     ; X: the record
     lda f:TAB_PTR,x
     sta ZP_10
     sep #$20
     .a8
+    lda f:TAB_PAIR,x
+    sta a:rt_spr_pair       ; (mapped at the end: spr_pair_flush)
     ; the fast loop's conditions
     lda a:nf_ok             ; (8x16 sprites)
     beq @gen
@@ -1343,93 +1351,77 @@ sc_eq:      .res 16
     rts
 .endproc
 
-; (obj_draw) every piece drawn: X = the tables' index (16 bits), A 8 bits
+; (obj_draw) every piece drawn: X = the record (16 bits), A 8 bits
 .proc fast
     .a8
     .i16
-    lda ZP_1D               ; the pieces' bank (bit 6 of zp_1D: the tiles with
-    asl a                   ; bit 6 set, 5 banks on)
-    asl a
-    lda f:TAB_NB,x
-    bcc :+
-    adc #NAT_Z40 - 1
-:   pha
     lda ZP_0C               ; (the counts as the NES leaves them, first: zp_0C
     sec                     ; less the pieces, zp_1B 4 on per piece)
     sbc f:TAB_N,x
     sta ZP_0C
-    lda f:TAB_N,x
-    asl a
-    asl a
-    sta a:nf_n4
+    lda ZP_1B
     clc
-    adc ZP_1B
+    adc f:TAB_N4,x
     sta ZP_1B
-    lda #0
-    xba
-    lda ZP_08
-    tax
-    lda a:oam_attr_low,x    ; the object's flips (as the general loop's nd_k)
-    eor #$20
-    sta a:nf_k + 1
-    plb                     ; the data bank: the pieces
+    lda ZP_1D               ; the pieces' bank (bit 6 of zp_1D: the tiles with
+    asl a                   ; bit 6 set)
+    asl a
+    lda f:TAB_NB,x
+    bcc :+
+    lda f:TAB_NBZ,x
+:   pha
     lda a:nf_z
     sta ZP_09
     stz ZP_0B
-    ldy ZP_10
     rep #$21
     .a16
-    lda ZP_09               ; zp_09 | zp_0A << 8
-    xba
-    sta a:nf_base
-    lda a:nf_n4
-    and #$00FF
-    lsr a
+    lda f:TAB_N8,x          ; the objects' place: on by 8 bytes a piece
+    adc a:nf_obj            ; (C clear)
+    ldy a:nf_obj
+    sta a:nf_obj
+    lda f:TAB_N2,x          ; the first piece's code (piece n - 1)
     tax
     lda f:fast_entry - 2,x
     sta a:nf_jmp
-    txa
-    asl a
-    asl a                   ; (8 bytes a piece)
-    adc a:nf_obj            ; (C clear)
-    ldx a:nf_obj
-    sta a:nf_obj
+    tyx                     ; X: the objects
+    ldy ZP_10               ; Y: the pieces
+    lda ZP_09               ; zp_09 | zp_0A << 8
+    xba
+    sta a:nf_base
+    plb                     ; the data bank: the pieces
     jmp (nf_jmp)
 .endproc
 
-; set * 2 by zp_1F (bit 7 aside; sets above 3: set 0, as the NES's compares)
-set_t:
+; the set by zp_1F (bit 7 aside; sets above 3: set 0, as the NES's compares)
+set_r:
 .repeat 256, i
     .if (i & $7F) < 4
-        .byte (i & $7F) * 2
+        .byte i & $7F
     .else
         .byte 0
     .endif
 .endrepeat
-; the pair by t: $30 (sets 0, 1: PAIR_NUMBER(bank_number_10)), $32 (sets 2, 3)
-pair_of_t:
-    .byte $30, $30, $30, $30, $32, $32, $32, $32
 
 .macro FAST_PIECE i
     .local flip, next
     lda a:4 * i + 1,y           ; X | Y
     clc
     adc a:nf_base
-    sta f:OBJ_BANK + 8 * i,x
+    sta a:.loword(OBJ_BANK) + 8 * i,x
     clc
     adc #$0800
-    sta f:OBJ_BANK + 8 * i + 4,x
+    sta a:.loword(OBJ_BANK) + 8 * i + 4,x
     lda a:4 * i + 3,y           ; tile | attributes
     eor a:nf_k
     bmi flip
-    sta f:OBJ_BANK + 8 * i + 2,x
+    sta a:.loword(OBJ_BANK) + 8 * i + 2,x
     inc a
-    sta f:OBJ_BANK + 8 * i + 6,x
+    sta a:.loword(OBJ_BANK) + 8 * i + 6,x
     bra next
 flip:
-    sta f:OBJ_BANK + 8 * i + 6,x
+    sta a:.loword(OBJ_BANK) + 8 * i + 6,x
     inc a
-    sta f:OBJ_BANK + 8 * i + 2,x
+    sta a:.loword(OBJ_BANK) + 8 * i + 2,x
 next:
 .endmacro
 
@@ -1523,28 +1515,15 @@ fast_done:
     sta a:sc_slot,y
     dey
     bpl :-
-    ldx #$00
-    stx ZP_1A
-@loop2:
-    ldx ZP_18
-    dex
-@loop3:
-    ldy G_ORDER,x
-    lda G_Y,y
-    ldy G_ORDER - 1,x
-    cmp G_Y,y
-    bcc @next2
-    ldy G_ORDER,x
-    lda G_ORDER - 1,x
-    sta G_ORDER,x
-    sty G_ORDER - 1,x
-@next2:
-    dex
-    cpx ZP_1A
-    bne @loop3
-    inc ZP_1A
-    dec ZP_19
-    bne @loop2
+    lda ZP_18               ; the passes (sn_net), for the count
+    asl a
+    sta a:sn_n2
+    tax
+    jmp (.loword(sn_start),x)
+sn_end:
+    lda ZP_19               ; zp_1A count - 1, zp_19 0, as the passes leave them
+    sta ZP_1A
+    stz ZP_19
     ldy ZP_1A               ; (count - 1) the result, and which neighbours are equal
     lda G_ORDER,y
     sta a:sc_out,y
@@ -1568,6 +1547,49 @@ fast_done:
     dey
     bpl @save
     rts
+
+; the bubble sort's passes unrolled (pass p: positions x = count - 1 down to
+; p + 1, draw_order's x and x - 1 swapped when obj_y at x is not below the
+; one at x - 1, as the NES's loop compares them), entered for the count
+; (sn_start) at its first comparison; each pass goes on to the next one's
+; first comparison for the count (sn_tab_p), the last to sn_end
+.macro SN_CMP xx
+    .local skip
+    ldx G_ORDER + xx
+    lda G_Y,x
+    ldy G_ORDER + xx - 1
+    cmp G_Y,y
+    bcc skip
+    stx G_ORDER + xx - 1
+    sty G_ORDER + xx
+skip:
+.endmacro
+.repeat 15, p
+  .repeat 15 - p, k
+    .ident(.sprintf("sn_%d_%d", p, 15 - k)):
+    SN_CMP (15 - k)
+  .endrepeat
+    ldx a:sn_n2
+    jmp (.loword(.ident(.sprintf("sn_tab_%d", p))),x)
+.endrepeat
+sn_start:
+.repeat 17, n
+  .if n >= 2
+    .word .loword(.ident(.sprintf("sn_0_%d", n - 1)))
+  .else
+    .word .loword(sn_end)
+  .endif
+.endrepeat
+.repeat 15, p
+.ident(.sprintf("sn_tab_%d", p)):
+  .repeat 17, n
+    .if p + 1 <= n - 2
+      .word .loword(.ident(.sprintf("sn_%d_%d", p + 1, n - 1)))
+    .else
+      .word .loword(sn_end)
+    .endif
+  .endrepeat
+.endrepeat
 .endproc
 .segment "CODE"
 .endif

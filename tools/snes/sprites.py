@@ -126,21 +126,25 @@ def shadow(banks, pair, variant, recs):
 #     always has); then the word tile | attributes, as in the shadows
 #     (in the Z40_FIRST copies with bit 6 of the tile set).
 #
-# and one 64 KB bank (TABLE_BANK) of what draw_metasprite reads per object,
-# by m (mirrored: bit 6 of zp_08), t (the pointer table: set * 2 + bit 7 of
-# the sprite number; sets 0, 1 in view A, 2, 3 in view B) and j (the sprite
-# number * 2, a byte), at m * $4000 + t * $100 + j:
+# and one 64 KB bank (TABLE_BANK) of what draw_metasprite reads per object:
+# a record of 16 bytes by m (mirrored: bit 6 of zp_08), the set (0-3) and
+# the sprite number, at (m * $400 + set * $100 + number) * 16 (the lower
+# 32 KB; sets 0, 1 in view A, 2, 3 in view B; the pointer tables t = set * 2
+# + bit 7 of the number, j = the number * 2 & $FF):
 #
-#   $0000  zp_09 (after the NES's sbc zp_1E) for which every piece is drawn,
-#          as a range mod 256: its first value, and at $0800 its length
-#          ((zp_09 - first) & $FF < length; 0: never, also for a pointer
-#          that is no metasprite)
-#   $1000  zp_0A, the same (first, and at $1800 the length; a length of 255
-#          leaves zp_0A = first + 255 to the general loop)
-#   $2000  the count of pieces
-#   $2800  the pieces' bank (NATIVE_FIRST + view B * 2 + m, as an SNES bank)
-#   $8000  the pointer (a word), as draw_metasprite reads it from the set's
-#          tables: set 2's low table at ptrs_metasprites_2 - 2
+#   +0   the pointer (a word), as draw_metasprite reads it from the set's
+#        tables: set 2's low table at ptrs_metasprites_2 - 2
+#   +2   zp_09 (after the NES's sbc zp_1E) for which every piece is drawn,
+#        as a range mod 256: its first value, and at +3 its length
+#        ((zp_09 - first) & $FF < length; 0: never, also for a pointer
+#        that is no metasprite)
+#   +4   zp_0A, the same (first, and at +5 the length; a length of 255
+#        leaves zp_0A = first + 255 to the general loop)
+#   +6   the count of pieces n
+#   +7   the pieces' bank (NATIVE_FIRST + view B * 2 + m, as an SNES bank),
+#        at +14 the same with bit 6 of the tiles (Z40_FIRST + ...)
+#   +8   n * 2 (a word: oam.asm's fast_entry), +10 n * 4, +11 the pair
+#        ($30: sets 0, 1; $32: sets 2, 3), +12 n * 8 (a word)
 NATIVE_FIRST = 23            # (oam.asm: NAT_BANK = $80 + 23)
 NATIVES = [((16, 17), "n"), ((16, 17), "h"), ((18, 19), "n"), ((18, 19), "h")]
 NATIVE_MAX = 22              # (oam.asm: FAST_MAX, the pieces of the longest metasprite)
@@ -209,23 +213,28 @@ def table_bank(banks, recs, shadows, dbg):
     for t, name in enumerate(TABLES):
         name, delta = name if isinstance(name, tuple) else (name, 0)
         pair = (16, 17) if t < 4 else (18, 19)
-        for m in range(2):
-            for j in range(0, 256, 2):
-                out[m * 0x4000 + t * 0x100 + j + 0x2800] = 0x80 + NATIVE_FIRST + (t >= 4) * 2 + m
         img = bytes(banks[30] + banks[pair[0]] + banks[pair[1]] + banks[31])
         off = syms[name]
         if off >> 13 not in pair:
             raise SystemExit("%s is not in the pair %s" % (name, pair))
         base = (0xA000 if off >> 13 == pair[0] else 0xC000) + (off & 0x1FFF) + delta
+        st, half = t >> 1, t & 1
         for j in range(0, 256, 2):
             ptr = img[base + j - 0x8000] | img[base + j + 1 - 0x8000] << 8
+            number = half * 0x80 + j // 2
             for m, var in enumerate("nh"):
-                at = m * 0x4000 + t * 0x100 + j
-                out[0x8000 + at:0x8002 + at] = bytes([ptr & 0xFF, ptr >> 8])
+                at = (m * 0x400 + st * 0x100 + number) * 16
+                rec = bytearray(16)
+                rec[0:2] = bytes([ptr & 0xFF, ptr >> 8])
+                rec[7] = 0x80 + NATIVE_FIRST + (t >= 4) * 2 + m
+                rec[14] = 0x80 + Z40_FIRST + (t >= 4) * 2 + m
+                rec[11] = 0x30 if t < 4 else 0x32
                 if (pair, ptr) in recs:
-                    h = header(shadows[(pair, var)], ptr)
-                    for k, v in enumerate(h):
-                        out[at + 0x800 * k] = v
+                    yf, yl, xf, xl, n = header(shadows[(pair, var)], ptr)
+                    rec[2:7] = bytes([yf, yl, xf, xl, n])
+                    rec[8], rec[10] = n * 2, n * 4
+                    rec[12], rec[13] = (n * 8) & 0xFF, (n * 8) >> 8
+                out[at:at + 16] = rec
     return bytes(out)
 
 

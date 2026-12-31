@@ -1476,7 +1476,8 @@ in the called code must still return into the right view.
     draw_metasprite reads or decides per object: the pointer (set 2's low
     table at ptrs_metasprites_2 - 2), the count, the pieces' bank, and the
     ranges of zp_09 (mod 256) and zp_0A for which every piece is drawn
-    (zeros for a pointer that is no metasprite: never fast).
+    (zeros for a pointer that is no metasprite: never fast). (AD: one
+    16-byte record per mirrored, set and number, below.)
   The 64 sprites used up: in the top slots and the passes rt_draw_objects
   returns with C set and snes_draw_objects ends as draw_metasprite's early
   return did (spr_pair_flush); in a linked loop that loop ends and its pair
@@ -1650,6 +1651,78 @@ in the called code must still return into the right view.
   objects drawn in that frame are not compared (OAM is not RAM). Not found
   yet: a trace of rt_draw_objects at that frame against the NES
   draw_objects' (slot by slot, zp_0C) would say which.
+* **The waves' peaks, measured per logic frame** (AD; scratch AD/lfdtop.py:
+  V/lfdist's overclocked run with the work charged per instruction, summed
+  over the logic frames above 100% and printed per frame for the worst).
+  At b739d48 stage2_wave's 96 frames above 100% averaged 106.7%: the
+  runtime 62.3 points, the game 44. What the peak frames add to an average
+  one is the sprite path (about +9: the sort, obj_draw and its fast part,
+  order) and the game's enemy code; about 30 points of the runtime are the
+  same in every frame of the stage (the vblank's DMAs, the bands, the
+  NMI handler's PPU writes, split_rec, the frame end, the far calls, the
+  APU), so a cut there lowers the peaks as much as the average. Calls per
+  logic frame (AD/calls.py: the JSR/JSL sites counted into given labels):
+  start_irq_splits makes 15 runtime calls a frame (10 PPUADDR writes for
+  the MMC3's A12, which the model does not clock by), set_scroll 7,
+  disable_nmi_and_rendering 4, each about 500 master cycles with its stub.
+* **start_irq_splits and disable_nmi_and_rendering in one call each**
+  (ppu.asm `rt_start_splits`, `rt_disable_nmi_rendering`; src/bank_1F.asm,
+  the SNES build). When none of the writes would keep a record (no split,
+  not in the game's IRQ handler) and the IRQ registers would take their
+  IRQ_FAST way, the runtime's state is set as the writes leave it: t, v and
+  the toggle 0, fine X 0, the vblank flag read and cleared, the counter's
+  latch irq_first_line with its reload asked; the PPUADDR writes' APU polls
+  are kept (once each, only when a packet is on its way: at the NMI's start
+  the last frame's packet often is). Z clear: the NES code makes the writes
+  as before. The registers and flags as the NES code leaves them (X 0, Y
+  $10, A irq_first_line and its N/Z; Y 0, A ppu_mask_copy & $E7). The
+  same for set_scroll was tried and left out: S/stagecmp's stage 2 lost one
+  picture (logic frame 1653, a lag frame of the overclocked run at 1654),
+  though bench, introcmp and the drift test were fine with it (0.5 points
+  more in the waves).
+* **The sprites' records** (tools/snes/sprites.py `table_bank`, oam.asm
+  obj_draw, fast): TABLE_BANK holds one 16-byte record per (mirrored, set,
+  sprite number): the pointer, both visible ranges, the count, both pieces'
+  banks, n * 2, n * 4, the pair and n * 8, at (m * $400 + set * $100 +
+  number) * 16, so obj_draw makes one index (16 bits, by set_r and the
+  number) and the fast part reads what it adds instead of working it out.
+  The three OAM buffers are in the low WRAM now ($7E:17E0, $1A00, $1C20;
+  RT_OAM's .assert: above the runtime's RAM, also the test build's, and
+  below the private stack's room: at most about 100 bytes of it are used
+  in the plays): the fast pieces (FAST_PIECE) and the shadow loops write
+  them absolute from the pieces' banks, 4 bytes fewer a piece. Small:
+  most of an object's cost is the NES's own state (zp_08-zp_1F, the
+  counts, the pair) that must end as the NES leaves it.
+* **sort_order's passes unrolled** (oam.asm `sn_net`): the bubble sort's
+  comparisons at fixed positions of draw_order (zero page), entered for the
+  count, each pass jumping to the next one's first comparison (sn_tab_p):
+  no loop counters, and a swap is two stores (the slots are in X and Y for
+  the compare). The result must be the NES's exactly, and with equal obj_y
+  it depends on every comparison (from 9 objects on every wave frame has
+  equal ones: AD/ties.py), so the comparisons stay. About 40% of the
+  sort's loop; at the worst frame still 4 points (14 objects, 91
+  comparisons).
+* **order's second pass** (oam.asm): the first pass keeps each slot's zp_0A
+  and whether it is on the screen (or_x, or_off); the second takes them
+  (zp_0A still written for every slot it looks at, as the NES's).
+  **The bands' values unrolled** (ppu.asm bands_values, BV_BAND): one block
+  per band, entered by the records' count, no loop counters.
+* **Where it stands** (AD): stage2_wave per logic frame (AD/lfdtop.py, 449
+  frames) mean 81.6 to 77.2, peak 130.9% to 124.5%, frames above 100%: 96
+  to 50, above 110%: 21 to 7. Bench lag-free: intro 57.2 to 53.9, attract
+  61.8 to 57.6, stage 2 72.2 to 68.0, stage 2 2P 78.5 to 74.3,
+  stage 3 66.7 to 62.7, stage 3 2P 79.8 to 75.7, stage2_wave 79.4 to
+  75.0. The worst frame (logic frame 132 of the stretch, 124.5%) is a
+  spawn: hw_map_pair 5.2 points (about 40 view switches), the sort 4.1, the
+  OBJ CHR blocks of the new enemies (obj_set, obj_block, mmc3_data,
+  obj_score about 5), objects through the general loop (loop_n,
+  rt_draw_pieces 2.6). Still not below 100% at the peaks: the drift test
+  does not assert the waves' lag-free behaviour yet. Pictures against
+  AC's round (O/imgcmp, 7 plays) identical; OAM the same visible objects
+  (stage 2 2P and stage 5: one more intermediate OAM state, its hidden
+  objects' stale bytes); introcmp 1210/1210, stagecmp 1832/1949/1827,
+  U/flips.py 62; the drift test's stage 3 2P at most +1 (snes9x and bsnes;
+  from 3100 the SNES lags less than the NES: -7 at 3200).
 * **Next** (not done): the chains of full builds after a screen load
   (T's (a) and (b): the other buffer's template copied, the start's mask
   and CHR as partial paths); the post-load vblank (60 rows, about 3840
@@ -1665,10 +1738,20 @@ in the called code must still return into the right view.
   scan back per kind 6 entry, about 1700 master cycles an entry: compiled
   as the kind 1 entries are), split_rec for rt_set_chr's records, the band
   lines' moves as a patch of the line counts (the full builds left: 0.05 a
-  frame, about 30% of a frame each)). Stage 2 2P and the waves: the bands
-  as HDMA values without records at all, the native draw_objects' per-object
-  part (about 1950 master cycles an object: obj_draw and fast), the
-  far calls' remaps, the game's own enemy logic (banks 1 and 3). Then
+  frame, about 30% of a frame each)). Stage 2 2P and the waves (AD's numbers,
+  at their worst frame): the spawn frames' OBJ CHR blocks (about 5 points:
+  obj_set, obj_block, mmc3_data, obj_score), the far calls (hw_map_pair 3.7
+  on average in the peaks, 5.2 at the worst; about 10 far calls a frame are
+  the same in every frame: update_players, update_hud, update_aux_objects,
+  spawn_stage_objects, check_object_hits, animate_enemies ...), the sort's
+  comparisons (an exact model of the bubble sort's order of equal obj_y
+  without comparing every pair would cut most of its 4 points), the
+  bands as HDMA values without records at all (bands_values, split_rec,
+  tpl_apply's band entries: about 3), the per-object state of draw_objects
+  (obj_draw, fast, order, slot_vars: about 1100 master cycles an object
+  besides the pieces), the game's own enemy logic (banks 1 and 3);
+  set_scroll's writes in one call (above: its picture at stage 2's 1653
+  first). Then
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an
   assemble-time option.
 
