@@ -235,6 +235,10 @@ def main(argv):
     idle = [a for a, n in prog[31] if n == "reset_handler"][0]
     nxt = min(a for a, n in prog[31] if a > idle)
     idle_lo, idle_hi = 0xE000 + idle, 0xE000 + nxt
+    # the idle loop's call of the runtime (the SPC700 driver build: rt_snd_feed,
+    # which works only in the time the game leaves)
+    rtl = profile.runtime_labels()
+    feed = [(a, min(b for b, _ in rtl if b > a)) for a, n in rtl if n == "rt_snd_feed"]
     print("%-10s %8s %8s %8s %8s %7s %9s %9s %10s %9s" % ("stretch", "logic", "NES fr", "SNES fr", "SNES/NES",
                                                         "lag%", "overruns", "deferred", "work/logic", "lag-free"))
     for name in args.stretches:
@@ -253,13 +257,15 @@ def main(argv):
         L.retro_prof_counts.restype = ctypes.POINTER(ctypes.c_uint32)
         ct = np.ctypeslib.as_array(L.retro_prof_counts(), shape=(1 << 24,))
         total = int(cy.sum())
-        idle_c = sum(int(cy[(b << 16) | idle_lo:(b << 16) | idle_hi].sum()) for b in range(0x80, 0x91))
-        work = 100.0 * (total - idle_c) / max(1, sl) / (262 * 1364)
-        avg = np.where(ct > 0, cy / np.maximum(ct, 1), 24.0)
-        per_logic = ct.astype(np.float64) / max(1, sl)
         idle_mask = np.zeros(1 << 24, dtype=bool)
         for b in range(0x80, 0x91):
             idle_mask[(b << 16) | idle_lo:(b << 16) | idle_hi] = True
+        for lo, hi in feed:
+            idle_mask[lo:hi] = True
+        idle_c = int(cy[idle_mask].sum())
+        work = 100.0 * (total - idle_c) / max(1, sl) / (262 * 1364)
+        avg = np.where(ct > 0, cy / np.maximum(ct, 1), 24.0)
+        per_logic = ct.astype(np.float64) / max(1, sl)
         over = int.from_bytes(s.ram(lb["rt_vblank_overruns"] & 0x1FFFF, 2), "little")
         defer = int.from_bytes(s.ram(lb["rt_vblank_deferred"] & 0x1FFFF, 2), "little")
         s.close()

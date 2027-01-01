@@ -79,13 +79,13 @@ def main(argv):
         else:
             name = "other"
         totals[name] = totals.get(name, 0) + float(w[pc])
-    idle = sum(v for k, v in totals.items() if k.endswith("reset_handler"))
+    idle = sum(v for k, v in totals.items() if k.endswith("reset_handler") or k.endswith("rt_snd_feed"))
     whole = sum(totals.values()) - idle
     rt_sum = sum(v for k, v in totals.items() if k.startswith("rt:"))
     print("%s: lag-free work %.1f%% of a frame per logic frame: runtime %.1f%%, game %.1f%%"
           % (args.play, 100 * whole / FRAME, 100 * rt_sum / FRAME, 100 * (whole - rt_sum) / FRAME))
     for k, v in sorted(totals.items(), key=lambda kv: -kv[1])[:args.top]:
-        if not k.endswith("reset_handler"):
+        if not (k.endswith("reset_handler") or k.endswith("rt_snd_feed")):
             print("  %-36s %6.1f%%" % (k, 100 * v / FRAME))
     return 0
 

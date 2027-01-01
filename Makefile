@@ -63,11 +63,12 @@ build/snes/src/main.asm: $(d_src) $(patches) $(includes) tools/snes/patch_src.py
 SNES_CA65FLAGS := --cpu 65816 -I snes --bin-include-dir build/snes
 PROGRAM_CA65FLAGS := -g -I build/snes/src -I snes/include -I build/snes -I snes --bin-include-dir $(D)/assets
 
-# SPC_DRIVER=1: the sound driver (bank 26) on the SPC700, the 65816 sending it
-# requests and runs (docs/snes-native.md 6): an assemble-time option, off by
-# default. build/snes/options.txt keeps the options of the last build, so
-# that changing one rebuilds what it changes.
-SPC_DRIVER ?= 0
+# SPC_DRIVER=1 (the default): the sound driver (bank 26) on the SPC700, the
+# 65816 sending it requests and runs (docs/snes-native.md 6). SPC_DRIVER=0:
+# the driver on the 65816 and a packet of APU writes per run, as before (kept
+# for comparison). An assemble-time option; build/snes/options.txt keeps the
+# options of the last build, so that changing one rebuilds what it changes.
+SPC_DRIVER ?= 1
 ifeq ($(SPC_DRIVER),1)
 RT_FLAGS += -D SPC_DRIVER
 PROGRAM_CA65FLAGS += -D SPC_DRIVER

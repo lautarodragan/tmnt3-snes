@@ -206,10 +206,14 @@ what goes away is the switching cost. The sound driver's partial switches
 
 ## 6. Sound
 
-By default the driver runs on the 65816 and the SPC700 player gets one
-packet per run of the driver, sent a chunk at a time while the frame goes
-on (no waiting on the SPC; 9.1, "Sound driver runs"). The driver on the
-SPC700 is built with `make SPC_DRIVER=1` (below, "Status (SP)").
+**By default (SP2, 2027-01) the driver runs on the SPC700** (`make snes`,
+SPC_DRIVER=1: below, "Status (SP)" and SP2's rounds): the 65816 sends the
+sound starts and the runs, the sound program runs bank 26's driver
+translated to SPC700 code and applies its APU writes. The old path is kept
+for comparison, `make snes SPC_DRIVER=0`: the driver on the 65816 and the
+SPC700 player given one packet per run of the driver, sent a chunk at a
+time while the frame goes on (no waiting on the SPC; 9.1, "Sound driver
+runs").
 
 **Backlog milestone: the sound driver on the SPC700.** Port the game's 6502
 sound driver (bank 26, `sound_frame` and `sound_start`, shared with
@@ -544,10 +548,29 @@ standalone test.**
   build/snes/rt_test): a test run left the default build's sound program
   there, and the driver build's VERIFY ROMs built after it (the story and
   drift tests) hung at the upload.
-* Left, in order: the gates above on the driver build; the waves'
-  remaining cost (the messages' polls); then the default. (Done by SP2: the
-  ARAM, $BB at its full rate through the ring; the boot, the loader and the
-  fill; the parity.)
+* **Bench (SP2, the driver build, lag-free)**: intro 53.2, attract 59.5,
+  stage 2 62.6, stage 2 2P 68.4, stage 3 59.4, stage2_wave 71.7 (the
+  default build, 9.2: 53.4, 57.1, 66.6, 72.8, 62.0, 73.6). tools/snes/
+  bench.py and lagfree_profile.py count rt_snd_feed as the idle loop it runs
+  in (it works only in the time the game leaves; counted as work it made the
+  driver build look 20-30 points slower), and profile.py's labels follow the
+  last build's options (the driver build's runtime and bank 31 differ).
+* **The waves' remaining cost (SP2, not fixed).** The sound's work left on
+  the 65816 in stage 2's waves (profile.py --play stage2 1850 2300, the
+  driver build's labels): snd_send 0.7% of a frame (a message built item by
+  item, about 100 instructions a run), rt_apu_poll 0.7% (most of it
+  rt_snd_tick pushing its message: it waits for two echoes, about 0.1 ms),
+  rt_snd_tick 0.4%, rt_snd_sel with snd_tick_pre, snd_hints and
+  rt_snd_sel_end 0.5% (bank_select_copy's emulation), snd_put 0.2%, the
+  rest 0.3%: about 2.8% against the default build's 6.9% (AF/sndshare.py).
+  The bench gains 1.9 points there, not 4: not analysed further. The cheap
+  candidates: a run's message written straight to the wire when nothing is
+  queued (no fifo slot, no item loop), and rt_snd_tick not waiting for the
+  echoes (the wire freed by the idle loop's polls instead).
+* Done by SP2: the ARAM ($BB at its full rate through the ring), the boot
+  (the loader and the fill), the parity, the apply's latency, the gates on
+  the driver build; **the driver build is the default** (`SPC_DRIVER=0`: the
+  old path).
 
 ## 7. The IRQ replay, handler by handler
 
