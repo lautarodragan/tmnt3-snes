@@ -101,6 +101,8 @@ def check(sfc=SFC, lbl=LBL, play="stage1", frames=900, debug=None):
         L.retro_cdl_watch_clear()
         for i in range(n):
             off, size, val = buf[4 * i + 1] & 0xFFFFFF, buf[4 * i + 1] >> 24, buf[4 * i + 2]
+            if off + max(1, size) > len(wram):
+                continue            # (a watch another test in this process left on)
             for k in range(max(1, size)):
                 wram[off + k] = (val >> (8 * k)) & 0xFF
             if src_addr in range(off, off + max(1, size)) or src_addr + 1 in range(off, off + max(1, size)):

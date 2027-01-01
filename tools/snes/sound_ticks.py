@@ -52,6 +52,7 @@ def _snes_watch(sfc, core=None):
     L.retro_cdl_watch_log.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     L.retro_cdl_watch(SOUND_CHANNEL, 1, 1)
     L.retro_cdl_watch(SOUND_NEW_ID, 1, 1)
+    c.watches = [(SOUND_CHANNEL, 1), (SOUND_NEW_ID, 1)]
 
     def take():
         n = L.retro_cdl_watch_log(None, 0)
@@ -107,6 +108,7 @@ def _snes_driver_watch(sfc, core=None):
     L.retro_cdl_watch_log.restype = ctypes.c_size_t
     L.retro_cdl_watch_log.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     L.retro_cdl_watch(items & 0xFFFF, 96, 1)
+    c.watches = [(items & 0xFFFF, 96)]
     last = {}
 
     def take():
@@ -148,6 +150,10 @@ def _record(c, take, frames, story):
             c.run(1)
             on(c)
     finally:
+        # (the core's watch stays with the library, not the console: off, for
+        # the next console in this process)
+        for a, n in getattr(c, "watches", ()):
+            c.lib.retro_cdl_watch(a, n, 0)
         c.close()
     return out[:frames]
 
