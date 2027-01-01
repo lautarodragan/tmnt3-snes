@@ -842,11 +842,38 @@
 +; (snes/runtime/apu.asm), then again for each run owed by a vblank whose NMI
 +; handler the runtime held up (rt_sound_take, snes/runtime/nmi.asm)
 +sound_frames:
++.ifdef SPC_DRIVER
++    jsl rt_snd_tick             ; (the SPC700 driver build: a run of the sound program's)
++.else
 +    jsr sound_frame
 +    jsl rt_apu_frame
++.endif
 +    jsl rt_sound_take
 +    bcs sound_frames
 +    rts
++.ifdef SPC_DRIVER
++; the SPC700 driver build (docs/snes-native.md 6; snes/runtime/apu.asm): the
++; game's calls of the sound driver and its stores to the driver's RAM as
++; requests to the sound program, for banks 5, 8 and 30 (no room there)
++hw_snd_start:                   ; play_sound's sound_start (X, Y kept)
++    jsl rt_snd_start
++    rts
++hw_snd_stop:                    ; stop_all_sounds' sound_stop_all
++    jsl rt_snd_stop
++    rts
++hw_snd_clear7:                  ; clear_game_ram's start: $07C0-$07FB will be 0
++    jsl rt_snd_clear7
++    lda #$00
++    rts
++hw_snd_ch4:                     ; dirtbag_cart_start's store to sound_channel_id+4
++    sta sound_channel_id+4
++    jsl rt_snd_ch4
++    rts
++hw_snd_sync_ids:                ; area_clear_step_1: sub_1FFAF4, then
++    jsr sub_1FFAF4              ; sound_channel_id+4, +5 as the sound program
++    jsl rt_snd_sync             ; has them after every request and run so far
++    rts
++.endif
 +; update_sound_lagged's check: if the sound driver is busy (an NMI in
 +; sound_frame or in play_sound), returns from update_sound_lagged. On the
 +; SNES, where the NMI handler can start late in the frame, an NMI in

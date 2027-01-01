@@ -71,6 +71,12 @@ apu_last_mute:  .res 1
 ; it is enabled (apu_store's work, folded for the register); $4015 and an
 ; indexed store past $4013 go through apu_store. A and P kept
 .macro APU_W n
+.ifdef SPC_DRIVER
+    php
+    phx
+    ldx #n
+    jmp snd_apu_req
+.else
     php
     sep #$20
     sta f:rt_apu_packet + n
@@ -87,6 +93,7 @@ apu_last_mute:  .res 1
     pla
     plp
     rtl
+.endif
 .endmacro
 
 .macro APU_X n
@@ -128,11 +135,18 @@ slow:
 .endmacro
 
 .macro APU_W_SLOW n
+.ifdef SPC_DRIVER
+    php
+    phx
+    ldx #n
+    jmp snd_apu_req
+.else
     php
     sep #$20
     sta f:apu_val
     lda #n
     jmp apu_store
+.endif
 .endmacro
 
 rt_apu_w00: APU_W $00
@@ -846,3 +860,318 @@ SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
 .endproc
 .endif
 
+
+; --- the sound driver on the SPC700 (SPC_DRIVER; docs/snes-native.md 6) ------------
+; The driver runs in the sound program (tools/snes/sound_xlate.py); the 65816
+; sends it items, in the order the game makes them: 1 id (play_sound's
+; sound_start), 2 (stop_all_sounds), 3 id (bank 5's store to
+; sound_channel_id+4), 4 (clear_game_ram's clear of $07C0-$07FB), 5 reg value
+; (an APU store from outside the driver: init_apu), 6 game_paused (a run of
+; sound_frame: update_sound, update_sound_lagged, the runs owed). They go in
+; the packets' queue and wire protocol, at most 8 to a message, a message
+; ending at its run (the sound program applies the writes of each message as
+; one packet: one per run, as before). After each message the sound program
+; has sound_channel_id+4 and +5 on ports 2 and 3 (rt_snd_sync).
+.ifdef SPC_DRIVER
+.export rt_snd_start, rt_snd_stop, rt_snd_ch4, rt_snd_clear7, rt_snd_tick, rt_snd_sync, snd_items
+
+SND_ITEMS = 32
+
+.segment "BSS"
+snd_items:      .res 3 * SND_ITEMS  ; a ring: type, p1, p2
+snd_head:       .res 1
+snd_count:      .res 1
+snd_busy:       .res 1              ; 1 while snd_put appends (an NMI's rt_snd_tick waits)
+snd_late:       .res 1              ; a run the NMI left to snd_put, and its game_paused
+snd_late_p:     .res 1
+snd_t:          .res 1
+snd_wp:         .res 2
+
+.segment "CODE"
+
+; play_sound's sound_start: A = the id (X, Y and the flags kept)
+rt_snd_start:
+    php
+    phx
+    phy
+    sep #$30
+    tax
+    lda #1
+    bra snd_req
+; stop_all_sounds' sound_stop_all
+rt_snd_stop:
+    php
+    phx
+    phy
+    sep #$30
+    lda #2
+    bra snd_req
+; bank 5's sta sound_channel_id+4: A = the value
+rt_snd_ch4:
+    php
+    phx
+    phy
+    sep #$30
+    tax
+    lda #3
+    bra snd_req
+; clear_game_ram / clear_stage_ram: $07C0-$07FB cleared
+rt_snd_clear7:
+    php
+    phx
+    phy
+    sep #$30
+    lda #4
+snd_req:
+    .a8
+    .i8
+    pha
+    jsr snd_put
+    pla
+    ply
+    plx
+    plp
+    rtl
+
+; (APU_W) an APU store from outside the driver: A = the value, X = the register
+; (pushed: P, X)
+snd_apu_req:
+    phy
+    php
+    sep #$30
+    .a8
+    .i8
+    pha
+    tay
+    lda #5
+    jsr snd_put
+    pla
+    plp
+    ply
+    plx
+    plp
+    rtl
+
+; a run of sound_frame (the SNES build's sound_frames), with game_paused as now;
+; if the NMI came in snd_put, the item waits for it (snd_late)
+rt_snd_tick:
+    php
+    phx
+    phy
+    sep #$30
+    .a8
+    .i8
+    pha
+    lda a:$0045             ; game_paused (the low RAM mirror; DB is the game's)
+    tax
+    lda f:snd_busy
+    beq :+
+    txa
+    sta f:snd_late_p
+    lda #1
+    sta f:snd_late
+    bra @out
+:   lda #6
+    jsr snd_put
+    jsr snd_send
+@out:
+    pla
+    ply
+    plx
+    plp
+    rtl
+
+; appends the item A (type), X, Y (8 bits; DB any), then a run an NMI left
+; (snd_late); sends when the ring is half full
+.proc snd_put
+    .a8
+    .i8
+    pha
+    lda #1
+    sta f:snd_busy
+    lda f:snd_head
+    clc
+    adc f:snd_count
+    and #SND_ITEMS - 1
+    sta f:snd_t
+    asl
+    clc
+    adc f:snd_t
+    phx
+    tax                     ; X: 3 * the index
+    pla
+    sta f:snd_items + 1,x
+    tya
+    sta f:snd_items + 2,x
+    pla
+    sta f:snd_items,x
+    lda f:snd_count
+    inc a
+    sta f:snd_count
+    lda #0
+    sta f:snd_busy
+    lda f:snd_late
+    beq :+
+    lda #0
+    sta f:snd_late
+    lda f:snd_late_p
+    tax
+    lda #6
+    jsr snd_put
+    jsr snd_send
+:   lda f:snd_count
+    cmp #SND_ITEMS / 2
+    bcc :+
+    jsr snd_send
+:   rts
+.endproc
+
+; queues the ring's items as messages while the queue has room: at most 8
+; items to a message, a message ending at a run (not while snd_put or the
+; queue work is under way: the next call sends them)
+.proc snd_send
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    phb
+    sep #$20
+    .a8
+    .i16
+    lda #$80
+    pha
+    plb
+    lda snd_busy
+    ora apu_busy
+    beq @message
+    jmp @out
+@message:
+    lda snd_count
+    bne :+
+    jmp @out
+:   lda apu_queued
+    cmp #APU_QUEUE
+    bcc :+
+    jmp @out
+:   inc apu_busy
+    rep #$20
+    .a16
+    lda apu_head
+    and #$0007
+    asl
+    asl
+    asl
+    asl
+    asl
+    adc #.loword(apu_fifo)  ; (carry clear)
+    tay                     ; Y: the slot (its wire form from 1,y)
+    clc
+    adc #4
+    sta snd_wp              ; where the next item goes
+    sep #$20
+    .a8
+    lda #0
+    sta a:1,y               ; wire+0: the count; +1, +2: 0
+    sta a:2,y
+    sta a:3,y
+@item:
+    lda snd_head            ; X = 3 * the ring's head
+    asl
+    clc
+    adc snd_head
+    rep #$20
+    .a16
+    and #$00FF
+    tax
+    phy
+    ldy snd_wp
+    sep #$20
+    .a8
+    lda snd_items,x
+    sta a:0,y
+    sta snd_t
+    lda snd_items + 1,x
+    sta a:1,y
+    lda snd_items + 2,x
+    sta a:2,y
+    rep #$20
+    .a16
+    tya
+    clc
+    adc #3
+    sta snd_wp
+    sep #$20
+    .a8
+    ply
+    lda a:1,y
+    inc a
+    sta a:1,y
+    lda snd_head
+    inc a
+    and #SND_ITEMS - 1
+    sta snd_head
+    dec snd_count
+    lda snd_t
+    cmp #6
+    beq @end                ; a run ends the message
+    lda a:1,y
+    cmp #8
+    beq @end
+    lda snd_count
+    bne @item
+@end:
+    lda a:1,y               ; the length: 3 + 3 * the count
+    sta snd_t
+    asl
+    clc
+    adc snd_t
+    adc #3
+    sta a:0,y
+    lda apu_head
+    inc a
+    and #7
+    sta apu_head
+    inc apu_queued
+    jsr start_next          ; (before apu_busy is cleared: the NMI's rt_apu_pump
+    stz apu_busy            ; would start one too)
+    jmp @message
+@out:
+    rep #$30
+    plb
+    ply
+    plx
+    pla
+    plp
+    rts
+.endproc
+
+; the echo of the last message: sound_channel_id+4 and +5 into the game's RAM
+; ($0110, $0111) once every item so far has been played (bank 8's
+; area_clear_step_1 reads them): the ring sent, the queue empty, the sound
+; program ready. Every register and the flags kept
+rt_snd_sync:
+    php
+    rep #$30
+    pha
+    sep #$20
+    .a8
+@wait:
+    jsr snd_send
+    jsl rt_apu_poll
+    lda f:snd_count
+    ora f:apu_queued
+    ora f:apu_chunk
+    bne @wait
+    lda f:APUIO1
+    cmp #$52
+    bne @wait
+    lda f:APUIO2
+    sta a:$0110
+    lda f:APUIO3
+    sta a:$0111
+    rep #$30
+    pla
+    plp
+    rtl
+.endif

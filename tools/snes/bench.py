@@ -74,7 +74,11 @@ def verify_roms(tmp):
     prg = os.path.join(tmp, "program.nes")
     sfc = os.path.join(tmp, "verify.sfc")
     dbg = os.path.join(tmp, "program.dbg")
-    run(*disasm.program_ca65(o, ["VERIFY"]))
+    defines = ["VERIFY"]
+    opts = os.path.join(ROOT, "build", "snes", "options.txt")
+    if os.path.exists(opts) and "SPC_DRIVER=1" in open(opts).read().split():
+        defines.append("SPC_DRIVER")     # (the runtime of `make snes SPC_DRIVER=1`)
+    run(*disasm.program_ca65(o, defines))
     run("ld65", "-C", "snes/program.cfg", "--dbgfile", dbg, "-o", prg, o)
     run(sys.executable, "-m", "tools.snes.mkrom", "--prg", prg, "--views", "snes/views.txt",
         "--runtime", "build/snes/runtime.bin", "--layout", "build/snes/layout.json", "--sprites", dbg,

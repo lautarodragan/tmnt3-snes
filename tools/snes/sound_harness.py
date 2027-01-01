@@ -35,13 +35,9 @@ HARNESS_BANKS = {0x1B: 0xC000, 0x1C: 0xE000, 0x1D: 0x2000, 0x0F: 0x4000}
 ORG = 0x6000
 
 
-def nes_labels(lbl):
-    out = {}
-    for line in open(lbl):
-        p = line.split()
-        if len(p) >= 3 and p[0] == "al":
-            out.setdefault(p[2].lstrip("."), int(p[1], 16))
-    return out
+def nes_labels(lbl=None):
+    """Bank $1A's labels: their NES addresses."""
+    return sound_xlate.data_labels(lbl)
 
 
 def record(play_name, frames, lbl, rom=None):
@@ -212,7 +208,7 @@ def main(argv):
     ap.add_argument("arg")
     ap.add_argument("--frames", type=int, default=6000)
     ap.add_argument("--out")
-    ap.add_argument("--lbl", default=os.path.join(disasm.BUILD, "program.lbl"))
+    ap.add_argument("--lbl", help="an ld65 -Ln file for bank $1A's labels (default: the NES build's)")
     ap.add_argument("--scratch", default=os.path.join(disasm.BUILD, "sound_harness.s"))
     ap.add_argument("--rom-layout", action="store_true",
                     help="compare: the driver build's sound program (apu_build.build_driver) as the ROM has it")

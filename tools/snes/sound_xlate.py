@@ -132,16 +132,27 @@ def label_banks():
     return out
 
 
-def data_labels(path):
-    """The NES addresses of bank $1A's labels (ld65 -Ln of the program)."""
-    out = {}
-    for line in open(path):
-        p = line.split()
-        if len(p) >= 3 and p[0] == "al" and not p[2].startswith(".@"):
-            a = int(p[1], 16)
-            if 0xA000 <= a <= 0xBFFF:
-                out[p[2].lstrip(".")] = a
-    return out
+_LABELS = {}
+
+
+def data_labels(path=None):
+    """The NES addresses of bank $1A's labels: from the NES build's debug
+    information (tools/snes/nesdbg.py), or an ld65 -Ln file."""
+    if path:
+        out = {}
+        for line in open(path):
+            p = line.split()
+            if len(p) >= 3 and p[0] == "al" and not p[2].startswith(".@"):
+                a = int(p[1], 16)
+                if 0xA000 <= a <= 0xBFFF:
+                    out[p[2].lstrip(".")] = a
+        return out
+    if not _LABELS:
+        from tools.snes import nesdbg
+        for name, off in nesdbg.load().symbols.items():
+            if off >> 13 == 0x1A:
+                _LABELS[name] = 0xA000 + (off & 0x1FFF)
+    return dict(_LABELS)
 
 
 def read_source(defines):
@@ -177,7 +188,7 @@ def read_source(defines):
 
 
 class Translator:
-    def __init__(self, lbl, defines=()):
+    def __init__(self, lbl=None, defines=()):
         self.sym = symbols()
         self.banks = label_banks()
         self.data = data_labels(lbl)
@@ -573,8 +584,7 @@ snd_wx{n}:
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--lbl", default=os.path.join(disasm.BUILD, "program.lbl"),
-                    help="ld65 -Ln of the program (bank $1A's data labels)")
+    ap.add_argument("--lbl", help="an ld65 -Ln file for bank $1A's labels (default: the NES build's)")
     ap.add_argument("--define", action="append", default=[], help="a .ifdef symbol (VERIFY)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)

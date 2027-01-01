@@ -76,6 +76,16 @@
 +    .res 113 - (* - flush_ppu_queue), $FF    ; (the NES size: the code after stays where it is)
  ; attract demo: the next demo's area and p1_turtle (from demo_number, which
  ; cycles through 8), 1 player, demo_active = 1.
+@@ clear_stage_ram @@
+     ldx #$58
+ loc_1E8260:
++.ifdef SPC_DRIVER
++    jsr hw_snd_clear7           ; (the SPC700 driver build: the driver's $07C0-$07FB
++.else                           ; cleared, a request; then A = 0, bank_1F.asm)
+     lda #$00
++.endif
+ @loop:
+     sta zp_00,x
 @@ far_load_area_map @@
  ; get_bg_collision with map_bank mapped
  far_get_bg_collision:
@@ -155,6 +165,26 @@
 -    jsr sound_frame
 +    jsr sound_frames
      ldx zp_F0
+     ldy #$47
+@@ play_sound @@
+     mmc3_bank_sta MMC3_BANK_DATA
+     pla
++.ifdef SPC_DRIVER
++    jsr hw_snd_start            ; (the SPC700 driver build: a request, bank_1F.asm)
++.else
+     jsr sound_start
++.endif
+     ldy #$47
+     sty bank_select_copy
+@@ stop_all_sounds @@
+     mmc3_bank_sty MMC3_BANK_SELECT
+     mmc3_bank_sta MMC3_BANK_DATA
++.ifdef SPC_DRIVER
++    jsr hw_snd_stop             ; (the SPC700 driver build: a request, bank_1F.asm)
++.else
+     jsr sound_stop_all
++.endif
+     lda zp_F0
      ldy #$47
 @@ draw_vram_screen @@
      lda vram_screen_banks,y

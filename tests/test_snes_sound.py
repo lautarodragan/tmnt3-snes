@@ -118,8 +118,15 @@ def test_driver_runs_per_vblank_match_the_nes(rom, core):
     if not os.path.exists(sfc):
         pytest.skip("no SNES build (make snes)")
     frames = 4000
-    rows = sound_ticks.compare(sound_ticks.record_nes(frames, rom, story=True),
-                               sound_ticks.record_snes(frames, sfc, story=True))
+    lbl = os.path.join(ROOT, "build", "tmnt3-snes.lbl")
+    if os.path.exists(lbl) and ".snd_items" in open(lbl).read():
+        # the SPC700 driver build (SPC_DRIVER=1): the runs the 65816 sends,
+        # against the NES's runs and play_sound's starts
+        rows = sound_ticks.compare(sound_ticks.record_nes_driver(frames, rom, story=True),
+                                   sound_ticks.record_snes(frames, sfc, story=True, driver=True))
+    else:
+        rows = sound_ticks.compare(sound_ticks.record_nes(frames, rom, story=True),
+                                   sound_ticks.record_snes(frames, sfc, story=True))
     story = next(i for i, r in enumerate(rows) if r[0] == STORY_SOUND)
     assert story > 40 and len(rows) - story > 20
     intro = [r[4] - r[3] for r in rows[:story]]

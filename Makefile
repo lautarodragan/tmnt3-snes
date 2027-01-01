@@ -63,6 +63,20 @@ build/snes/src/main.asm: $(d_src) $(patches) $(includes) tools/snes/patch_src.py
 SNES_CA65FLAGS := --cpu 65816 -I snes --bin-include-dir build/snes
 PROGRAM_CA65FLAGS := -g -I build/snes/src -I snes/include -I build/snes -I snes --bin-include-dir $(D)/assets
 
+# SPC_DRIVER=1: the sound driver (bank 26) on the SPC700, the 65816 sending it
+# requests and runs (docs/snes-native.md 6): an assemble-time option, off by
+# default. build/snes/options.txt keeps the options of the last build, so
+# that changing one rebuilds what it changes.
+SPC_DRIVER ?= 0
+ifeq ($(SPC_DRIVER),1)
+RT_FLAGS += -D SPC_DRIVER
+PROGRAM_CA65FLAGS += -D SPC_DRIVER
+APU_FLAGS := --driver
+endif
+
+build/snes/options.txt: FORCE | build/snes
+	@echo "SPC_DRIVER=$(SPC_DRIVER)" | cmp -s - $@ || echo "SPC_DRIVER=$(SPC_DRIVER)" > $@
+
 # build/tmnt3-snes.sfc: HiROM FastROM. The runtime (snes/*.asm, linked by
 # snes/snes.cfg) plus the views of snes/views.txt, laid out by
 # tools/snes/mkrom.py from the NES-shaped program.
@@ -84,7 +98,7 @@ rt_src     := $(wildcard snes/runtime/*.asm snes/runtime/*.inc)
 build/snes/layout.inc: $(nes_rom) build/snes/apu.bin snes/runtime/nes_palette.txt tools/snes/layout.py | build/snes
 	$(PYTHON) -m tools.snes.layout --nes $(nes_rom) --apu build/snes/apu.bin
 
-build/snes/rt_%.o: snes/runtime/%.asm $(rt_src) snes/snes.inc build/snes/layout.inc build/snes/view_table.bin build/snes/src/main.asm | build/snes
+build/snes/rt_%.o: snes/runtime/%.asm $(rt_src) snes/snes.inc build/snes/layout.inc build/snes/view_table.bin build/snes/src/main.asm build/snes/options.txt | build/snes
 	$(CA65) $(SNES_CA65FLAGS) $(RT_FLAGS) -I snes/runtime -I build/snes -I build/snes/src -o $@ $<
 
 # The build id (snes/runtime/build_id.asm, docs/snes-native.md): this
@@ -107,7 +121,7 @@ build/snes/runtime.bin: build/snes/runtime.o $(rt_objs) snes/snes.cfg
 build/snes/rt_symbols.inc: build/snes/runtime.bin
 	sed -n 's/^al \([0-9A-F]*\) \.\(rt_[A-Za-z0-9_]*\)$$/\2 = $$\1/p' build/tmnt3-snes.lbl > $@
 
-build/snes/program.o: build/snes/src/main.asm $(includes) $(d_assets) build/snes/rt_symbols.inc snes/irq_sites.inc | build/snes
+build/snes/program.o: build/snes/src/main.asm $(includes) $(d_assets) build/snes/rt_symbols.inc snes/irq_sites.inc build/snes/options.txt | build/snes
 	$(CA65) $(PROGRAM_CA65FLAGS) -o $@ build/snes/src/main.asm
 
 build/snes/program.nes: build/snes/program.o snes/program.cfg
@@ -145,8 +159,8 @@ disasm-check:
 # and compares the audio (out/sound/stage2_{nes,snes}.wav, report on stdout).
 snes-sound: build/snes/apu.bin
 
-build/snes/apu.bin: $(nes_rom) snes/sound/apu.s $(D)/cdl/tmnt3.cdl tools/snes/apu_build.py tools/snes/brr.py tools/snes/spcasm.py | build/snes
-	$(PYTHON) -m tools.snes.apu_build --nes $(nes_rom) --out $@
+build/snes/apu.bin: $(nes_rom) snes/sound/apu.s $(D)/cdl/tmnt3.cdl tools/snes/apu_build.py tools/snes/brr.py tools/snes/spcasm.py tools/snes/sound_xlate.py build/snes/options.txt | build/snes
+	$(PYTHON) -m tools.snes.apu_build --nes $(nes_rom) --out $@ $(APU_FLAGS)
 
 snes-sound-test: $(nes_rom)
 	$(PYTHON) -m tools.snes.apu_log stage2 --frames 6000

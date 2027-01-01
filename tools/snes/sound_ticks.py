@@ -62,6 +62,70 @@ def _snes_watch(sfc, core=None):
     return c, take
 
 
+def _nes_driver_watch(rom):
+    """The NES for a comparison with the SPC700 driver build: a run is
+    sound_frame's read of game_paused, a start a write of sound_new_id
+    outside a run (play_sound's; the driver's own, a drum's effect, are the
+    sound program's on the SNES)."""
+    from tools.emu import retro
+    from tools.emu.rom import rom_path
+    from tools.snes import sound_xlate
+    sf = sound_xlate.data_labels()["sound_frame"]
+    c = retro.Console(rom_path(rom))
+    c.watch(SOUND_NEW_ID, 1)
+    c.watch(0x2A, 1)
+    c.watch(0xE9, 1)
+    c.watch_reads(0x45, 1)
+    st = [False]
+
+    def take():
+        out = []
+        for pc, loc, a, v, f, dummy, is_read in c.watch_log(reads=True):
+            b = None if loc & 0x01000000 else (loc & 0xFFFFFF) >> 13
+            if is_read:
+                if a == 0x45 and pc == sf:
+                    st[0] = True
+                    out.append((1, SOUND_CHANNEL, 0))
+            elif a in (0x2A, 0xE9) and b == 0x1E:
+                st[0] = False
+            elif a == SOUND_NEW_ID and not st[0] and not dummy:
+                out.append((0, SOUND_NEW_ID, v))
+        return out
+    return c, take
+
+
+def _snes_driver_watch(sfc, core=None):
+    """The SPC700 driver build: the items the 65816 sends (snes/runtime/
+    apu.asm snd_items: a write of the type 6 is a run, of the type 1 a start
+    of the id written just before it)."""
+    from tools.snes import emu as snes
+    lbl = os.path.join(os.path.dirname(os.path.abspath(sfc)), "tmnt3-snes.lbl")
+    items = next(int(l.split()[1], 16) for l in open(lbl) if l.split()[2:3] == [".snd_items"])
+    c = snes.Console(sfc, core=core)
+    L = c.lib
+    L.retro_cdl_watch.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
+    L.retro_cdl_watch_log.restype = ctypes.c_size_t
+    L.retro_cdl_watch_log.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    L.retro_cdl_watch(items & 0xFFFF, 96, 1)
+    last = {}
+
+    def take():
+        n = L.retro_cdl_watch_log(None, 0)
+        buf = (ctypes.c_uint32 * (4 * n))()
+        L.retro_cdl_watch_log(buf, n)
+        L.retro_cdl_watch_clear()
+        out = []
+        for i in range(n):
+            a, v = (buf[4 * i + 1] & 0x1FFFF) - (items & 0xFFFF), buf[4 * i + 2] & 0xFF
+            last[a] = v
+            if a % 3 == 0 and v == 6:
+                out.append((1, SOUND_CHANNEL, 0))
+            elif a % 3 == 0 and v == 1:
+                out.append((0, SOUND_NEW_ID, last.get(a + 1, 0)))
+        return out
+    return c, take
+
+
 def _record(c, take, frames, story):
     """Per emulated frame from power-on: [(pc, address, value)] of the
     writes to sound_channel and sound_new_id. story: at the title menu,
@@ -93,9 +157,16 @@ def record_nes(frames, rom=None, story=False):
     return _record(*_nes_watch(rom), frames, story)
 
 
-def record_snes(frames, sfc, core=None, story=False):
-    """The same on the SNES build (snes9x's WRAM write watch)."""
-    return _record(*_snes_watch(sfc, core), frames, story)
+def record_snes(frames, sfc, core=None, story=False, driver=False):
+    """The same on the SNES build (snes9x's WRAM write watch); driver: the
+    SPC700 driver build (SPC_DRIVER=1), its runs and starts from the items
+    the 65816 sends."""
+    return _record(*(_snes_driver_watch if driver else _snes_watch)(sfc, core), frames, story)
+
+
+def record_nes_driver(frames, rom=None, story=False):
+    """The NES's runs and play_sound's starts, for the driver build."""
+    return _record(*_nes_driver_watch(rom), frames, story)
 
 
 def runs(log):
@@ -132,9 +203,14 @@ def main(argv):
     ap.add_argument("--frames", type=int, default=2400)
     ap.add_argument("--sfc", default=os.path.join(ROOT, "build", "tmnt3-snes.sfc"))
     ap.add_argument("--story", action="store_true", help="start a new game: the story before stage 1")
+    ap.add_argument("--driver", action="store_true", help="the SPC700 driver build (SPC_DRIVER=1)")
     args = ap.parse_args(argv)
-    rows = compare(record_nes(args.frames, story=args.story),
-                   record_snes(args.frames, args.sfc, story=args.story))
+    if args.driver:
+        rows = compare(record_nes_driver(args.frames, story=args.story),
+                       record_snes(args.frames, args.sfc, story=args.story, driver=True))
+    else:
+        rows = compare(record_nes(args.frames, story=args.story),
+                       record_snes(args.frames, args.sfc, story=args.story))
     print("sound  NES frame  SNES frame  lost: NES  SNES  difference")
     for i, fn, fs, ln, ls in rows:
         print("  $%02X  %9d  %10d  %9d  %4d  %+d" % (i, fn, fs, ln, ls, ls - ln))

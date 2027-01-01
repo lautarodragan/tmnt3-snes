@@ -1,0 +1,15 @@
+# The SNES build's changes to src/bank_05.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ dirtbag_cart_start @@
+     lda #$00
+ ; (not executed in the CDL traces)
++.ifdef SPC_DRIVER
++    jsr hw_snd_ch4              ; (the SPC700 driver build: also a request, bank_1F.asm)
++.else
+     sta sound_channel_id+4
++.endif
+ ; (not executed in the CDL traces)
+     sta obj_flags+2,x

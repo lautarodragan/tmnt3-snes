@@ -262,11 +262,10 @@ def main(argv):
     ap.add_argument("--nes", default=disasm.NES_ROM)
     ap.add_argument("--cdl", default=disasm.CDL)
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "snes", "apu.bin"))
-    ap.add_argument("--driver", metavar="LBL",
-                    help="the SPC700 driver build (the program's ld65 -Ln for bank $1A's labels)")
+    ap.add_argument("--driver", action="store_true", help="the SPC700 driver build (SPC_DRIVER=1)")
     args = ap.parse_args(argv)
     if args.driver:
-        image, info = build_driver(args.nes, args.cdl, args.driver)
+        image, info = build_driver(args.nes, args.cdl)
         print("driver build: code $%04X-$%04X, banks %s, halved DMC %s" % (
             info["driver"][0], info["driver"][1],
             " ".join("$%02X@$%04X" % (b, a) for b, a in sorted(info["places"].items())),
@@ -304,13 +303,14 @@ DP_TICK = 0x8A          # snd_nreq, snd_rp, snd_p1, snd_p2, lk_hi
 IPL = 0xFFC0
 
 TICK = """
-; --- the SPC700 driver's tick (tools/snes/apu_build.py, build_driver) -------------
-; The wire form: wire+0 the number of requests (bits 0-3; bit 7: no run, the
-; requests only), wire+1 game_paused, wire+2 0, then 3 bytes a request: 1 id
+; --- the SPC700 driver's messages (tools/snes/apu_build.py, build_driver) ----------
+; The wire form: wire+0 the number of items (1-8), wire+1, +2 0, then 3 bytes
+; an item, in the game's order (snes/runtime/apu.asm, SPC_DRIVER): 1 id
 ; (sound_start), 2 (sound_stop_all), 3 id (sound_channel_id+4 := id), 4 (clear
 ; $07C0-$07FB: clear_game_ram), 5 reg value (an APU store from outside the
-; driver). Then sound_frame: its stores go to pkt and its written bits, which
-; the packet's apply below (tick_apply) plays.
+; driver), 6 game_paused (a run of sound_frame). The stores go to pkt and its
+; written bits, which the packet's apply (tick_apply) then plays: one apply a
+; message, a message ending at its run.
 snd_nreq = {t0}
 snd_rp = {t1}
 snd_p1 = {t2}
@@ -332,8 +332,6 @@ tick:
 	mov MASK1, #0
 	mov MASK2, #0
 	mov DMCCMD, #0
-	mov a, wire+1
-	mov snd_paused, a
 	mov a, wire+0
 	and a, #$0F
 	mov snd_nreq, a
@@ -341,7 +339,7 @@ tick:
 tick_next:
 	mov a, snd_nreq
 	bne tick_req
-	jmp !tick_run
+	ret
 tick_req:
 	dec snd_nreq
 	mov x, snd_rp
@@ -356,6 +354,13 @@ tick_req:
 	adc a, #3
 	mov snd_rp, a
 	pop a
+	cmp a, #6
+	bne tick_not_run
+	mov a, snd_p1
+	mov snd_paused, a
+	call !sound_frame
+	jmp !tick_next
+tick_not_run:
 	cmp a, #1
 	bne tick_not_start
 	mov a, snd_p1
@@ -397,11 +402,7 @@ tick_reg:
 	call !snd_wx0
 tick_skip:
 	jmp !tick_next
-tick_run:
-	bbs wire+0.7, tick_norun
-	call !sound_frame
-tick_norun:
-	ret
+tick_end:
 """
 
 
@@ -440,7 +441,7 @@ def _driver_apu_text(thresholds):
     return s
 
 
-def build_driver(nes_path, cdl_path, lbl):
+def build_driver(nes_path, cdl_path, lbl=None):
     """(image, info) of the driver build's sound program."""
     from tools.emu.cdl import Cdl
     from tools.snes import nesdbg, sound_xlate
@@ -507,9 +508,9 @@ def build_driver(nes_path, cdl_path, lbl):
         if page > (lo >> 8):
             raise SystemExit("the driver's data: banks $1D and $0F reach $%04X, past bank $1A's "
                              "data at $%04X" % (page << 8, lo))
-    if labels["end_of_code"] > TABLES:
-        raise SystemExit("apu.s and the tick reach $%04X, past $%04X" % (labels["end_of_code"], TABLES))
-    img[LOAD:labels["end_of_code"]] = code[:labels["end_of_code"] - LOAD]
+    if labels["tick_end"] > TABLES:
+        raise SystemExit("apu.s and the tick reach $%04X, past $%04X" % (labels["tick_end"], TABLES))
+    img[LOAD:labels["tick_end"]] = code[:labels["tick_end"] - LOAD]
     img[samples_end:drv_end] = code[samples_end - LOAD:]
     for b, a in places.items():
         first = _first_data(prg, b) & 0xFF00
@@ -545,7 +546,7 @@ def build_driver(nes_path, cdl_path, lbl):
     for i, (a, b, n) in enumerate(dmc_tab):
         img[TABLES + 0x60 + 3 * i:TABLES + 0x63 + 3 * i] = bytes([a, b, n | (0x80 if n in halved else 0)])
     return bytes(img[LOAD:end]), {
-        "code_end": labels["end_of_code"], "end": end, "samples_end": samples_end,
+        "code_end": labels["tick_end"], "end": end, "samples_end": samples_end,
         "driver": (samples_end, drv_end), "places": places, "delta": delta,
         "dmc": dmc_tab, "dmc_samples": len(dmc_src), "halved": sorted(halved), "labels": labels}
 

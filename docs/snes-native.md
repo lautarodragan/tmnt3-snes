@@ -206,9 +206,10 @@ what goes away is the switching cost. The sound driver's partial switches
 
 ## 6. Sound
 
-Unchanged: the driver runs on the 65816 and the SPC700 player gets one
+By default the driver runs on the 65816 and the SPC700 player gets one
 packet per run of the driver, sent a chunk at a time while the frame goes
-on (no waiting on the SPC; 9.1, "Sound driver runs").
+on (no waiting on the SPC; 9.1, "Sound driver runs"). The driver on the
+SPC700 is built with `make SPC_DRIVER=1` (below, "Status (SP)").
 
 **Backlog milestone: the sound driver on the SPC700.** Port the game's 6502
 sound driver (bank 26, `sound_frame` and `sound_start`, shared with
@@ -381,13 +382,56 @@ standalone test.**
   and scale_by_timer's loops, up to 256 adds: the SPC700's MUL would cut
   them), of about 17000 a frame; the packet's apply (apu.s) adds a few
   hundred.
-* Left, in order: the ARAM decision (above); the tick protocol in apu.s
-  (the requests and game_paused in, sound_frame, the apply; the channel 4
-  and 5 ids out); the 65816 side (play_sound, stop_all_sounds, bank 5's and
-  bank 30's stores as requests; sound_frames a tick; bank 8's reads of the
-  ids from the echo of the last run and the requests since; init_apu's
-  stores as requests), behind an assemble-time option; then the in-game
-  gates and the measurement.
+* **The driver build** (`make SPC_DRIVER=1`: an assemble-time option, off
+  by default; build/snes/options.txt rebuilds what it changes). The 65816
+  sends *items* in the game's order (snes/runtime/apu.asm, SPC_DRIVER): 1
+  id (play_sound's sound_start), 2 (stop_all_sounds), 3 id (bank 5's store
+  to sound_channel_id+4), 4 (clear_game_ram / clear_stage_ram), 5 reg value
+  (init_apu's stores), 6 game_paused (a run: sound_frames, from
+  update_sound, update_sound_lagged and the runs owed, exactly where
+  sound_frame ran: sound_call_busy, rt_sound_owed and rt_nmi_lost as
+  before). They wait in a ring of 32 and go in the packets' queue and wire
+  protocol (3 bytes a transfer), at most 8 to a message, a message ending at
+  its run; a run that comes in the NMI while the game's thread appends an
+  item is appended after it (snd_late). The sound program (apu_build.py
+  build_driver: apu.s with the tick, TICK) runs each message's items, then
+  the packet's apply on what the driver wrote (one apply a run, as one
+  packet a run before), then puts sound_channel_id+4 and +5 on ports 2 and
+  3. Bank 8's area_clear_step_1 reads them through hw_snd_sync_ids
+  (rt_snd_sync: every item sent and played, then the two bytes into the
+  game's RAM). The game's other code is unchanged (the hunks of banks 5, 8,
+  30 and 31 are `.ifdef SPC_DRIVER`: banks 5, 8 and 30 call veneers in bank
+  31, their sizes kept but for one byte of bank 30, its last free one).
+  Not emulated on the 65816: sound_frame's bank_select_copy = $46 and R6
+  (the last channel's bank) after a run, which the game overwrites at its
+  next map (its data is never read through that map); the parity test
+  excludes the driver's RAM already (tools/snes/parity.py SOUND and the
+  stack page).
+* Results of the driver build: the runs per vblank
+  (tools/snes/sound_ticks.py `--driver`: the NES's runs and play_sound's
+  starts against the items the 65816 sends) the same as the NES's at every
+  one of the 236 sound starts of the intro and the story (the default
+  build: within 2); the audio against Mesen from power-on (scratch
+  SP/avsync.py, 1800 frames): per 2 s window the envelope correlation 0.30,
+  0.60, 0.61, 0.66, 0.72, 0.80, 0.87, 0.98 against the default build's 0.37,
+  0.63, 0.73, 0.55, 0.58, 0.67, 0.87, 0.98, the audio 10 ms earlier against
+  the picture than the default's (the apply comes when the SPC700 has run the
+  driver, not at the packet's end); the IPL upload of 64 KB instead of 37 KB
+  makes the boot 40 frames later (the picture's offset from Mesen 102 frames
+  instead of 62). Bench (lag-free, against AG's round): intro 53.4 to 53.6,
+  attract 57.1 to 57.0, stage 2 66.6 to 61.8, stage 2 2P 72.8 to 67.2,
+  stage 3 62.0 to 57.0, stage2_wave 73.6 to 70.5 (its lag 1.1% to 0.1%).
+  The waves gain 3 points, not the 6.5 the share measured (AF/sndshare.py's
+  share counted rt_apu_frame, the stores and the chunks' polls, of which
+  the messages' polls remain; not analysed further yet).
+* Not run on the driver build yet: the parity test (bench.verify_roms now
+  builds the VERIFY program with SPC_DRIVER when the last `make snes` had
+  it), introcmp, stagecmp, the drift test, bsnes, the full suite.
+* Left, in order: the ARAM decision (above, the owner's: the driver build
+  halves $BB's rate for now); the gates above on the driver build; the
+  boot (a faster loader for the driver's data after the IPL's upload of the
+  program, or the data uploaded while the intro runs); the waves' remaining
+  cost (the messages' polls); then the default.
 
 ## 7. The IRQ replay, handler by handler
 
@@ -732,6 +776,16 @@ in the called code must still return into the right view.
   the frame-start mask ORed with the splits' PPUMASK writes
   (`rt_split_masks`); the lines with rendering off are the HDMA tables'
   (TM). tests/test_snes_hud.py starts a redraw at stage 1's start.
+
+* **The sound driver on the SPC700** (SP, 2027-01; section 6, "Status
+  (SP)"): bank 26's code translated to SPC700 code (tools/snes/
+  sound_xlate.py), the same APU writes as the NES's in every run of stages
+  1-8 in the standalone test (tools/snes/sound_harness.py); in the game
+  behind `make SPC_DRIVER=1`, where the runs per vblank match the NES's at
+  every sound start of the intro and the story (sound_ticks.py `--driver`).
+  Not the default: the ARAM does not hold the driver's data and the sound
+  program's samples as they are (the driver build halves the rate of the
+  DMC sample $BB for now), and the gates have not all been run on it.
 
 ### 9.2 The frame budget (phase D)
 

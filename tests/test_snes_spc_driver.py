@@ -1,21 +1,15 @@
 """The sound driver on the SPC700 (docs/snes-native.md 6): the translation
 of bank 26's code (tools/snes/sound_xlate.py) and its standalone test
 against the NES driver (tools/snes/sound_harness.py)."""
-import os
-
 import pytest
 
 from tools.snes import disasm, sound_harness, sound_xlate
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LBL = os.path.join(ROOT, "build", "snes", "program.lbl")
 
 
 @pytest.fixture(scope="module")
 def lbl():
-    if not os.path.exists(LBL):
-        pytest.skip("no SNES build (make snes): build/snes/program.lbl")
-    return LBL
+    return None             # bank $1A's labels from the NES build (tools/snes/nesdbg.py)
 
 
 def test_translation_assembles(lbl, tmp_path):
