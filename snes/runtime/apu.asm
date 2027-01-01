@@ -884,6 +884,7 @@ snd_count:      .res 1
 snd_busy:       .res 1              ; 1 while snd_put appends (an NMI's rt_snd_tick waits)
 snd_late:       .res 1              ; a run the NMI left to snd_put, and its game_paused
 snd_late_p:     .res 1
+snd_paused_last: .res 1             ; sound_paused_last as the sound program has it
 snd_t:          .res 1
 snd_wp:         .res 2
 
@@ -953,7 +954,11 @@ snd_apu_req:
     rtl
 
 ; a run of sound_frame (the SNES build's sound_frames), with game_paused as now;
-; if the NMI came in snd_put, the item waits for it (snd_late)
+; if the NMI came in snd_put, the item waits for it (snd_late). Returns X and
+; the carry as sound_frame leaves them (the game's code after update_sound
+; runs with them): X = 6 and C = 1 from its channel loop, X kept where it
+; silences the APU for a pause that starts (game_paused not 0 and not what
+; the last run had: sound_paused_last, followed here)
 rt_snd_tick:
     php
     phx
@@ -962,7 +967,19 @@ rt_snd_tick:
     .a8
     .i8
     pha
+    lda 4,s
+    ora #$01                ; (C = 1: sound_frame's cpx #$06, or its cmp #$00)
+    sta 4,s
     lda a:$0045             ; game_paused (the low RAM mirror; DB is the game's)
+    cmp f:snd_paused_last
+    beq @loop               ; (the same: the channel loop, X = 6)
+    sta f:snd_paused_last
+    cmp #0
+    bne :+                  ; (a pause starts: silence_apu, X kept)
+@loop:
+    lda #6
+    sta 3,s
+:   lda a:$0045
     tax
     lda f:snd_busy
     beq :+

@@ -424,11 +424,28 @@ standalone test.**
   The waves gain 3 points, not the 6.5 the share measured (AF/sndshare.py's
   share counted rt_apu_frame, the stores and the chunks' polls, of which
   the messages' polls remain; not analysed further yet).
-* Not run on the driver build yet: the parity test (bench.verify_roms now
-  builds the VERIFY program with SPC_DRIVER when the last `make snes` had
-  it), introcmp, stagecmp, the drift test, bsnes, the full suite.
+* **The parity test on the driver build** (`SNES_PARITY=1`, bench.verify_roms
+  now builds the VERIFY program with SPC_DRIVER when the last `make snes`
+  had it; the driver's RAM was already excluded): the game reads the
+  registers sound_frame leaves after update_sound. X first: 6 from the
+  channel loop, or kept where a pause starts (silence_apu); rt_snd_tick now
+  returns that (with sound_paused_last followed on the 65816), which took
+  out zp_F1 (stop_all_sounds keeps the caller's X there: 329 frames from
+  power-on) and the stage events' zero-page and object differences. Left
+  (4 of the 5 tests fail): $0008 (from logic frame 259 on, a few frames at
+  a time, NES $6F against $70), $000A, one frame of $0000 and of $00E9, at
+  the stages' events (1606, 1680 ...): most likely Y, which sound_frame
+  leaves as the last active channel's update left it and the 65816 side
+  cannot know without waiting for the sound program's run. Next: find the
+  reader of that Y (the first instruction after update_sound that reads Y
+  before writing it) and either give it the value (the sound program
+  echoes the run's A and Y; the reader waits like rt_snd_sync) or show the
+  difference harmless; until then the driver build is not parity-clean.
+* Not run on the driver build yet: introcmp, stagecmp, the drift test,
+  bsnes, the full suite.
 * Left, in order: the ARAM decision (above, the owner's: the driver build
-  halves $BB's rate for now); the gates above on the driver build; the
+  halves $BB's rate for now); sound_frame's Y for the game (parity, above);
+  the gates above on the driver build; the
   boot (a faster loader for the driver's data after the IPL's upload of the
   program, or the data uploaded while the intro runs); the waves' remaining
   cost (the messages' polls); then the default.
