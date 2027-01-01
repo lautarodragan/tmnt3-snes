@@ -79,7 +79,8 @@ def test_rom_tag(sfc):
 
 
 def test_wram_tag_through_a_play(sfc):
-    from tools.emu import plays, snes, sync
+    from tools.emu import plays
+    from tools.snes import emu as snes, sync
     if not os.path.exists(snes.SNES9X):
         pytest.skip("no snes9x core (make snes-cores)")
     tag = sfc[build_id.ROM_OFFSET:build_id.ROM_OFFSET + build_id.SIZE]

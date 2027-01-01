@@ -22,7 +22,7 @@ import os
 
 import pytest
 
-from tools.emu import snes
+from tools.snes import emu as snes
 
 PLAYS = os.environ.get("SNES_DRIFT_PLAYS", "stage1 stage2 stage2_2p stage2_wave stage3 stage3_2p stage4 stage5 stage6 stage7").split()
 FRAMES = 1500

@@ -1,5 +1,12 @@
 # A native SNES presentation layer: inventory and design
 
+> **Paths since the split (2027-01).** The port now lives in tmnt3-snes
+> and builds from a checkout of tmnt3-disassembly (README). `src/...` below is
+> the disassembly's source; what this text calls an `.ifdef SNES` block or
+> "the SNES build of `src/`" is now a hunk of `snes/patches/` (applied by
+> `tools/snes/patch_src.py`), and the SNES half of `src/hw.inc` and
+> `src/hw_stubs.inc` are `snes/include/hw.inc` and `snes/include/hw_stubs.inc`.
+
 The SNES build so far runs the NES game code unchanged and translates the
 NES hardware at runtime (docs/snes-port.md): MMC3 views, a PPU model, the
 IRQ chain replayed into HDMA, OAM converted every frame. Stage 2 in 2
@@ -479,7 +486,7 @@ in the called code must still return into the right view.
   so enemies entered from the other side. The SNES build reads a copy of
   the NES's 8 bytes (`nmi_handler_nes_bytes`, bank 31). The CDL shows no
   other code read as data in the bytes the SNES build changes.
-* **The long parity test** (tools/parity.py; opt-in
+* **The long parity test** (tools/snes/parity.py; opt-in
   `SNES_PARITY=1 pytest tests/test_snes_parity.py`): lag-free NES against
   lag-free SNES, 2400 logic frames of play of stage 2 (1 and 2 players),
   stage 1 and stage 3. It looks for a constant offset per segment (cut at
@@ -2009,6 +2016,21 @@ in the called code must still return into the right view.
   bsnes against snes9x at lines 190-191, the right-edge scroll column as an
   assemble-time option.
 
+### 9.3 The split (2027-01)
+
+The port moved from tmnt3-disassembly (up to a765873) to its own
+repository, tmnt3-snes, with its history; the disassembly keeps no SNES
+code. Its 59 SNES conditionals (`.ifdef`/`.ifndef SNES`, and one
+`.elseif .defined(SNES)` in a VERIFY chain) in banks 0, 1, 12, 26, 30 and
+31, `main.asm` and `nes.inc` became the 45 label-anchored hunks of
+`snes/patches/`, and `hw.inc`'s SNES half `snes/include/hw.inc` (README:
+Patches). The first
+build from a hook-free disassembly was compared with a765873's
+(`tools/snes/romcmp.py`): the same 2 MB but for the build id at
+`$7FE0-$7FFF` (now this repository's commit) and the header checksum
+words (`$FFDC-$FFDF` of each of the 17 views' banks), which follow from
+it. So every gate passed at a765873 holds for it.
+
 ## 10. Build id
 
 Every SNES build carries the git commit it was built from, so a ROM or a
@@ -2018,9 +2040,15 @@ zero-filled field:
 
     TMNT3SNES:<sha>[+]
 
-`<sha>` is `git rev-parse --short=7 HEAD`, the same as in the ROM file
-names (`tmnt3-snes-<sha>.sfc`); `+` means the tree had uncommitted changes
-to tracked files; without git (no `.git`) the id is `unknown`.
+`<sha>` is `git rev-parse --short=7 HEAD` of **this repository,
+tmnt3-snes** (since the split from the disassembly; before it, of
+tmnt3-disassembly, where the port lived up to its commit a765873), the same
+as in the ROM file names (`tmnt3-snes-<sha>.sfc`); `+` means the tree had
+uncommitted changes to tracked files, or the disassembly checkout the build
+took its source from (`$TMNT3_DISASM`, `tools/snes/disasm.py`) was not the
+commit `disassembly.ref` pins, unchanged; without git (no `.git`) the id is
+`unknown`. A tmnt3-snes commit names the disassembly commit too: its
+`disassembly.ref`.
 
 * **ROM:** `$C0:7FE0-$7FFF` (file offset `$7FE0`), the end of RUNTIME
   (segment BUILDID, `snes/snes.cfg`, `$C0:7FC0-$7FFF`: the copy code, then

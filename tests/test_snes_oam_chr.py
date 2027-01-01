@@ -27,7 +27,8 @@ import os
 
 import pytest
 
-from tools.emu import plays, snes
+from tools.emu import plays
+from tools.snes import emu as snes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")

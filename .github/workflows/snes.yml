@@ -1,18 +1,23 @@
-# SNES port (docs/snes-port.md): build build/tmnt3-snes.sfc from src/ and
-# snes/ (no original ROM needed), build the two SNES cores (cached by the
-# hash of cores/), and run tests/test_snes.py: view set, ROM layout, the
-# start-up stub on snes9x and bsnes, the lag-free NES reference and the
-# sound program's standalone check (Mesen and snes9x on the NES build).
+# The SNES port (README): check out the disassembly at the commit
+# disassembly.ref pins (a shallow fetch of that one commit, next to this
+# checkout, where the Makefile looks by default), build
+# build/tmnt3-snes.sfc from it and snes/ (no original ROM needed), build the
+# SNES cores and the disassembly's Mesen core (cached), and run the tests:
+# view set, ROM layout, the start-up on snes9x and bsnes, the lag-free NES
+# reference, the sound program, the runtime against the NES, the story and
+# HUD splits, the OAM, the build id.
 # The ROMs it builds hold the game's code: they are never uploaded.
 name: snes
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 env:
   CC65_TAG: V2.19
+  DISASM_REPO: https://github.com/lautarodragan/tmnt3-disassembly
 
 jobs:
   snes:
@@ -26,6 +31,18 @@ jobs:
 
       - name: Python dependencies
         run: pip install -r requirements.txt
+
+      - name: The disassembly at disassembly.ref
+        run: |
+          ref=$(sed 's/#.*//' disassembly.ref | awk 'NF { print $1; exit }')
+          echo "disassembly.ref: $ref"
+          mkdir ../tmnt3-disassembly
+          cd ../tmnt3-disassembly
+          git init -q
+          git remote add origin "$DISASM_REPO"
+          git fetch -q --depth 1 origin "$ref"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
 
       - name: Cache cc65
         id: cache-cc65
@@ -45,7 +62,8 @@ jobs:
       - name: Build the NES ROM and the SNES ROM
         run: |
           export PATH="$HOME/cc65/bin:$PATH"
-          make compare
+          make disasm-check
+          make -C ../tmnt3-disassembly compare
           make snes
           make snes-check
 
@@ -62,21 +80,26 @@ jobs:
         if: steps.core-cache.outputs.cache-hit != 'true'
         run: make snes-cores
 
-      # Mesen, for the tests that play the NES build (build/tmnt3.nes, made
-      # above from src/: byte-identical, so tools/emu/rom.py accepts it):
-      # the lag-free reference and the sound program's standalone check.
+      # Mesen, the disassembly's core, for the tests that play the NES build
+      # (../tmnt3-disassembly/build/tmnt3.nes, made above from its src/:
+      # byte-identical, so its tools/emu/rom.py accepts it): the lag-free
+      # reference, the runtime test and the sound program's standalone check.
+      - name: The NES core's cache key
+        id: nes-core-key
+        run: echo "key=mesen-core-${{ runner.os }}-$(cat ../tmnt3-disassembly/cores/build.sh ../tmnt3-disassembly/cores/patches/mesen-* | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+
       - name: Cache the NES core
         id: nes-core-cache
         uses: actions/cache@v4
         with:
-          path: build/cores/mesen_libretro.so
-          key: mesen-core-${{ runner.os }}-${{ hashFiles('cores/build.sh', 'cores/patches/mesen-*') }}
+          path: ../tmnt3-disassembly/build/cores/mesen_libretro.so
+          key: ${{ steps.nes-core-key.outputs.key }}
 
       - name: Build the NES core
         if: steps.nes-core-cache.outputs.cache-hit != 'true'
-        run: cores/build.sh mesen
+        run: make nes-cores
 
       - name: SNES tests
         run: |
           export PATH="$HOME/cc65/bin:$PATH"
-          python3 -m pytest -ra tests/test_snes.py tests/test_snes_sound.py tests/test_snes_runtime.py tests/test_snes_story.py tests/test_snes_oam.py tests/test_snes_oam_chr.py tests/test_snes_hud.py
+          python3 -m pytest -ra tests/test_snes.py tests/test_snes_sound.py tests/test_snes_runtime.py tests/test_snes_story.py tests/test_snes_oam.py tests/test_snes_oam_chr.py tests/test_snes_hud.py tests/test_snes_build_id.py tests/test_patch_src.py

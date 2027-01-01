@@ -39,7 +39,10 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
-SRC = os.path.join(ROOT, "src")
+from tools.snes import disasm  # noqa: E402
+
+SRC = disasm.SRC                # the disassembly's src/ (tools/snes/disasm.py)
+STUBS = os.path.join(disasm.INCLUDE, "hw_stubs.inc")
 
 CLASSES = [
     ("ppu", ("PPUCTRL", "PPUMASK", "PPUSTATUS", "OAMADDR", "OAMDATA", "PPUSCROLL", "PPUADDR", "PPUDATA")),
@@ -146,10 +149,10 @@ def entry_name(site):
 
 def stubs_text(sites):
     names = sorted({n for n in map(entry_name, sites) if n and not n.startswith("mmc3_select")})
-    out = ["; hw_stubs.inc -- the SNES build's stubs of src/hw.inc (in bank 31, so in every",
+    out = ["; hw_stubs.inc -- the SNES build's stubs of snes/include/hw.inc (in bank 31, so in every",
            "; view): one per runtime entry point the game calls. Generated from the",
            "; sites (python3 -m tools.snes.hw_sites --stubs); included by bank_1F.asm",
-           "; under SNES.", ""]
+           "; (snes/patches/bank_1F.asm.patch).", ""]
     def kind(n):
         if n.startswith("ppu_read_"):
             return "HW_STUB_READ_Y" if n.endswith("_y") else "HW_STUB_READ"
@@ -244,11 +247,11 @@ def main(argv):
     ap.add_argument("--out")
     ap.add_argument("--watch", action="store_true")
     ap.add_argument("--rom")
-    ap.add_argument("--stubs", action="store_true", help="rewrite src/hw_stubs.inc")
+    ap.add_argument("--stubs", action="store_true", help="rewrite snes/include/hw_stubs.inc")
     args = ap.parse_args(argv)
     sites = scan()
     if args.stubs:
-        with open(os.path.join(SRC, "hw_stubs.inc"), "w") as f:
+        with open(STUBS, "w") as f:
             f.write(stubs_text(sites))
         return 0
     missed = None

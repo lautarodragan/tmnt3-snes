@@ -1,5 +1,12 @@
 # An SNES port of TMNT III: technical design
 
+> **Paths since the split (2027-01).** The port now lives in tmnt3-snes
+> and builds from a checkout of tmnt3-disassembly (README). `src/...` below is
+> the disassembly's source; what this text calls an `.ifdef SNES` block or
+> "the SNES build of `src/`" is now a hunk of `snes/patches/` (applied by
+> `tools/snes/patch_src.py`), and the SNES half of `src/hw.inc` and
+> `src/hw_stubs.inc` are `snes/include/hw.inc` and `snes/include/hw_stubs.inc`.
+
 The goal: the NES game, unchanged, running on a Super Nintendo, without its
 slowdown and without its sprite flicker. "Unchanged" means the same game
 logic executing the same way for the same inputs, the same graphics
@@ -650,6 +657,21 @@ SNES B and A → NES A (jump), Select, Start, D-pad.
 
 ## 4. In this repository
 
+### 4.0 Since the split
+
+The port left tmnt3-disassembly after its commit a765873 (README:
+History). The disassembly is now the NES game only, with no trace of the
+port: its `src/hw.inc` macros assemble to the NES instructions and nothing
+else, and the `.ifdef SNES` blocks described below (4.1, the notes in
+`docs/snes-native.md`) are hunks of `snes/patches/`, anchored at labels
+and checked against the disassembly's text (`tools/snes/patch_src.py`).
+The SNES `hw.inc` is `snes/include/hw.inc`, found ahead of the
+disassembly's because the patched copy of `src/` (`build/snes/src`) leaves
+the disassembly's out. `make` here builds the `.sfc`; the disassembly's
+`make` is its own NES build, which this build uses for the CHR and the
+samples. The rest of this section is the design as written before the
+split.
+
 ### 4.1 Build
 
 `make` stays as it is: `build/tmnt3.nes`, byte-identical, checked by
@@ -721,13 +743,13 @@ and bsnes as a second opinion for accuracy), wrapped behind the same
 The SNES build's RAM `$0000-$07FF` is the NES RAM, at the same addresses,
 so `tools/emu/game.py` works on both.
 
-Built in M0: `tools/emu/snes.py` (`snes.Console`, a `retro.Console` with
+Built in M0: `tools/snes/emu.py` (`snes.Console`, a `retro.Console` with
 WRAM, VRAM, CGRAM, OAM and 65816 registers, NES button names mapped as in
 3.8; VRAM/CGRAM/OAM/registers through `cores/patches/snes9x-mem.patch`),
 `tools/emu/sync.py` (logic-frame driving: `run_logic`, `press_logic`, a
 `start_game` that waits for the title by game state rather than a fixed
 emulated frame, `record`, and the machines `nes`, `nes-lagfree`, `snes`,
-`snes-bsnes`), `tools/compare.py` (RAM per logic frame of a play on two
+`snes-bsnes`), `tools/snes/compare.py` (RAM per logic frame of a play on two
 machines, first difference), `tests/test_snes.py` and the CI workflow
 `snes.yml`.
 
@@ -800,7 +822,7 @@ cycle profile of the SNES build gives the remaining margin per stage
 | M2 | **Sprites and splits.** OAM conversion, OBJ images and bank DMA, IRQ replay with the status bar split, input | stages 4-7 playable, pictures identical except the NES's dropped sprites **Runtime side of the splits built** (`snes/runtime/README.md`): HDMA tables for scroll, mirroring, CHR images, rendering bands from records of the mid-frame writes; the status bar, stage 2's water bands, the title's line wave and stage 3's bands pixel-exact against Mesen; left: running the handlers in the replay (`src/hw.inc`), input |
 | M3 | **Sound.** APU shadow and transfer, SPC700 2A03 program, BRR samples | music and effects of the attract mode and stages 1-8 indistinguishable by ear; shadow identical per frame **SPC700 side done** (standalone check against the NES audio, `snes/sound/README.md`); 65816 shadow, packet sender and upload built and tested (`snes/runtime/`); left: the `apu_*` macros in `src/hw.inc`, listening tests |
 | M4 | **All effects.** Stage 1 waves, stage 2 water, stages 3 and 8 bands, title menu band, cutscenes, ending, every handler of `tbl_irq_handlers` that runs | every play of `plays.py` runs to its end on the SNES; pictures identical per frame |
-| M5 | **Verified and lag-free.** `VERIFY` builds, lag-free NES reference, frame-by-frame comparison in CI, SNES lag and profile reports, flicker policy (3.5), hardware test (FXPak Pro), the 65816 audit list of 3.1 closed | RAM identical every logic frame for every play; zero lagged frames; README section on how to build and play Plumbing ready: the RNG mailboxes (`snes/runtime/verify.asm`), `sync.record(verify=True)`, `tools/compare.py --verify --report` |
+| M5 | **Verified and lag-free.** `VERIFY` builds, lag-free NES reference, frame-by-frame comparison in CI, SNES lag and profile reports, flicker policy (3.5), hardware test (FXPak Pro), the 65816 audit list of 3.1 closed | RAM identical every logic frame for every play; zero lagged frames; README section on how to build and play Plumbing ready: the RNG mailboxes (`snes/runtime/verify.asm`), `sync.record(verify=True)`, `tools/snes/compare.py --verify --report` |
 
 M3 can run in parallel with M1-M2 (the SPC700 program only needs the APU
 shadow); M0's CDL column can start at once.
@@ -860,3 +882,29 @@ for games with simpler mappers.
   `src/`, `tools/emu/`, `prototypes/snes/measure_hw.py`.
 * Hardware: nesdev wiki (2C02, MMC3, 2A03), the SNES development manual
   and fullsnes (PPU registers, HDMA, OBJ limits, timing).
+
+## Appendix: what an SNES port would gain (from the NES profile)
+
+(Moved from the disassembly's `docs/profile-stage2.md` at the split; the
+scenarios are `tools/profile.py`'s what-ifs there, run with `make profile`
+in the disassembly.)
+
+The 65816 runs this kind of 6502 code at about the same cycle counts, but
+with cycles of 6 master clocks (3.58 MHz: FastROM, I/O) or 8 (2.68 MHz:
+WRAM, SlowROM) against the NES's 1.79 MHz: about 1.4 times the NES's
+cycles per frame with SlowROM, about 1.7 times with FastROM (DRAM refresh
+taken off). The port would also lose work: the water's raster splits
+become HDMA (no IRQs: -2500 cycles a frame), the joypads are read by the
+hardware (-873). With 128 sprites and 32 per scanline (8 on the NES), the
+64-sprite limit and the sprite flicker go too; drawing more than 64
+sprites would cost about 106 cycles more per sprite, which the margin
+covers.
+
+| Scenario | 2P lag | 1P lag | demand p99, NES cycles |
+|---|---:|---:|---:|
+| CPU x1.4, no raster IRQs, no joypad loop | 3 frames (0.03%) | 1 frame | 24719 (2P) |
+| CPU x1.7, no raster IRQs, no joypad loop | 0 | 0 | 20357 (2P) |
+
+Even a SlowROM port with the NES code as it is would not lag on stage 2:
+the 99th percentile of the work drops to 83% of a frame in 2 players,
+68% with FastROM.

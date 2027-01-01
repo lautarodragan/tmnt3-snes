@@ -1,10 +1,16 @@
 """The build id of the SNES port (docs/snes-native.md, "Build id").
 
-`make snes` writes the build's git commit into the ROM and the runtime copies
-it to WRAM at start-up, so every savestate carries it:
+`make snes` writes the build's git commit (of this repository, tmnt3-snes)
+into the ROM and the runtime copies it to WRAM at start-up, so every
+savestate carries it:
 
     TMNT3SNES:<sha>[+]\\0     <sha>: git rev-parse --short=7 HEAD ("unknown"
-                             without git); "+": the tree had changes
+                             without git); "+": the tree had changes, or
+                             the disassembly checkout was not the commit
+                             of disassembly.ref unchanged (tools/snes/disasm.py)
+
+The commit names the disassembly too: disassembly.ref in it pins the one
+the build takes its source from.
 
     ROM   $C0:7FE0 (file offset $7FE0), 32 bytes, zero-filled
     WRAM  $7F:0000, the same 32 bytes
@@ -42,6 +48,16 @@ def git_id(root):
     if not re.fullmatch(r"[0-9a-f]{7}", sha):
         return "unknown"
     return sha + ("+" if dirty else "")
+
+
+def build_id(root):
+    """git_id(root), with "+" also when the disassembly checkout is not the
+    pinned commit unchanged (the ROM is then not the commit's build)."""
+    from tools.snes import disasm
+    sid = git_id(root)
+    if sid != "unknown" and not sid.endswith("+") and not disasm.matches_ref():
+        sid += "+"
+    return sid
 
 
 def tag_bytes(build_id):
@@ -112,7 +128,7 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.inc:
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        write_inc(args.inc, git_id(root))
+        write_inc(args.inc, build_id(root))
     status = 0
     for path in args.files:
         with open(path, "rb") as f:

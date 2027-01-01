@@ -49,7 +49,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
-from tools.emu import game, plays, sync  # noqa: E402
+from tools.emu import game, plays  # noqa: E402
+from tools.snes import sync
 
 SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
 
@@ -57,21 +58,23 @@ SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
 def verify_roms(tmp):
     """(NES ROM, SNES ROM) of the VERIFY build (-D VERIFY: the RNG from the
     harness's mailbox, tools/emu/sync.py), built into directory tmp from
-    src/ and the runtime of `make snes`."""
+    the disassembly's src/ (the SNES one: its patched copy, build/snes/src)
+    and the runtime of `make snes`."""
     import subprocess
+
+    from tools.snes import disasm
 
     def run(*cmd):
         subprocess.check_call(cmd, cwd=ROOT)
     o = os.path.join(tmp, "n.o")
     nes = os.path.join(tmp, "verify.nes")
-    run("ca65", "-I", "src", "--bin-include-dir", "assets", "-D", "VERIFY", "-o", o, "src/main.asm")
-    run("ld65", "-C", "src/tmnt3.cfg", "-o", nes, o)
+    run(*disasm.nes_ca65(o, ["VERIFY"], debug=False))
+    run("ld65", "-C", disasm.NES_CFG, "-o", nes, o)
     o = os.path.join(tmp, "s.o")
     prg = os.path.join(tmp, "program.nes")
     sfc = os.path.join(tmp, "verify.sfc")
     dbg = os.path.join(tmp, "program.dbg")
-    run("ca65", "-g", "-I", "src", "--bin-include-dir", "assets", "-D", "SNES", "-D", "VERIFY",
-        "-I", "build/snes", "-I", "snes", "-o", o, "src/main.asm")
+    run(*disasm.program_ca65(o, ["VERIFY"]))
     run("ld65", "-C", "snes/program.cfg", "--dbgfile", dbg, "-o", prg, o)
     run(sys.executable, "-m", "tools.snes.mkrom", "--prg", prg, "--views", "snes/views.txt",
         "--runtime", "build/snes/runtime.bin", "--layout", "build/snes/layout.json", "--sprites", dbg,
@@ -205,7 +208,8 @@ def main(argv):
                     help="the normal builds (the RNG, and so the plays, then depend on timing)")
     args = ap.parse_args(argv)
     import tempfile
-    from tools.emu import retro, snes
+    from tools.emu import retro
+    from tools.snes import emu as snes
     from tools.emu.rom import rom_path
     tmp = tempfile.mkdtemp()
     if args.no_verify:

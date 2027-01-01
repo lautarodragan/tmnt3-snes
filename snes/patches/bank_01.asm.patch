@@ -1,0 +1,48 @@
+# The SNES build's changes to src/bank_01.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ update_enemies @@
+     jsr sub_1E9796
+ @animate:
+-    jsr far_animate_enemies
+-    jsr scroll_enemies
+-    ldx #$07
++@loop_start:                    ; (the SNES build: the slots' loop from bank 31,
++    jmp snes_enemy_loop         ; bank_1F.asm; bank 1 runs one slot at a time)
++    .res 8 - (* - @loop_start), $EA    ; (the NES size)
+ loc_01D9B9:
+     lda enemy_invuln_timer,x
+@@ loc_01D9B9 @@
+     sta ram_076C
+     pla
+-    jsr dispatch_enemy
+-    lda enemy_type,x
+-    cmp #$80
+-    bcs @common
+-    cmp #$05
+-    bcc @common
+-    lda ram_076C
+-    beq @shadow
+-@common:
+-    jsr far_update_enemy_common
++@handlers:                      ; (the SNES build: the handler and update_enemy_common
++    jsr snes_enemy_handlers     ; under one map of banks 2/3, bank_1E.asm)
++    jmp @shadow
++    .res 22 - (* - @handlers), $EA    ; (the NES size)
+ @shadow:
+     jsr update_enemy_shadow
+@@ loc_01DA82 @@
+     sta enemy_flags,x
+ @next_enemy:
+-    dex
+-    bmi @return
+-    jmp loc_01D9B9
+-@return:
+-    rts
++@slot_end:                      ; (the SNES build: the slot's end, back to
++    rts                         ; snes_enemy_loop)
++    .res 7 - (* - @slot_end), $EA    ; (the NES size)
+ ; moves every active enemy against scroll_dx / scroll_dy (the camera moved), then hides or shows it by its high bytes
+ scroll_enemies:

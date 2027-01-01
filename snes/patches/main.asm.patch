@@ -1,0 +1,13 @@
+# The SNES build's changes to src/main.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ ^ @@
+ ; visible across banks. Layout: src/tmnt3.cfg (book: Cartridge).
+ 
+-.setcpu "6502"
++.setcpu "65816"                 ; the SNES build (make snes): the same code, native mode
++.include "rt_symbols.inc"       ; the runtime's entry points (generated: build/snes/)
+ 
+ .include "nes.inc"

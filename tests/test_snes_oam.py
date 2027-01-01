@@ -14,7 +14,8 @@ import os
 
 import pytest
 
-from tools.emu import plays, snes
+from tools.emu import plays
+from tools.snes import emu as snes
 
 SFC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "build", "tmnt3-snes.sfc")
 LBL = os.path.join(os.path.dirname(SFC), "tmnt3-snes.lbl")

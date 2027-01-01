@@ -18,7 +18,7 @@
 .smart
 
 .include "rt.inc"
-.include "../../src/ram.inc"
+.include "ram.inc"                 ; (the disassembly's src/ram.inc: -I build/snes/src)
 
 .export rt_enemy_pre, rt_enemy_post, rt_en_mapped
 

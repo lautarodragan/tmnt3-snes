@@ -1,0 +1,823 @@
+# The SNES build's changes to src/bank_1E.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ ppu_queue_increments @@
+ ; from ppu_queue_increments
+ flush_ppu_queue:
+-    ldy #$00
+-@entry:
+-    ldx ppu_queue,y
+-    beq @end
+-    lda ppu_ctrl_copy
+-    and #$7B
+-    ora ppu_queue_increments-1,x
+-    ppu_sta PPUCTRL
+-    iny
+-    lda ppu_queue+1,y
+-    ppu_sta PPUADDR
+-    lda ppu_queue,y
+-    ppu_sta PPUADDR
+-    iny
+-    iny
+-    cpx #$03
+-    bcc @string
+-    beq @counted
+-    bne @run
+-@end:
+-    lda #$00
++    php                         ; (the SNES build: the runtime writes the queue,
++    sei                         ; snes/runtime/ppu.asm; Y as the loop leaves it)
++    jsl rt_flush_queue
++    plp
++    ldx #$00
++    txa
+     sta ppu_queue
+     sta ppu_queue_end
+     rts
+-@write_string:
+-    ppu_sta PPUDATA
+-@string:
+-    lda ppu_queue,y
+-    iny
+-    cmp #$FF
+-    bne @write_string
+-    beq @entry
+-@run:
+-    ldx ppu_queue,y
+-    iny
+-    lda ppu_queue,y
+-    iny
+-@run_loop:
+-    ppu_sta PPUDATA
+-    dex
+-    bne @run_loop
+-    beq @entry
+-@counted:
+-    ldx ppu_queue,y
+-    iny
+-@counted_loop:
+-    lda ppu_queue,y
+-    iny
+-    ppu_sta PPUDATA
+-    dex
+-    bne @counted_loop
+-    iny
+-    lda ppu_queue-1,y
+-    bmi @entry
+-    lda ppu_queue+1,y
+-    ppu_sta PPUADDR
+-    lda ppu_queue,y
+-    ppu_sta PPUADDR
+-    iny
+-    iny
+-    bne @counted
++    .res 113 - (* - flush_ppu_queue), $FF    ; (the NES size: the code after stays where it is)
+ ; attract demo: the next demo's area and p1_turtle (from demo_number, which
+ ; cycles through 8), 1 player, demo_active = 1.
+@@ far_load_area_map @@
+ ; get_bg_collision with map_bank mapped
+ far_get_bg_collision:
+-    lda map_bank
+-    jsr push_bank_pair
+-    jsr get_bg_collision
+-    jmp pop_bank_pair
++    jmp snes_far_bg_collision   ; (the SNES build: no view switch, snes_draw_objects' area)
++    .res 11 - (* - far_get_bg_collision), $FF    ; (the NES size)
+ ; get_bg_collision_code with map_bank mapped
+ far_get_bg_collision_code:
+@@ map_bank_pair_14 @@
+ ; push the bank mapped at $A000 on bank_stack, then map_bank_pair.
+ push_bank_pair:
+-    pha
+-    lda BANK_NUMBER_A000                 ; the number of the bank mapped at $A000
+-    ldy bank_stack_depth
+-    inc bank_stack_depth
+-    sta a:bank_stack,y
+-    pla
++    jmp hw_push_pair            ; (the SNES build: the push and the map in one, bank 31)
++    .res 9, $FF                 ; (the NES size)
+ ; map bank A at $A000 (R7) and A + 1 at $C000 (R6).
+ map_bank_pair:
+-    ldy #$47
+-    sty bank_select_copy
+-    mmc3_bank_sty MMC3_BANK_SELECT
+-    mmc3_bank_sta MMC3_BANK_DATA
+-    dey
+-    clc
+-    adc #$01
+-    sty bank_select_copy
+-    mmc3_bank_sty MMC3_BANK_SELECT
+-    mmc3_bank_sta MMC3_BANK_DATA
+-    rts
++    jmp hw_map_pair             ; (the SNES build: both registers in one jump, the rest too)
++    .res 23 - (* - map_bank_pair), $FF    ; (the NES size)
+ ; pop bank_stack and map that bank at $A000 and the next at $C000.
+ pop_bank_pair:
+@@ pop_bank_pair @@
+     ldy bank_stack_depth
+     lda a:bank_stack,y
+-    ldy #$47
+-    sty bank_select_copy
+-    mmc3_bank_sty MMC3_BANK_SELECT
+-    mmc3_bank_sta MMC3_BANK_DATA
+-    dey
+-    clc
+-    adc #$01
+-    sty bank_select_copy
+-    mmc3_bank_sty MMC3_BANK_SELECT
+-    mmc3_bank_sta MMC3_BANK_DATA
+-    rts
++@map:
++    jmp hw_map_pair             ; (the SNES build: both registers in one jump, the rest too)
++    .res 23 - (* - @map), $FF   ; (the NES size)
+ ; push the bank mapped at $A000 on bank_stack, then map_bank_a000.
+ push_bank_a000:
+@@ update_sound @@
+     mmc3_bank_stx MMC3_BANK_DATA
+     inc sound_call_busy
+-    jsr sound_frame
++    jsr sound_frames
+     dec sound_call_busy
+ loc_1E9168:
+@@ loc_1E9168 @@
+ ; restores the banks at $A000/$C000.
+ update_sound_lagged:
+-    lda sound_call_busy
+-    bne loc_1E9168
++    jsr sound_busy_check        ; (the SNES build: the skipped run is owed, bank_1F.asm)
+     lda bank_select_copy
+     pha
+@@ update_sound_lagged @@
+     mmc3_bank_sty MMC3_BANK_SELECT
+     mmc3_bank_stx MMC3_BANK_DATA
+-    jsr sound_frame
++    jsr sound_frames
+     ldx zp_F0
+     ldy #$47
+@@ draw_vram_screen @@
+     lda vram_screen_banks,y
+     jsr push_bank_pair
++    ; (the SNES build: the screen decoded by the runtime straight into its
++    ; tilemap shadow, the same writes and RAM; snes/runtime/ppu.asm)
+ @body:
+-@address:
+-    ppu_lda PPUSTATUS
+-    ldy #$01
+-    lda (zp_08),y
+-    ppu_sta PPUADDR
+-    dey
+-    lda (zp_08),y
+-    ppu_sta PPUADDR
++    jsl rt_vram_screen
+     ldx #$08
+-    lda #$02
+-    jsr add_to_zp_word
+-@command:
+     ldy #$00
+-    lda (zp_08),y
+-    cmp #$FF
+-    beq @end
+-    cmp #$7F
+-    beq @new_address
+-    tay
+-    bpl @run
+-    and #$7F
+-    sta zp_0A
+-    ldy #$01
+-    and #$40
+-    bne @sequence
+-@loop:
+-    lda (zp_08),y
+-    ppu_sta PPUDATA
+-    cpy zp_0A
+-    beq @done
+-    iny
+-    bne @loop
+-@done:
+-    lda #$01
+-    clc
+-    adc zp_0A
+-@advance:
+-    jsr add_to_zp_word
+-    jmp @command
+-@run:
+-    ldy #$01
+-    sta zp_0A
+-    lda (zp_08),y
+-    ldy zp_0A
+-@run_loop:
+-    ppu_sta PPUDATA
+-    dey
+-    bne @run_loop
+-@advance_2:
+-    lda #$02
+-    bne @advance
+-@new_address:
+-    lda #$01
+-    jsr add_to_zp_word
+-    jmp @address
+-@end:
+     jsr pop_bank_pair
+     jmp loc_1FF8A3
+-@sequence:
+-    lda (zp_08),y
+-    sta zp_0B
+-    lda zp_0A
+-    and #$3F
+-    tay
+-@sequence_loop:
+-    lda zp_0B
+-    ppu_sta PPUDATA
+-    inc zp_0B
+-    dey
+-    bne @sequence_loop
+-    jmp @advance_2
+-    .assert * - @body = VRAM_SCREEN_BODY, error, "draw_vram_screen: VRAM_SCREEN_BODY"
++    .res VRAM_SCREEN_BODY - (* - @body), $FF    ; (the NES size)
+ ; CDL: read by draw_vram_screen
+ ; compressed screens (draw_vram_screen), indexed by 2 x screen; those in
+@@ draw_objects @@
+     lda zp_2B
+     bne loc_1E92F8
+-    jsr sort_draw_order
++    jsr snes_draw_objects       ; (the SNES build: all of it but the end, native)
+     lda #$3F
+     sta zp_0C
+@@ draw_linked_slots_even @@
+     rts
+ loc_1E94A2:
+-    ldx zp_1B
+-    lda #$F4
+-@loop:
+-    sta oam_buffer,x
+-    inx
+-    inx
+-    inx
+-    inx
+-    dec zp_0C
+-    bpl @loop
++    jsr spr_pair_flush          ; (the SNES build: the last sprite pair mapped now)
++    jsl rt_hide_rest            ; (snes/runtime/oam.asm)
+     rts
++    .res 16 - (* - loc_1E94A2), $FF    ; (the NES size: the data after stays where it is)
++; draw_metasprite's pointer tables from the pair's view, by long addressing
++; (the SNES build: the pair itself is mapped once, at draw_objects' end,
++; spr_pair_flush): the views of the pairs $10/$11 and $12/$13 as banks
++; (snes/views.txt; snes/runtime/oam.asm's SPR_VIEW_A and SPR_VIEW_B)
++SPR_BANK_A = $80 + 8
++SPR_BANK_B = $80 + 9
+ .macro spr_lda addr, bank
+-    lda addr,x
++    lda f:bank * $10000 + .loword(addr),x
+ .endmacro
+ ; draw_metasprite for slot 1, player 2's turtle (draw_objects calls it when
+@@ draw_player2_metasprite @@
+     php
+     lda #PAIR_NUMBER(bank_number_10)
+-    jsr map_bank_pair
++    sta a:rt_spr_pair         ; (the SNES build: mapped at draw_objects' end)
+     plp
+     bcs @high_ids
+@@ draw_player2_metasprite @@
+     sta zp_11
+ @draw:
+-    bit zp_1F
+-    bmi @clipped
+-    lda zp_09
+-    sec
+-    sbc zp_1E
+-    sta zp_09
+-    ldy #$00
+-    lda (zp_10),y
+-    sta zp_0B
+-    ldx zp_1B
+-@sprite:
+-    iny
+-    lda (zp_10),y
+-    clc
+-    adc zp_09
+-    cmp #$C0
+-    bcs @skip_sprite
+-    sta oam_buffer,x
+-    iny
+-    lda zp_1D
+-    and #$40
+-    ora (zp_10),y
+-    sta oam_buffer+1,x
+-    iny
+-    lda (zp_10),y
+-    lsr a
+-    lsr a
+-    lda (zp_10),y
+-    bcs @attributes
+-    ora #$01
+-@attributes:
+-    eor zp_08
+-    sta oam_buffer+2,x
+-    iny
+-    bit zp_08
+-    lda (zp_10),y
+-    bvc @x_offset
+-    eor #$FF
+-    clc
+-    adc #$F9
+-    clc
+-@x_offset:
+-    bpl @x_right
+-    adc zp_0A
+-    bcs @store_x
+-; (not executed in the CDL traces)
+-    bcc @next_sprite
+-@x_right:
+-    adc zp_0A
+-    bcs @next_sprite
+-@store_x:
+-    sta oam_buffer+3,x
+-    inx
+-    inx
+-    inx
+-    inx
+-    dec zp_0C
+-    bmi @oam_full
+-@next_sprite:
+-    dec zp_0B
+-    bne @sprite
+-    stx zp_1B
++    lda #1                      ; (the SNES build: the pieces as SNES objects, snes/runtime/oam.asm)
++    jsl rt_draw_pieces
++    bcs @oam_full_snes
+     rts
+-@oam_full:
+-; (not executed in the CDL traces)
++@oam_full_snes:
++    jsr spr_pair_flush          ; (out of draw_objects, maybe: its pair mapped)
+     pla
+-; (not executed in the CDL traces)
+     pla
+-; (not executed in the CDL traces)
+     rts
+-@skip_sprite:
+-    iny
+-    iny
+-    iny
+-    bne @next_sprite
+-@clipped:
+-; (not executed in the CDL traces)
+-    lda zp_09
+-; (not executed in the CDL traces)
+-    sec
+-; (not executed in the CDL traces)
+-    sbc zp_1E
+-; (not executed in the CDL traces)
+-    sta zp_09
+-; (not executed in the CDL traces)
+-    ldy #$00
+-; (not executed in the CDL traces)
+-    lda (zp_10),y
+-; (not executed in the CDL traces)
+-    sta zp_0B
+-; (not executed in the CDL traces)
+-    ldx zp_1B
+-@sprite2:
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    lda (zp_10),y
+-; (not executed in the CDL traces)
+-    clc
+-; (not executed in the CDL traces)
+-    adc zp_09
+-; (not executed in the CDL traces)
+-    cmp #$C0
+-; (not executed in the CDL traces)
+-    bcs @skip_sprite2
+-; (not executed in the CDL traces)
+-    sta oam_buffer,x
+-; (not executed in the CDL traces)
+-    lda #$0F
+-; (not executed in the CDL traces)
+-    cmp zp_1E
+-; (not executed in the CDL traces)
+-    bcc @tile2
+-; (not executed in the CDL traces)
+-    lda (zp_10),y
+-; (not executed in the CDL traces)
+-    cmp #$F0
+-; (not executed in the CDL traces)
+-    bcs @skip_sprite2
+-@tile2:
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    lda zp_1D
+-; (not executed in the CDL traces)
+-    and #$40
+-; (not executed in the CDL traces)
+-    ora (zp_10),y
+-; (not executed in the CDL traces)
+-    sta oam_buffer+1,x
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    lda (zp_10),y
+-; (not executed in the CDL traces)
+-    lsr a
+-; (not executed in the CDL traces)
+-    lsr a
+-; (not executed in the CDL traces)
+-    lda (zp_10),y
+-; (not executed in the CDL traces)
+-    bcs @attributes2
+-; (not executed in the CDL traces)
+-    ora #$01
+-@attributes2:
+-; (not executed in the CDL traces)
+-    eor zp_08
+-; (not executed in the CDL traces)
+-    sta oam_buffer+2,x
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    bit zp_08
+-; (not executed in the CDL traces)
+-    lda (zp_10),y
+-; (not executed in the CDL traces)
+-    bvc @x_offset2
+-; (not executed in the CDL traces)
+-    eor #$FF
+-; (not executed in the CDL traces)
+-    clc
+-; (not executed in the CDL traces)
+-    adc #$F9
+-; (not executed in the CDL traces)
+-    clc
+-@x_offset2:
+-; (not executed in the CDL traces)
+-    bpl @x_right2
+-; (not executed in the CDL traces)
+-    adc zp_0A
+-; (not executed in the CDL traces)
+-    bcc @next_sprite2
+-; (not executed in the CDL traces)
+-    bcs @store_x2
+-@x_right2:
+-; (not executed in the CDL traces)
+-    adc zp_0A
+-; (not executed in the CDL traces)
+-    bcs @next_sprite2
+-@store_x2:
+-; (not executed in the CDL traces)
+-    sta oam_buffer+3,x
+-; (not executed in the CDL traces)
+-    inx
+-; (not executed in the CDL traces)
+-    inx
+-; (not executed in the CDL traces)
+-    inx
+-; (not executed in the CDL traces)
+-    inx
+-; (not executed in the CDL traces)
+-    dec zp_0C
+-; (not executed in the CDL traces)
+-    bmi @oam_full2
+-@next_sprite2:
+-; (not executed in the CDL traces)
+-    dec zp_0B
+-; (not executed in the CDL traces)
+-    beq @done
+-; (not executed in the CDL traces)
+-    jmp @sprite2
+-@done:
+-; (not executed in the CDL traces)
+-    stx zp_1B
+-; (not executed in the CDL traces)
+-    rts
+-@oam_full2:
+-; (not executed in the CDL traces)
+-    pla
+-; (not executed in the CDL traces)
+-    pla
+-; (not executed in the CDL traces)
+-    rts
+-@skip_sprite2:
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    iny
+-; (not executed in the CDL traces)
+-    bne @next_sprite2
++    .res 263 - (* - draw_player2_metasprite), $FF    ; (the NES size: the data after stays where it is)
+ ; draw metasprite A for one slot (copied to zp_08-zp_1F by draw_objects):
+ ; obj_sprite_set picks the pointer tables (banks $10-$12), entries are a count
+@@ draw_metasprite @@
+     beq @set_2
+     cmp #$03
+-    beq @set_3
++    bne @set_0                  ; (the SNES build: the long loads make it farther)
++    jmp @set_3
+ @set_0:
+     lda zp_5D
+     bne @set_0_a000
+     lda #PAIR_NUMBER(bank_number_10)
+-    jsr map_bank_pair
++    sta a:rt_spr_pair         ; (the SNES build: mapped at draw_objects' end)
+ @set_0_tables:
+     plp
+@@ draw_metasprite @@
+     jmp @draw
+ @set_0_a000:
++    jsr spr_pair_flush          ; (the SNES build: the pair left for the end, then
+ ; (not executed in the CDL traces)
+     lda #BANK_NUMBER(bank_number_10)
+@@ draw_metasprite @@
+ @set_1:
+     lda #PAIR_NUMBER(bank_number_10)
+-    jsr map_bank_pair
++    sta a:rt_spr_pair         ; (the SNES build: mapped at draw_objects' end)
+     plp
+     bcs @set_1_high
+@@ draw_metasprite @@
+ @set_2:
+     lda #PAIR_NUMBER(bank_number_12)
+-    jsr map_bank_pair
++    sta a:rt_spr_pair         ; (the SNES build: mapped at draw_objects' end)
+     plp
+     bcs @set_2_high
+@@ draw_metasprite @@
+ @set_3:
+     lda #PAIR_NUMBER(bank_number_12)
+-    jsr map_bank_pair
++    sta a:rt_spr_pair         ; (the SNES build: mapped at draw_objects' end)
+     plp
+     bcs @set_3_high
+@@ draw_metasprite @@
+ ; (not executed in the CDL traces)
+     jmp @draw
+-@clipped:
+-    lda zp_09
+-    sec
+-    sbc zp_1E
+-    sta zp_09
+-    ldy #$00
+-    lda (zp_10),y
+-    sta zp_0B
+-    ldx zp_1B
+-@sprite2:
+-    iny
+-    lda (zp_10),y
+-    clc
+-    adc zp_09
+-    cmp #$C0
+-    bcs @skip_sprite2
+-    sta oam_buffer,x
+-    lda #$0F
+-    cmp zp_1E
+-    bcc @tile2
+-    lda (zp_10),y
+-    cmp #$F0
+-    bcs @skip_sprite2
+-@tile2:
+-    iny
+-    lda zp_1D
+-    and #$40
+-    ora (zp_10),y
+-    sta oam_buffer+1,x
+-    iny
+-    lda (zp_10),y
+-    eor zp_08
+-    sta oam_buffer+2,x
+-    iny
+-    bit zp_08
+-    lda (zp_10),y
+-    bvc @x_offset2
+-    eor #$FF
+-    adc #$F9
+-    clc
+-@x_offset2:
+-    bpl @x_right2
+-    adc zp_0A
+-    bcc @next_sprite2
+-    bcs @store_x2
+-@x_right2:
+-    adc zp_0A
+-    bcs @next_sprite2
+-@store_x2:
+-    sta oam_buffer+3,x
+-    inx
+-    inx
+-    inx
+-    inx
+-    dec zp_0C
+-    bmi @oam_full2
+-@next_sprite2:
+-    dec zp_0B
+-    bne @sprite2
+-    stx zp_1B
++@draw:
++    lda #0                      ; (the SNES build: the pieces as SNES objects, snes/runtime/oam.asm)
++    jsl rt_draw_pieces
++    bcs @oam_full_snes
+     rts
+-@oam_full2:
+-; (not executed in the CDL traces)
+-    pla
+-; (not executed in the CDL traces)
+-    pla
+-; (not executed in the CDL traces)
+-    rts
+-@skip_sprite2:
+-    iny
+-    iny
+-    iny
+-    bne @next_sprite2
+-@draw:
+-    bit zp_1F
+-    bmi @clipped
+-    lda zp_09
+-    sec
+-    sbc zp_1E
+-    sta zp_09
+-    ldy #$00
+-    lda (zp_10),y
+-    sta zp_0B
+-    ldx zp_1B
+-@sprite:
+-    iny
+-    lda (zp_10),y
+-    clc
+-    adc zp_09
+-    cmp #$C0
+-    bcs @skip_sprite
+-    sta oam_buffer,x
+-    iny
+-    lda zp_1D
+-    and #$40
+-    ora (zp_10),y
+-    sta oam_buffer+1,x
+-    iny
+-    lda (zp_10),y
+-    eor zp_08
+-    sta oam_buffer+2,x
+-    iny
+-    bit zp_08
+-    lda (zp_10),y
+-    bvc @x_offset
+-    eor #$FF
+-    adc #$F9
+-    clc
+-@x_offset:
+-    bpl @x_right
+-    adc zp_0A
+-    bcs @store_x
+-    bcc @next_sprite
+-@x_right:
+-    adc zp_0A
+-    bcs @next_sprite
+-@store_x:
+-    sta oam_buffer+3,x
+-    inx
+-    inx
+-    inx
+-    inx
+-    dec zp_0C
+-    bmi @oam_full
+-@next_sprite:
+-    dec zp_0B
+-    bne @sprite
+-    stx zp_1B
+-    rts
+-@oam_full:
++@oam_full_snes:
++    jsr spr_pair_flush          ; (out of draw_objects, maybe: its pair mapped)
+     pla
+     pla
+     rts
+-@skip_sprite:
++; draw_metasprite's map of its pair, left for draw_objects' end (the SNES
++; build): the NES maps pair $10 or $12 for each object; the pieces and the
++; pointer tables are read from the pair's view meanwhile, and the bank
++; registers end as the NES leaves them (an NMI's push_bank_pair in between
++; reads BANK_NUMBER_A000 of the view mapped before, and its pop maps that
++; again: the same view in the end). A, Y as map_bank_pair leaves them
++spr_pair_flush:
++    lda a:rt_spr_pair
++    beq @none
++    ldy #0
++    sty a:rt_spr_pair
++    jmp map_bank_pair
++@none:
++    rts
++; draw_objects' work from sort_draw_order to the linked slots, native
++; (snes/runtime/oam.asm, rt_draw_objects: the same RAM effects), then its end
++; here: in place of draw_objects' jsr sort_draw_order. With zp_5D set (set 0
++; at $A000 only, never during play) the NES code
++snes_draw_objects:
++    lda zp_5D
++    bne @nes
++    jsl rt_draw_objects         ; C: the 64 sprites used up (draw_metasprite's end)
++    pla                         ; (out of draw_objects)
++    pla
++    bcs @full
++    jmp loc_1E94A2
++@full:
++    jmp spr_pair_flush
++@nes:
++    jmp sort_draw_order
++; update_enemies' dispatch_enemy and far_update_enemy_common (the SNES
++; build), A = enemy_type,x (1-$BF), ram_076C = enemy_state,x or 0: for types
++; 1-$4F (but state 0 of types 5 and up: start_enemy_entrance, banks 0/1)
++; banks 2/3 are mapped once for the handler and update_enemy_common, where
++; the NES pops them after the handler and pushes them again with bank 1's
++; test in between (the same RAM in the end: the push writes bank_stack the
++; same byte). A, Y and the flags at every call and at the end as the NES
++; leaves them; the other types as before
++snes_enemy_handlers:
++    cmp #$50
++    bcs @nes
++    cmp #$05
++    bcc @fast
++    ldy enemy_state,x
++    beq @nes
++@fast:
++    asl a                       ; (dispatch_enemy's table and index)
++    tay
++    lda tbl_enemy_types,y
++    sta zp_08
++    lda tbl_enemy_types+1,y
++    sta zp_09
++    lda enemy_state,x
++    asl a
++    cpy #$09
++    bcc @low                    ; (C set: types 5 and up, state * 2 - 2)
++    sbc #$02
++@low:
++    pha
++    jsr push_bank_pair_02
++    pla
++    tay
++    jsr jump_through_zp08_y
++    lda enemy_type,x            ; (bank 1's test)
++    cmp #$80
++    bcs @common
++    cmp #$05
++    bcc @common
++    lda ram_076C
++    beq @skip
++@common:
++    ldy #$46                    ; (as far_update_enemy_common's push leaves them)
++    lda #PAIR_NUMBER(bank_number_02)
++    clc
++    adc #$01
++    jsr update_enemy_common
++    jmp pop_bank_pair
++@skip:
++    jsr pop_bank_pair
++    sec                         ; (as the test leaves them: A 0, C set)
++    lda #$00
++    rts
++@nes:
++    jsr dispatch_enemy
++    lda enemy_type,x
++    cmp #$80
++    bcs @nes_common
++    cmp #$05
++    bcc @nes_common
++    lda ram_076C
++    beq @nes_done
++@nes_common:
++    jmp far_update_enemy_common
++@nes_done:
++    rts
++; far_get_bg_collision (the SNES build): get_bg_collision (bank 30) reads the
++; map pair's data only, by (zp),Y: the data bank on that pair's view, its
++; mirror in banks $00-$3F (an interrupt's VIEW_RETURN leaves a data bank
++; there alone), and no view switch. bank_stack, bank_stack_depth and the
++; registers at the call and at the end as the NES push and pop leave them (a
++; lagging frame's NMI handler in between reads BANK_NUMBER_A000 of the
++; caller's pair, as in spr_pair_flush's case)
++snes_far_bg_collision:
++    ldy bank_stack_depth
++    lda BANK_NUMBER_A000
++    sta a:bank_stack,y
+     iny
+-    iny
+-    iny
+-    bne @next_sprite
++    sty bank_stack_depth
++    phb
++    ldy map_bank
++    lda a:rt_pair_bank,y
++    and #$7F
++    pha
++    plb
++    ldy #$46
++    jsr get_bg_collision
++    plb
++    jmp pop_bank_pair
++    .res 376 - (* - draw_metasprite), $FF    ; (the NES size: the data after stays where it is)
+ ; draw_order = the slots 0-15 with a sprite and not hidden, sorted by obj_y
+ ; (bubble sort); count in zp_18.

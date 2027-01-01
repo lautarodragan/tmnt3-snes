@@ -1,0 +1,3 @@
+# The tmnt3-disassembly commit this repository builds from (README:
+# disassembly.ref): the full sha. CI checks out exactly this commit.
+ad089363ec031ed84024b3236932893a3001a9c5

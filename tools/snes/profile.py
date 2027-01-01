@@ -32,7 +32,7 @@ def runtime_labels():
         for m in mods:
             o = os.path.join(tmp, m.replace("/", "_") + ".o")
             subprocess.check_call(["ca65", "--cpu", "65816", "-g", "-I", "snes", "-I", "snes/runtime",
-                                   "-I", "build/snes", "--bin-include-dir", "build/snes", "-o", o,
+                                   "-I", "build/snes", "-I", "build/snes/src", "--bin-include-dir", "build/snes", "-o", o,
                                    "snes/%s.asm" % m], cwd=ROOT)
             objs.append(o)
         dbg = os.path.join(tmp, "rt.dbg")
@@ -63,12 +63,12 @@ RT_MODULES = ["ppu", "oam", "vblank", "apu", "data", "verify", "init", "hwentry"
 
 
 def program_labels():
-    """[(bank, cpu address, label)] of the SNES program (src/ with -D SNES)."""
-    from tools.snes import nesdbg
+    """[(bank, cpu address, label)] of the SNES program (the disassembly's
+    src/ patched: build/snes/src, tools/snes/disasm.py)."""
+    from tools.snes import disasm, nesdbg
     with tempfile.TemporaryDirectory() as tmp:
         obj, dbg, rom = (os.path.join(tmp, n) for n in ("p.o", "p.dbg", "p.nes"))
-        subprocess.check_call(["ca65", "-g", "-I", "src", "--bin-include-dir", "assets", "-D", "SNES",
-                               "-I", "build/snes", "-I", "snes", "-o", obj, "src/main.asm"], cwd=ROOT)
+        subprocess.check_call(disasm.program_ca65(obj), cwd=ROOT)
         subprocess.check_call(["ld65", "-C", "snes/program.cfg", "--dbgfile", dbg, "-o", rom, obj], cwd=ROOT)
         info = nesdbg.parse(dbg)
     out = {}
@@ -90,7 +90,7 @@ def main(argv):
     ap.add_argument("--play", help="a play of tools/emu/plays.py: START and END count emulated "
                     "frames from when its stage is playing")
     args = ap.parse_args(argv)
-    from tools.emu import snes
+    from tools.snes import emu as snes
     from tools.snes.views import read_views
     views, _ = read_views()
     feed = None
@@ -113,7 +113,8 @@ def main(argv):
     L.retro_prof_counts.restype = ctypes.POINTER(ctypes.c_uint32)
     n = args.end - args.start
     if args.play:
-        from tools.emu import game, plays, sync
+        from tools.emu import game, plays
+        from tools.snes import sync
         p0 = plays.PLAYS[args.play]
         p = plays.Play(p0.name, p0.stage, 10 ** 6, p0.seed, players=p0.players, menu=p0.menu,
                        aim=p0.aim, scroll=p0.scroll)

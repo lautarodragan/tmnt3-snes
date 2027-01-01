@@ -22,7 +22,8 @@ import os
 import numpy as np
 import pytest
 
-from tools.emu import plays, snes, sync
+from tools.emu import plays
+from tools.snes import emu as snes, sync
 
 START = 24800
 END = 32000

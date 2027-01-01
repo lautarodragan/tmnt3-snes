@@ -1,0 +1,12 @@
+# Never commit a ROM (or any copy of it), NES or SNES.
+*.nes
+*.NES
+*.sfc
+*.smc
+rom/
+build/
+out/
+__pycache__/
+*.pyc
+*.zip
+.pytest_cache/

@@ -21,7 +21,7 @@ SHOTS = list(range(0, 1800, 50)) + list(range(1800, FRAMES, 10))
 
 @pytest.fixture(scope="module")
 def result(rom, core, recording):
-    from tools.emu import snes
+    from tools.snes import emu as snes
     if not os.path.exists(snes.SNES9X):
         pytest.skip("no snes9x core (make snes-cores)")
     rec, rom_data = recording

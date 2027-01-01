@@ -1,0 +1,12 @@
+# The SNES build's changes to src/nes.inc of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ ^ @@
+ MMC3_PRG_RAM_PROTECT = $A001
+ 
+-VERIFY_RNG_MAILBOX   = $6000  ; VERIFY builds: random_hi, random_lo from here (reset_handler)
++VERIFY_RNG_MAILBOX   = rt_verify_rng  ; (the SNES VERIFY build: the runtime's, snes/runtime/verify.asm)
+ VERIFY_PAD_MAILBOX   = $6002  ; VERIFY NES builds: pad 1, pad 2 from here (read_joypad_bits)
+ MMC3_IRQ_LATCH       = $C000

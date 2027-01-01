@@ -1,25 +1,19 @@
 #!/usr/bin/env bash
-# Builds a libretro core from a pinned upstream commit.
+# Builds a libretro SNES core from a pinned upstream commit.
 #
-#   cores/build.sh            -> build/cores/mesen_libretro.so (with the CDL tracer)
-#   cores/build.sh mesen      (same)
-#   cores/build.sh snes9x     -> build/cores/snes9x_libretro.so (SNES port, CDL + memory API)
-#   cores/build.sh bsnes      -> build/cores/bsnes_libretro.so  (SNES port, second opinion)
+#   cores/build.sh snes9x     -> build/cores/snes9x_libretro.so (CDL + memory API)
+#   cores/build.sh bsnes      -> build/cores/bsnes_libretro.so  (second opinion)
 #
-# The two SNES cores run the SNES port (docs/snes-port.md, tools/emu/snes.py).
+# (The NES core, Mesen, is the disassembly's: `make -C $TMNT3_DISASM cores`,
+# its cores/build.sh.)
+#
+# The two SNES cores run the SNES port (docs/snes-port.md, tools/snes/emu.py).
 # They, their pinned commits and cores/patches/snes9x-cdl.patch and
 # bsnes-wram.patch come from the contra3 disassembly (same owner:
 # github.com/lautarodragan/contra3-disassembly, cores/), copied unchanged;
 # cores/patches/snes9x-mem.patch is this project's (VRAM, CGRAM, OAM and
 # register reads for the harness), and so is snes9x-profile.patch (a cycle
 # profiler and instruction trace: tools/snes/profile.py).
-#
-# Mesen (the libretro port of Mesen 1, github.com/libretro/Mesen) is used for
-# its accuracy (cycle-accurate 6502 and PPU, accurate MMC3 IRQ timing, DMC
-# DMA stalls) and because every CPU access in it already carries its kind
-# (opcode fetch, operand fetch, data read, dummy read, DMC fetch), which
-# makes the CDL patch small: cores/patches/mesen-cdl.patch (see
-# docs/cdl-format.md and tools/emu/retro.py).
 #
 # Sources are cloned into build/src/<name> (gitignored), reset to the pinned
 # commit, patched with cores/patches/<name>-*.patch, and built. Re-running is
@@ -28,17 +22,10 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-NAME=${1:-mesen}
+NAME=${1:-snes9x}
 JOBS=${JOBS:-$(nproc)}
 
 case "$NAME" in
-  mesen)
-    REPO=https://github.com/libretro/Mesen.git
-    COMMIT=db07fcfce64cb09e95b4c61bff39d94c457eeddb   # 2026-11-25
-    SUBDIR=Libretro
-    PRODUCT=mesen_libretro.so
-    MAKEARGS=()
-    ;;
   snes9x)
     REPO=https://github.com/libretro/snes9x.git
     COMMIT=fae2fea08f74180759ef540ee94259213f503480   # 2026-09-19 (as contra3)
@@ -54,7 +41,7 @@ case "$NAME" in
     MAKEARGS=(-f Makefile)
     ;;
   *)
-    echo "unknown core: $NAME (mesen, snes9x, bsnes)" >&2; exit 2 ;;
+    echo "unknown core: $NAME (snes9x, bsnes)" >&2; exit 2 ;;
 esac
 
 SRC=$ROOT/build/src/$NAME
@@ -74,7 +61,7 @@ fi
 STAMP=$( { cat "$ROOT"/cores/patches/"$NAME"-*.patch 2>/dev/null || true; } | sha1sum | cut -c1-40)-$COMMIT
 if [ "$(cat .tmnt3-stamp 2>/dev/null)" != "$STAMP" ]; then
   git checkout -q -f "$COMMIT"
-  git clean -q -fdx   # also the old stamp: mesen-cdl.patch creates one
+  git clean -q -fdx   # (also the old stamp)
   for p in "$ROOT"/cores/patches/"$NAME"-*.patch; do
     [ -e "$p" ] || continue
     echo "applying $(basename "$p")"

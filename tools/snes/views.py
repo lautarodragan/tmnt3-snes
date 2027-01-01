@@ -40,8 +40,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, ROOT)
 
 from tools.emu.cdl import Cdl  # noqa: E402
+from tools.snes import disasm
 
-CDL = os.path.join(ROOT, "cdl", "tmnt3.cdl")
+CDL = disasm.CDL
 VIEWS = os.path.join(ROOT, "snes", "views.txt")
 FIXED = {0x8000: 30, 0xE000: 31}
 WINDOWS = (0x8000, 0xA000, 0xC000, 0xE000)
@@ -254,7 +255,8 @@ def main(argv):
             f.write(table(views, seen))
         return 0
     p = plan(Cdl.load(args.cdl))
-    text = render(p, os.path.relpath(args.cdl, ROOT))
+    cdl = os.path.abspath(args.cdl)
+    text = render(p, os.path.relpath(cdl, disasm.DISASM if cdl.startswith(disasm.DISASM + os.sep) else ROOT))
     if args.check:
         old = open(args.views).read() if os.path.exists(args.views) else ""
         if old != text:

@@ -40,6 +40,7 @@ sys.path.insert(0, ROOT)
 
 from tools.snes import layout, nes_palette  # noqa: E402
 from tools.snes.chr import to_snes_2bpp  # noqa: E402
+from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
 MODULES = ["ppu", "oam", "vblank", "apu", "data", "verify", "init"]
@@ -233,7 +234,7 @@ def assemble(apu=False):
 def build_rom(rec, nes_path, apu=False, out=None):
     """The test ROM for a recording; nes_path: the NES build (or ROM) the data comes from."""
     from tools.snes import apu_build
-    image, _ = apu_build.build(nes_path, os.path.join(ROOT, "cdl", "tmnt3.cdl"))
+    image, _ = apu_build.build(nes_path, disasm.CDL)
     apu_bin = os.path.join(BUILD, "apu.bin")
     open(apu_bin, "wb").write(image)
     items, next_bank = layout.build(nes_path, apu_bin)
@@ -431,7 +432,7 @@ def pixel_check(c, rec, k, oam, ctrl, stats, first, deferred=False):
 # --- run and compare ------------------------------------------------------------------
 
 def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
-    from tools.emu import snes
+    from tools.snes import emu as snes
     from tools.snes import apu_packets
     exp = Expect(rom_data)
     c = snes.Console(sfc, core=core)
@@ -546,7 +547,7 @@ def main(argv):
     args = ap.parse_args(argv)
     shots = range(0, args.frames, args.shots) if args.shots else ()
     rec, rom_data = record(args.play, args.frames, args.rom, shots=shots)
-    nes_path = os.path.join(ROOT, "build", "tmnt3.nes")
+    nes_path = disasm.NES_ROM
     sfc, labels = build_rom(rec, nes_path, args.apu)
     print("%s: %d frames, trace %d KB" % (sfc, len(rec.frames), sum(map(len, rec.frames)) // 1024))
     stats, first, deferred = run(rec, rom_data, sfc, labels, args.apu, every=args.every)

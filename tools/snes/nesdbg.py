@@ -1,4 +1,4 @@
-"""Debug information of the NES build: src/ assembled with ca65 -g and
+"""Debug information of the NES build: the disassembly's src/ assembled with ca65 -g and
 linked with ld65 --dbgfile into a temporary directory (the build itself is
 not touched), giving each source line's and each label's PRG ROM offset.
 
@@ -55,10 +55,14 @@ def parse(dbg):
 
 
 def load():
+    """The NES build of the disassembly's src/ (tools/snes/disasm.py), its
+    file names relative to the disassembly ("src/bank_1F.asm")."""
+    from tools.snes import disasm
+    disasm.require()
     with tempfile.TemporaryDirectory() as tmp:
         obj, dbg, rom = (os.path.join(tmp, n) for n in ("m.o", "m.dbg", "m.nes"))
         subprocess.check_call(["ca65", "-g", "-I", "src", "--bin-include-dir", "assets",
-                               "-o", obj, "src/main.asm"], cwd=ROOT)
+                               "-o", obj, "src/main.asm"], cwd=disasm.DISASM)
         subprocess.check_call(["ld65", "-C", "src/tmnt3.cfg", "--dbgfile", dbg, "-o", rom, obj],
-                              cwd=ROOT)
+                              cwd=disasm.DISASM)
         return parse(dbg)

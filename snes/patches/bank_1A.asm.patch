@@ -1,0 +1,79 @@
+# The SNES build's changes to src/bank_1A.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ sound_frame @@
+     lda sound_channel_id,x
+     beq @next_channel
+-    lda #$46
+-    sta bank_select_copy
+-    mmc3_bank_sta MMC3_BANK_SELECT
+-    lda sound_channel_bank,x
+-    mmc3_bank_sta MMC3_BANK_DATA
++@map:
++    lda sound_channel_bank,x    ; (the SNES build: the select and the data write in one
++    jsr hw_sound_bank           ; call, src/bank_1F.asm)
++    bra @mapped
++    .res 13 - (* - @map), $FF   ; (the NES size: the data after stays where it is)
++@mapped:
+     jsr update_channel
+ @next_channel:
+@@ loc_1AA5BC @@
+ ; sound_release_timer from sound_release (n/16 of the length)
+ set_note_length:
+-    lda (sound_stream),y
+-    and #$0F
+-    sta sound_temp
+-    bne @multiply
+-    lda #$10
+-    sta sound_temp
+-@multiply:
+-    lda #$00
+-@loop:
+-    clc
+-    adc sound_base_len,x
+-    dec sound_temp
+-    bne @loop
+-    sta sound_timer,x
+-    cpx #$03
+-    bcs @done
+-    lda sound_release,x
+-    and #$0F
+-    beq @set_release
+-    jsr scale_by_timer
+-@set_release:
+-    sta sound_release_timer,x
+-@done:
++@snes:                          ; (the SNES build: by the multiplier, rt_note_length,
++    jsl rt_note_length          ; snes/runtime/apu.asm)
+     lda (sound_stream),y
+     rts
++    .res 45 - (* - @snes), $FF  ; (the NES size)
+ ; Tournament Fighters: ScaleByTimer (0.95)
+ scale_by_timer:
+-    sta sound_temp
+-    lda #$00
+-    sta sound_save_x
+-@loop:
+-    clc
+-    adc sound_timer,x
+-    bcc @next
+-    inc sound_save_x
+-@next:
+-    dec sound_temp
+-    bne @loop
+-    lsr sound_save_x
+-    ror a
+-    lsr sound_save_x
+-    ror a
+-    lsr sound_save_x
+-    ror a
+-    lsr sound_save_x
+-    ror a
++@snes:                          ; (the SNES build: rt_scale_by_timer, apu.asm)
++    jsl rt_scale_by_timer
+     rts
++    .res 31 - (* - @snes), $FF  ; (the NES size)
+ ; at a note: the volume from sound_base_volume, then the channel's envelope
+ ; (sound_env_id), its fade-in (sound_fade_in) or its linear decay

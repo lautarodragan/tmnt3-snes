@@ -2,9 +2,9 @@
 the RAM ($0000-$07FF) after every logic frame of the same play, from
 power-on, with logic-frame inputs (tools/emu/sync.py).
 
-    python3 -m tools.compare stage2 --a nes --b nes-lagfree --frames 2000
-    python3 -m tools.compare stage1 --a nes --b snes --frames 300
-    python3 -m tools.compare --list
+    python3 -m tools.snes.compare stage2 --a nes --b nes-lagfree --frames 2000
+    python3 -m tools.snes.compare stage1 --a nes --b snes --frames 300
+    python3 -m tools.snes.compare --list
 
 Machines: nes, nes-lagfree, snes, snes-bsnes (tools/emu/sync.py). Each run
 is recorded in turn (the cores are process-wide singletons) and then
@@ -28,7 +28,8 @@ import argparse
 import json
 import sys
 
-from tools.emu import plays, sync
+from tools.snes import sync
+from tools.emu import plays
 
 # (start, length, what): RAM bytes not compared (src/ram.inc names)
 EXCLUDE = [

@@ -1,5 +1,6 @@
-; hw.inc -- every access the game makes to the NES hardware goes through one
-; of these macros (docs/snes-port.md 4.1, docs/snes-hw-sites.md).
+; hw.inc -- the SNES build's version of the disassembly's src/hw.inc
+; (README: How the build uses the disassembly). The disassembly writes every
+; access the game makes to the NES hardware as one of these macros:
 ;
 ;   <class>_<instruction> REGISTER [, index]
 ;
@@ -7,20 +8,17 @@
 ; (JOY1/JOY2), mmc3_bank ($8000/$8001), mmc3_mirroring ($A000/$A001),
 ; mmc3_irq ($C000-$E001).
 ;
-; The NES build (`make`) assembles each macro to the one instruction it
-; replaces, byte for byte (the build is checked against tmnt3.sha1). The
-; SNES build (ca65 -D SNES, `make snes`) calls the runtime instead: a JSR
+; The disassembly's own hw.inc assembles each macro to the one instruction it
+; names (its build is checked against its tmnt3.sha1). The SNES build leaves
+; that file out of its copy of src/ (tools/snes/patch_src.py), so ca65 finds
+; this one in snes/include/, which calls the runtime instead: a JSR
 ; (3 bytes, the size of the instruction it replaces: no bank changes size)
-; to a stub in bank 31 (src/hw_stubs.inc, in every view), which JSLs to the
+; to a stub in bank 31 (snes/include/hw_stubs.inc, in every view), which JSLs to the
 ; runtime's entry point (snes/runtime/: it keeps A, X, Y, P and the data
 ; bank, or for a read returns the value with N and Z set; a store of X or Y
 ; goes to the entry point's _x / _y variant). The joypads need
 ; no call: the SNES's $4016/$4017 serial interface answers the game's reads
 ; and strobe as the NES's does (SNES B, Y, Select, Start, pad: NES A, B ...).
-
-.ifdef SNES
-
-
 
 .macro ppu_sta reg
     jsr .ident(.sprintf("hw_ppu_write_%04X", reg))
@@ -136,74 +134,8 @@ hw_joy2_read:
     jsr .ident(.sprintf("hw_mmc3_irq_%04X_y", reg))
 .endmacro
 
-.else   ; the NES: the instruction itself
 
-.macro ppu_sta reg
-    sta reg
-.endmacro
-.macro ppu_stx reg
-    stx reg
-.endmacro
-.macro ppu_sty reg
-    sty reg
-.endmacro
-.macro ppu_lda reg
-    lda reg
-.endmacro
-.macro ppu_ldy reg
-    ldy reg
-.endmacro
-.macro oamdma_sty reg
-    sty reg
-.endmacro
-.macro apu_sta reg, index
-    .ifblank index
-        sta reg
-    .else
-        sta reg,index
-    .endif
-.endmacro
-.macro apu_sty reg
-    sty reg
-.endmacro
-.macro joy_lda reg
-    lda reg
-.endmacro
-.macro joy_sta reg
-    sta reg
-.endmacro
-.macro joy_sty reg
-    sty reg
-.endmacro
-.macro mmc3_bank_sta reg
-    sta reg
-.endmacro
-.macro mmc3_bank_stx reg
-    stx reg
-.endmacro
-.macro mmc3_bank_sty reg
-    sty reg
-.endmacro
-.macro mmc3_mirroring_sta reg
-    sta reg
-.endmacro
-.macro mmc3_mirroring_sty reg
-    sty reg
-.endmacro
-.macro mmc3_irq_sta reg, index
-    .ifblank index
-        sta reg
-    .else
-        sta reg,index
-    .endif
-.endmacro
-.macro mmc3_irq_sty reg
-    sty reg
-.endmacro
-
-.endif
-
-; the stubs of src/hw_stubs.inc: hw_NAME calls rt_NAME with the SNES IRQ held
+; the stubs of snes/include/hw_stubs.inc: hw_NAME calls rt_NAME with the SNES IRQ held
 ; off (the runtime is not reentrant: the game's IRQ handler, which an SNES
 ; timer IRQ enters, calls it too); the picture writes in an IRQ handler first
 ; tell the runtime their site (rt_site: the line they act at); the reads

@@ -1,0 +1,61 @@
+# The SNES build's changes to src/bank_0C.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ loc_0CAF4C @@
+     bne @loop
+ @done:
+-    ldx zp_0C
+-    lda #$F4
+-@loop2:
+-    sta oam_buffer,x
+-    inx
+-    inx
+-    inx
+-    inx
+-    bne @loop2
++    jsl rt_hide_to_end          ; (the SNES build: snes/runtime/oam.asm)
+     rts
++    .res 53 - (* - loc_0CAF4C), $FF    ; (the NES size: the data after stays where it is)
+ draw_metasprite_oam:
+     asl a
+@@ draw_metasprite_oam @@
+     beq loc_0CAFCA
+     sta zp_0B
+-    ldx zp_0C
+-@loop:
+-    iny
+-    lda (zp_10),y
+-    clc
+-    adc zp_09
+-    sta oam_buffer,x
+-    iny
+-    lda (zp_10),y
+-    sta oam_buffer+1,x
+-    iny
+-    lda (zp_10),y
+-    eor zp_08
+-    sta oam_buffer+2,x
+-    iny
+-    bit zp_08
+-    lda (zp_10),y
+-    bvc @next
+-    eor #$FF
+-    clc
+-    adc #$F9
+-@next:
+-    clc
+-    adc zp_0A
+-    sta oam_buffer+3,x
+-    inx
+-    inx
+-    inx
+-    inx
+-    dec zp_0B
+-    bne @loop
++    jsl rt_draw_oam_pieces      ; (the SNES build: snes/runtime/oam.asm)
++    rts
++    .res 71 - (* - draw_metasprite_oam), $FF    ; (the NES size: the data after stays where it is)
+ loc_0CAFC8:
+     stx zp_0C

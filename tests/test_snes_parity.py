@@ -1,8 +1,8 @@
 """The long parity test (opt-in: SNES_PARITY=1, a few minutes): the lag-free
 NES against the lag-free SNES, VERIFY builds, logic frame by logic frame
-(tools/parity.py): stage 2 in 1 and 2 players, stages 1 and 3, 2400 logic
+(tools/snes/parity.py): stage 2 in 1 and 2 players, stages 1 and 3, 2400 logic
 frames of play each. No residual difference beyond the classified ones of
-tools/parity.py, no drift; constant offsets are allowed (reported).
+tools/snes/parity.py, no drift; constant offsets are allowed (reported).
 
     SNES_PARITY=1 python3 -m pytest -s tests/test_snes_parity.py
     SNES_PARITY_FRAMES=4000 SNES_PARITY_PLAYS="stage2 stage4" ...
@@ -11,7 +11,7 @@ import os
 
 import pytest
 
-from tools.emu import snes
+from tools.snes import emu as snes
 
 opt_in = pytest.mark.skipif(not os.environ.get("SNES_PARITY"), reason="opt-in: SNES_PARITY=1")
 
@@ -29,7 +29,7 @@ def roms(tmp_path_factory, rom):
 
 @pytest.fixture(scope="module")
 def maps():
-    from tools import parity
+    from tools.snes import parity
     m = (parity.CodeMap(["VERIFY"], "src/tmnt3.cfg"), parity.CodeMap(["SNES", "VERIFY"], "snes/program.cfg"))
     return m + (parity.code_high_pairs(m),)
 
@@ -37,7 +37,7 @@ def maps():
 @opt_in
 @pytest.mark.parametrize("name", PLAYS)
 def test_parity(name, roms, maps):
-    from tools import parity
+    from tools.snes import parity
     from tools.emu import plays
     nes, sfc = roms
     ra = parity.record("nes-lagfree", nes, plays.PLAYS[name], FRAMES)
@@ -50,11 +50,11 @@ def test_parity(name, roms, maps):
 
 
 def test_offsets_and_drift_are_told_apart():
-    """tools/parity.py on made-up records (no emulator): a segment where the
+    """tools/snes/parity.py on made-up records (no emulator): a segment where the
     second machine is 3 frames ahead is an offset, not a difference; a
     segment where it slips one frame more every 200 frames is drift."""
     import numpy as np
-    from tools import parity
+    from tools.snes import parity
 
     def rec(ram):
         return {"index": np.arange(len(ram)), "ram": ram, "keys": None, "emulated": len(ram)}

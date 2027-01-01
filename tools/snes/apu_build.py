@@ -52,6 +52,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, ROOT)
 
 from tools.snes import brr, spcasm  # noqa: E402
+from tools.snes import disasm
 
 CPU = 1789773
 DSP_RATE = 32000
@@ -258,8 +259,8 @@ def build(nes_path, cdl_path):
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--nes", default=os.path.join(ROOT, "build", "tmnt3.nes"))
-    ap.add_argument("--cdl", default=os.path.join(ROOT, "cdl", "tmnt3.cdl"))
+    ap.add_argument("--nes", default=disasm.NES_ROM)
+    ap.add_argument("--cdl", default=disasm.CDL)
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "snes", "apu.bin"))
     args = ap.parse_args(argv)
     image, info = build(args.nes, args.cdl)

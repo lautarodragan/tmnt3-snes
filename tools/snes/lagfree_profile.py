@@ -29,7 +29,7 @@ def main(argv):
     ap.add_argument("--save", metavar="NPZ", help="keep the per-address work (np.savez)")
     args = ap.parse_args(argv)
     import numpy as np
-    from tools.emu import snes
+    from tools.snes import emu as snes
     from tools.snes import bench, profile
     from tools.snes.views import read_views
     _, sfc = bench.verify_roms(tempfile.mkdtemp())

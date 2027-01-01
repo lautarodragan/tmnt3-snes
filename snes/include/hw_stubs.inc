@@ -1,7 +1,7 @@
-; hw_stubs.inc -- the SNES build's stubs of src/hw.inc (in bank 31, so in every
+; hw_stubs.inc -- the SNES build's stubs of snes/include/hw.inc (in bank 31, so in every
 ; view): one per runtime entry point the game calls. Generated from the
 ; sites (python3 -m tools.snes.hw_sites --stubs); included by bank_1F.asm
-; under SNES.
+; (snes/patches/bank_1F.asm.patch).
 
     HW_STUB         "apu_w00"
     HW_STUB         "apu_w01"

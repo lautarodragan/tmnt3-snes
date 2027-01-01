@@ -1,0 +1,12 @@
+# The SNES build's changes to src/bank_00.asm of the disassembly, applied by
+# tools/snes/patch_src.py (README: Patches): hunks anchored at labels, each
+# line ' ' kept, '-' the disassembly's, '+' the port's. Regenerate with
+# `python3 -m tools.snes.patch_src --make EDITED` after editing a copy.
+
+@@ init_enemy_type @@
+     sta enemy_flags,x
+ @stir_random:
+-    lda nmi_handler,x
++    lda nmi_handler_nes_bytes,x     ; (the NES's code bytes: bank_1F.asm)
+     adc random_hi
+     sta random_hi

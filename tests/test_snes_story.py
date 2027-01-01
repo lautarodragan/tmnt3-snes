@@ -12,7 +12,8 @@ import os
 import numpy as np
 import pytest
 
-from tools.emu import game, snes, sync
+from tools.emu import game
+from tools.snes import emu as snes, sync
 
 STORY = 2700
 EVERY = 20

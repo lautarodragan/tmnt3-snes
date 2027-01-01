@@ -1,9 +1,10 @@
 """The SNES side of the harness: runs the SNES port (build/tmnt3-snes.sfc)
 in a libretro SNES core, behind the same interface as retro.Console, so that
-tools/emu/game.py and tools/emu/plays.py drive it unchanged
+the disassembly's tools/emu/game.py and tools/emu/plays.py drive it unchanged
 (docs/snes-port.md, 4.2).
 
-    from tools.emu import plays, snes
+    from tools.emu import plays
+    from tools.snes import emu as snes
     c = snes.Console("build/tmnt3-snes.sfc")          # snes9x
     c = snes.Console(rom, core=snes.BSNES)             # bsnes, second opinion
     for played in plays.run(c, plays.PLAYS["stage2_2p"], every=600):
@@ -27,12 +28,16 @@ our cores/patches/snes9x-mem.patch) and cores/build.sh bsnes (work RAM only).
 import ctypes
 import os
 
-from . import retro
+from tools.emu import retro
 
-SNES9X = os.path.join(retro.CORES, "snes9x_libretro.so")
-BSNES = os.path.join(retro.CORES, "bsnes_libretro.so")
-ROOT = retro.ROOT
+from . import disasm
+
+ROOT = disasm.ROOT
+CORES = os.path.join(ROOT, "build", "cores")        # cores/build.sh snes9x | bsnes
+SNES9X = os.path.join(CORES, "snes9x_libretro.so")
+BSNES = os.path.join(CORES, "bsnes_libretro.so")
 SNES_ROM = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
+SNES_LABELS = os.path.join(ROOT, "build", "tmnt3-snes.lbl")
 
 # RETRO_DEVICE_JOYPAD ids
 SNES_BUTTONS = dict(retro.BUTTONS)
@@ -56,6 +61,15 @@ def default_core():
     return os.environ.get("TMNT3_SNES_CORE") or SNES9X
 
 
+def runtime_label(name, labels=SNES_LABELS):
+    """A runtime label's WRAM address (build/tmnt3-snes.lbl)."""
+    for line in open(labels):
+        t = line.split()
+        if len(t) == 3 and t[2].lstrip(".") == name:
+            return int(t[1], 16) & 0x1FFFF
+    raise RuntimeError("no %s in %s (make snes)" % (name, labels))
+
+
 class Console(retro.Console):
     """One emulated SNES running the port. Same interface as
     retro.Console: run, hold, press, reset, save/load state, ram, peek,
@@ -75,6 +89,16 @@ class Console(retro.Console):
     def _library_of(core):
         path = os.path.basename(core or default_core())
         return "bsnes" if path.startswith("bsnes") else "Snes9x"
+
+    # VERIFY builds (docs/snes-port.md 5.2, snes/runtime/verify.asm): the
+    # mailboxes tools.emu.sync's Feeder writes are the runtime's
+    @property
+    def rng_mailbox(self):
+        return runtime_label("rt_verify_rng")
+
+    @property
+    def verify_pad_mailbox(self):
+        return runtime_label("rt_verify_pads")
 
     def _declare_api(self):
         # retro.Console calls this when the core has retro_cdl_enable: the

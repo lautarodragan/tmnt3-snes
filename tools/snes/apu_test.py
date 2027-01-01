@@ -24,6 +24,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, ROOT)
 
 from tools.snes import apu_build, apu_log, apu_packets  # noqa: E402
+from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
 VOICES = ["pulse1", "pulse2", "triangle", "noise", "dmc"]
@@ -68,7 +69,7 @@ def build_rom(packets, image, out):
 def play(rom, frames, mute=0, core=None):
     """Audio (s16 stereo bytes, the core's rate) of the packets, from the
     frame the first one is sent; and that rate."""
-    from tools.emu import snes
+    from tools.snes import emu as snes
     c = snes.Console(rom, core=core, audio=True)
     try:
         for _ in range(600):
@@ -109,8 +110,8 @@ def main(argv):
     ap.add_argument("--core")
     args = ap.parse_args(argv)
     os.makedirs(BUILD, exist_ok=True)
-    image, info = apu_build.build(os.path.join(ROOT, "build", "tmnt3.nes"),
-                                  os.path.join(ROOT, "cdl", "tmnt3.cdl"))
+    image, info = apu_build.build(disasm.NES_ROM,
+                                  disasm.CDL)
     with open(os.path.join(BUILD, "apu.bin"), "wb") as f:
         f.write(image)
     log = apu_log.load(args.log + ".apulog")

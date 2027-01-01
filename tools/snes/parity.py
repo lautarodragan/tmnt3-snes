@@ -1,7 +1,7 @@
 """Long parity test: the lag-free NES against the lag-free SNES, logic frame
 by logic frame, with constant offsets told apart from drift.
 
-    python3 -m tools.parity [PLAY ...] [--frames 2400] [--json OUT]
+    python3 -m tools.snes.parity [PLAY ...] [--frames 2400] [--json OUT]
 
 Default plays: stage2, stage2_2p, stage1, stage3. Both machines run their
 VERIFY build (tools/snes/bench.py: verify_roms) with the RNG and the pads
@@ -57,10 +57,11 @@ import tempfile
 
 import numpy as np
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
-from tools.emu import game, plays, sync  # noqa: E402
+from tools.snes import sync  # noqa: E402  (first: it puts the disassembly on sys.path)
+from tools.emu import game, plays  # noqa: E402
 
 DEFAULT_PLAYS = ["stage2", "stage2_2p", "stage1", "stage3"]
 MAX_OFFSET = 8
@@ -103,16 +104,21 @@ def mask(exclude):
 # --- code addresses of the two builds ---------------------------------------------
 
 def _labels(defines, cfg):
-    """{PRG offset: label} (global labels) of src/ built with defines and cfg."""
-    from tools.snes import nesdbg
+    """{PRG offset: label} (global labels) of the game built with defines and
+    cfg: "SNES" among the defines is the SNES program (the disassembly's
+    src/ patched, build/snes/src: tools/snes/disasm.py), else the
+    disassembly's NES build; cfg "src/tmnt3.cfg" is the disassembly's."""
+    from tools.snes import disasm, nesdbg
     with tempfile.TemporaryDirectory() as tmp:
         obj, dbg, rom = (os.path.join(tmp, n) for n in ("p.o", "p.dbg", "p.nes"))
-        cmd = ["ca65", "-g", "-I", "src", "--bin-include-dir", "assets"]
-        for d in defines:
-            cmd += ["-D", d]
+        others = [d for d in defines if d != "SNES"]
         if "SNES" in defines:
-            cmd += ["-I", "build/snes", "-I", "snes"]
-        subprocess.check_call(cmd + ["-o", obj, "src/main.asm"], cwd=ROOT)
+            cmd = disasm.program_ca65(obj, others)
+        else:
+            cmd = disasm.nes_ca65(obj, others)
+        if cfg == "src/tmnt3.cfg":
+            cfg = disasm.NES_CFG
+        subprocess.check_call(cmd, cwd=ROOT)
         subprocess.check_call(["ld65", "-C", cfg, "--dbgfile", dbg, "-o", rom, obj], cwd=ROOT)
         info = nesdbg.parse(dbg)
     return {off: name for name, off in info.symbols.items() if not name.startswith("@")}

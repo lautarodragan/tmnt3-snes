@@ -34,6 +34,7 @@ sys.path.insert(0, ROOT)
 
 from tools.snes import apu_build, nes_palette  # noqa: E402
 from tools.snes.chr import to_snes_2bpp  # noqa: E402
+from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
 HALF = 0x8000
@@ -116,7 +117,7 @@ def place_all(rom, items):
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--nes", default=os.path.join(ROOT, "build", "tmnt3.nes"))
+    ap.add_argument("--nes", default=disasm.NES_ROM)
     ap.add_argument("--apu", default=os.path.join(BUILD, "apu.bin"))
     ap.add_argument("--out", default=BUILD)
     args = ap.parse_args(argv)

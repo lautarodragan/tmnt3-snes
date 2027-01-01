@@ -29,7 +29,7 @@ pictures with the NES's (`tests/test_snes.py`).
 
 The NES code runs in native mode, 8-bit A/X/Y, data bank on its view, direct
 page 0. A macro replaces each hardware access with a `JSR` (the size of the
-instruction it replaces) to a stub in bank 31 (`src/hw_stubs.inc`), which
+instruction it replaces) to a stub in bank 31 (`snes/include/hw_stubs.inc`), which
 holds the SNES IRQ off and `JSL`s to an entry point, which keeps A, X, Y,
 the data bank and P (a store changes no flag);
 the read entry points return the value in A (or Y) with N and Z set from it.
@@ -75,7 +75,7 @@ SNES NMI, `rt_apu_frame` after the sound driver. At start-up: `rt_init`,
   `run_game_frame` a `verify_rng` macro that copies the mailbox into
   `random_hi`/`random_lo` (`jsl rt_verify_take_rng` on the SNES).
   `tools/emu/sync.py` (`record(..., verify=True)`) feeds the same sequence to
-  both machines; `python3 -m tools.compare --verify` compares the RNG too.
+  both machines; `python3 -m tools.snes.compare --verify` compares the RNG too.
 
 ## Mid-frame effects (the IRQ replay's side)
 

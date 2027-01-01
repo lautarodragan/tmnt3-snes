@@ -41,6 +41,7 @@ import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, ROOT)
+import tools.snes  # noqa: E402,F401  (puts the disassembly on sys.path: tools.emu)
 from tools.emu import game, plays, retro, rom  # noqa: E402
 
 FRAMES = int(sys.argv[1]) if len(sys.argv) > 1 else 4000

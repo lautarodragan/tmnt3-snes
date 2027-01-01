@@ -44,7 +44,7 @@ def _nes_watch(rom):
 
 
 def _snes_watch(sfc, core=None):
-    from tools.emu import snes
+    from tools.snes import emu as snes
     c = snes.Console(sfc, core=core)
     L = c.lib
     L.retro_cdl_watch.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
@@ -68,7 +68,8 @@ def _record(c, take, frames, story):
     Start twice (a new game: the story before stage 1), by logic frames as
     tests/test_snes_story.py does; else no input (the intro, then the
     attract mode)."""
-    from tools.emu import game, sync
+    from tools.emu import game
+    from tools.snes import sync
     out = []
 
     def on(cc):

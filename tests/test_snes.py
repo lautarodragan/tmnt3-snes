@@ -9,15 +9,17 @@ import os
 
 import pytest
 
-from tools.emu import game, plays, snes, sync
+from tools.emu import game, plays
+from tools.snes import emu as snes, sync
 from tools.emu.cdl import Cdl
 from tools.snes import chr as snes_chr
 from tools.snes import mkrom, views
+from tools.snes import disasm
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
 NES = os.path.join(ROOT, "build", "snes", "program.nes")  # the -D SNES program the views hold
-CHR0 = os.path.join(ROOT, "assets", "chr", "chr_00.bin")
+CHR0 = os.path.join(disasm.ASSETS, "chr", "chr_00.bin")
 
 
 def test_views_file_is_fresh():
@@ -25,7 +27,7 @@ def test_views_file_is_fresh():
 
 
 def test_views_serve_every_context():
-    cdl = Cdl.load(os.path.join(ROOT, "cdl", "tmnt3.cdl"))
+    cdl = Cdl.load(disasm.CDL)
     p = views.plan(cdl)
     assert len(p.views) <= 64
     vs, seen = views.read_views()
@@ -116,7 +118,7 @@ def test_attract_ram_matches_the_nes(sfc, rom, core):
     IRQ machinery), the RNG (stirred by the idle loop, CPU timing) and
     compare.LAG (a scratch byte the lagging NMI path writes: the SNES lags
     in other frames)."""
-    from tools import compare
+    from tools.snes import compare
     from tools.emu import retro
 
     def logic_frames(c, n):

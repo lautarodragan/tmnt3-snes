@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from tools.snes import apu_build, apu_packets, brr, spcasm
+from tools.snes import disasm
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,14 +64,14 @@ def test_packets():
 
 @pytest.fixture(scope="module")
 def standalone(rom, core, tmp_path_factory):
-    from tools.emu import snes
+    from tools.snes import emu as snes
     if not os.path.exists(snes.SNES9X):
         pytest.skip("no snes9x core (make snes-cores)")
     from tools.snes import apu_log, apu_test
     out = str(tmp_path_factory.mktemp("sound") / "stage2")
     log, audio, stage = apu_log.record("stage2", 2700, rom)
     apu_log.save(log, audio, out)
-    image, _ = apu_build.build(rom, os.path.join(ROOT, "cdl", "tmnt3.cdl"))
+    image, _ = apu_build.build(rom, disasm.CDL)
     sfc = out + ".sfc"
     n = apu_test.build_rom(apu_packets.packets(log), image, sfc)
     for suffix, mute in [("", 0)] + [("_" + v, 0x1F & ~(1 << i))
@@ -109,7 +110,7 @@ def test_driver_runs_per_vblank_match_the_nes(rom, core):
     most one more between two sound starts (each start follows a screen load;
     the SNES port's two-screen loads take 2-3 frames against the NES's 1-2,
     docs/snes-native.md 9.1). At a7a0c29 the intro alone had lost 51 more."""
-    from tools.emu import snes
+    from tools.snes import emu as snes
     from tools.snes import sound_ticks
     if not os.path.exists(snes.SNES9X):
         pytest.skip("no snes9x core (make snes-cores)")
