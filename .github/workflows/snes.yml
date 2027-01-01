@@ -23,7 +23,15 @@ jobs:
   snes:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # This repository is a SHA-256 one, which actions/checkout can't fetch
+      # (it makes a SHA-1 repository): a plain shallow fetch of the commit.
+      - name: Check out
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git fetch -q --depth 1 origin "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
 
       - uses: actions/setup-python@v5
         with:
