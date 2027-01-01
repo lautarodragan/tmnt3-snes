@@ -109,7 +109,7 @@ def test_driver_runs_per_vblank_match_the_nes(rom, core):
     that cover one vblank more or less than on the NES); in the story, by at
     most one more between two sound starts (each start follows a screen load;
     the SNES port's two-screen loads take 2-3 frames against the NES's 1-2,
-    docs/snes-native.md 9.1). At a7a0c29 the intro alone had lost 51 more."""
+    docs/snes-native.md 9.1). At 8415991 the intro alone had lost 51 more."""
     from tools.snes import emu as snes
     from tools.snes import sound_ticks
     if not os.path.exists(snes.SNES9X):

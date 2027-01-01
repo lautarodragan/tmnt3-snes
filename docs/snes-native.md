@@ -627,37 +627,37 @@ Lag-free work per game frame (tools/snes/bench.py, % of an SNES frame):
 
 | Step | Commit | intro | attract | stage 2 | stage 2 2P |
 |---|---|---:|---:|---:|---:|
-| before phase B | a87f972 | 125 | 100 | 126 | 128 |
-| native sprites | ca388e0 | 128 | 100 | 123 | 136 (*) |
-| status bar without records | b728c98 | 128 | 96 | 113 | 122 |
-| template patches, sprite images, bands | 4d61089 | 127 | 93 | 108 | 118 |
-| CHR registers, remaps, rows | 9ee8066 | 125 | 92 | 104 | 116 |
-| joypads | 342150b | 124 | 91 | 105 | 116 |
-| native `draw_vram_screen` | 7a79863 | 86 | 86 | 103 | 115 |
+| before phase B | c557a9b | 125 | 100 | 126 | 128 |
+| native sprites | 20a9b88 | 128 | 100 | 123 | 136 (*) |
+| status bar without records | 433f521 | 128 | 96 | 113 | 122 |
+| template patches, sprite images, bands | 707b889 | 127 | 93 | 108 | 118 |
+| CHR registers, remaps, rows | 9af701b | 125 | 92 | 104 | 116 |
+| joypads | 1093256 | 124 | 91 | 105 | 116 |
+| native `draw_vram_screen` | 887e4b6 | 86 | 86 | 103 | 115 |
 | sprite loop's direct page aligned; lag-frame OAM | (this) | 85 | 86 | 101 | 107 |
-| objects and CHR of one frame; `hw_map_pair` without the second write (**) | d401f48 | 85 | 85 | 98 | 110 |
-| status bar on BG2, no known picture (**) | a7a0c29 | 88 | 88 | 103 | 113 |
-| the same on the new figure (***) | a7a0c29 | 88.1 | 88.7 | 106.8 | 115.3 |
-| sound driver runs per vblank, a packet per run (***) | 54297e9 | 89.3 | 90.0 | 108.3 | 116.4 |
-| sprite loop on pre-converted shadows, word stores (9.2) | 8932dc7 | 89.3 | 87.7 | 103.7 | 109.7 |
-| leaner `rt_bands`; the template's scroll entries as code (9.2) | 51532f7 | 89.1 | 87.7 | 100.5 | 106.5 |
-| bank 12's sprite loop, the hiding loops, screen loads (9.2) | fc3b043 | 83.0 | 83.3 | 97.9 | 105.5 |
-| native `flush_ppu_queue` (9.2) | 5e949da | 80.8 | 83.2 | 97.4 | 106.0 |
+| objects and CHR of one frame; `hw_map_pair` without the second write (**) | 811221f | 85 | 85 | 98 | 110 |
+| status bar on BG2, no known picture (**) | 8415991 | 88 | 88 | 103 | 113 |
+| the same on the new figure (***) | 8415991 | 88.1 | 88.7 | 106.8 | 115.3 |
+| sound driver runs per vblank, a packet per run (***) | 75e77db | 89.3 | 90.0 | 108.3 | 116.4 |
+| sprite loop on pre-converted shadows, word stores (9.2) | e899dc6 | 89.3 | 87.7 | 103.7 | 109.7 |
+| leaner `rt_bands`; the template's scroll entries as code (9.2) | 83d9cbe | 89.1 | 87.7 | 100.5 | 106.5 |
+| bank 12's sprite loop, the hiding loops, screen loads (9.2) | 0645c70 | 83.0 | 83.3 | 97.9 | 105.5 |
+| native `flush_ppu_queue` (9.2) | 473558e | 80.8 | 83.2 | 97.4 | 106.0 |
 | the start's vertical scroll patched; IRQ CHR writes in one call; the row scan and `row_palettes` (9.2) | (a-c) | 72.6 | 78.4 | 93.7 | 102.3 |
-| direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | cd726e3 | 70.2 | 77.4 | 93.7 | 102.6 |
-| an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | 683dd65 | 68.4 | 77.4 | 93.8 | 102.4 |
-| the queue's rows and attribute bytes (9.2) | d507fe8 | 66.8 | 77.1 | 93.8 | 102.5 |
-| PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | d9bda89 | 64.9 | 75.4 | 92.1 | 100.6 |
-| the sprite pair mapped once per draw_objects; leaner remaps, APU stores, sound bank maps, sprite loop (9.2) | bc362d0 | 64.0 | 74.2 | 89.4 | 96.4 |
-| map_bank_pair and pop_bank_pair jump to hw_map_pair (9.2) | 4d3055d | 63.9 | 73.2 | 88.5 | 95.5 |
-| APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | 172bab4 | 59.9 | 68.0 | 81.7 | 88.9 |
-| rt_frame_end's window, rows' palettes kept (9.2) | 918c7e0 | 60.0 | 68.0 | 82.1 | 89.4 |
-| the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | 1a077c2 | 59.7 | 67.9 | 81.0 | 88.3 |
-| the window runs a waiting NMI's handler during a full build; the IRQ handlers' sites, clocks, MMC3 IRQ stubs, delay_y (9.2) | a2f2386 | 59.3 | 67.6 | 79.9 | 87.2 |
+| direct site table, `rt_story_chr`, `colours`, the late flush (9.2) | 76e707b | 70.2 | 77.4 | 93.7 | 102.6 |
+| an NMI in the template code; OBJ blocks first; loads in the NES's time; palette strings, DMA runs (9.2) | 34a7a0e | 68.4 | 77.4 | 93.8 | 102.4 |
+| the queue's rows and attribute bytes (9.2) | db81c5d | 66.8 | 77.1 | 93.8 | 102.5 |
+| PPUSCROLL and PPUADDR leaner; the lost vblanks counted by rt_nmi (9.2) | 58dbbff | 64.9 | 75.4 | 92.1 | 100.6 |
+| the sprite pair mapped once per draw_objects; leaner remaps, APU stores, sound bank maps, sprite loop (9.2) | 4d5e15f | 64.0 | 74.2 | 89.4 | 96.4 |
+| map_bank_pair and pop_bank_pair jump to hw_map_pair (9.2) | 4f35b29 | 63.9 | 73.2 | 88.5 | 95.5 |
+| APU packets of the written registers; rt_bands' headers kept; split_rec, the IRQ registers and the X/Y PPU entries leaner (9.2) | ade621f | 59.9 | 68.0 | 81.7 | 88.9 |
+| rt_frame_end's window, rows' palettes kept (9.2) | c2e80ef | 60.0 | 68.0 | 82.1 | 89.4 |
+| the frame end's partial updates: OBJ images, colours, palette columns, idle palettes, the late flush's estimate (9.2) | c57a36c | 59.7 | 67.9 | 81.0 | 88.3 |
+| the window runs a waiting NMI's handler during a full build; the IRQ handlers' sites, clocks, MMC3 IRQ stubs, delay_y (9.2) | b05686e | 59.3 | 67.6 | 79.9 | 87.2 |
 | the IRQ handlers' PPUSCROLL/PPUADDR writes fused with their sites; the other buffer's template; the IRQ chain, the NMI's IRQ registers (9.2) | (this) | 57.0 | 64.7 | 76.7 | 83.9 |
 
 (***) From here the lag-free figure is the one below ("The lag-free
-figure"); a7a0c29 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
+figure"); 8415991 on it: intro 88.1, attract 88.7, stage 2 106.8, stage 2
 2P 115.3.
 
 **The lag-free figure** (tools/snes/bench.py). It counts each instruction's
@@ -690,7 +690,7 @@ gives it.
 
 (**) Stage 2 2P's lag-free figure moves with the lag of the normal run
 (its DMA instructions are charged the normal run's average cycles, which
-grow with the transfers a lagging frame piles up): 107 at da19b8d had a
+grow with the transfers a lagging frame piles up): 107 at f791e9a had a
 normal run lagging 27% of its frames; the same build with only the
 `hw_map_pair` change below (two instructions fewer) lags 39% and reads
 113. `lagfree_profile --procs` shows the difference in rt_vblank,
@@ -757,7 +757,7 @@ in the called code must still return into the right view.
   lag-free SNES, 2400 logic frames of play of stage 2 (1 and 2 players),
   stage 1 and stage 3. It looks for a constant offset per segment (cut at
   the transitions) and for drift (the best offset of 200-frame windows),
-  and classifies the residual differences. At 7a79863 + the fix above:
+  and classifies the residual differences. At 887e4b6 + the fix above:
   no offset anywhere, no drift, no unexplained difference; the classified
   ones are code addresses left in scratch (`dispatch_jump_table`'s
   pointers, the same label in both builds), stage 2's water band 4 for 3
@@ -765,19 +765,19 @@ in the called code must still return into the right view.
   order) and stage 3's sprite wave (`irq_parallax_bands`' first split sets
   `sprite_wave_y` before `draw_objects` on the SNES, after it on the
   lag-free NES).
-* **Sound dropouts at the intro's loads** (reported on 03f1e85): the
+* **Sound dropouts at the intro's loads** (reported on 780a476): the
   sound driver runs in the NES NMI, which is off while a screen loads, so
   the music holds its last packet (the SPC700 program sustains it, checked
   by stalling the packets for 30 frames mid-song); the loads took 12-18
   frames on the SNES and the hold fell on quiet notes. With the native
   decoder they take 3-4 frames (the NES: 1-2).
-* **Sound driver runs** (reported on 04001eb: the intro's notes held or
+* **Sound driver runs** (reported on 917a371: the intro's notes held or
   cut short, extra silences, the last three hits at 16.3-16.9 s off time).
   The music holds for each vblank without a run of the driver
   (sound_frame), so the port must run it in the same vblanks as the NES:
   every one except those with the game's NMIs off. tools/snes/sound_ticks.py
   counts the runs per vblank on both machines from power-on, lined up by the
-  sound starts. At a7a0c29 the SNES had missed 51 vblanks more than the NES
+  sound starts. At 8415991 the SNES had missed 51 vblanks more than the NES
   by the end of the intro (17 in its first scene, then 3-4 per screen
   load), and between the last hits 19, 19 and 25 frames against the NES's
   16, 16 and 24. Four SNES-only causes, each fixed:
@@ -812,7 +812,7 @@ in the called code must still return into the right view.
   loads, the SNES at some of them none, at others two), the hits 16, 16, 24
   frames apart as on the NES; in the story at most one vblank more per
   sound start. The audio from power-on, against Mesen's, keeps one lag
-  (80-83 frames, the SNES's later boot) through 16.6 s; at a7a0c29 it
+  (80-83 frames, the SNES's later boot) through 16.6 s; at 8415991 it
   drifted from 1.38 to 1.58 s and back.
 
   Left: (1) the two-screen loads with the NMIs off take 2-3 SNES frames
@@ -830,13 +830,13 @@ in the called code must still return into the right view.
   overruns. (3) The packets reach the sound program 100-150 lines after
   the vblank, ±25 lines (the NES: 16 lines, ±3); an owed run's packet
   follows its predecessor within the frame.
-* **The island scene's line** (reported on 03f1e85): `sub_1FF4C6` (the
+* **The island scene's line** (reported on 780a476): `sub_1FF4C6` (the
   island lifted out of the sea) was missing from snes/irq_sites.inc, whose
   plays never reached the game-start story; its R0 write then took effect a
   line early (SNES line 57 in the sky colour above the TV). tools/snes/
   irq_sites.py now plays the story too ("story"); tests/test_snes_story.py
   compares the whole story with the NES picture by picture.
-* **Sprite jitter and broken poses in lag frames** (reported on 03f1e85:
+* **Sprite jitter and broken poses in lag frames** (reported on 780a476:
   Leo's and the enemies' jumps going a frame ahead and back while the game
   lags; Leo's jump pose drawn with the standing pose's tiles for a frame): a
   frame end left for the next NMI (`end_pending`: the frame's IRQs not yet
@@ -848,7 +848,7 @@ in the called code must still return into the right view.
   would take (`rt_oam_queued`), so each vblank sends one frame's objects
   and CHR banks together, as the NES shows its last `$4014`'s page with
   that frame's banks. tests/test_snes_oam.py checks every frame of a
-  lagging stage-1 play (fails on 03f1e85).
+  lagging stage-1 play (fails on 780a476).
 
   Two more ways a frame showed the objects of one NES frame with the
   sprite banks of another, found by tests/test_snes_oam_chr.py (per
@@ -880,7 +880,7 @@ in the called code must still return into the right view.
   the NES NMI handler for after it (as for an NMI in the runtime); its
   second write of `rt_prg` went with it (no NMI handler runs in between
   any more). The "same bank" exit stays as it was: it is hot.
-* **The status bar on BG2** (reported on 04001eb: during stage 1's
+* **The status bar on BG2** (reported on 917a371: during stage 1's
   downward scroll the status bar drawn 40-55 lines too high, or missing
   with the nametables' attribute rows as garbage in its place). The
   status bar was BG1 from the split's line, scrolled by the split's
@@ -904,7 +904,7 @@ in the called code must still return into the right view.
   compares the status bar with the NES through stage 1's vertical part,
   lag-free and lagging (snes9x and bsnes did not show the reported
   pictures, Mesen did: the two fallbacks are the guesses at its cause).
-* **Black frames at the status bar's redraw** (reported on 10f3ab6: 5
+* **Black frames at the status bar's redraw** (reported on b0c1169: 5
   black frames on stage 1's dock, holes in the floor and enemies jumping
   out). When the vertical scroll takes the camera into another HUD zone,
   `irq_status_bar`'s last split redraws the status bar in its new place a
@@ -997,7 +997,7 @@ in the called code must still return into the right view.
   tiles (along a row with increment 1, or down a column with 32) straight
   into the tilemap shadow, their rows marked dirty once; any other byte
   through rt_ppu_write_2007. The intro's first scene: 92.8% to 89.3%.
-* **Where it stands** (5e949da, stage 2 2P lag-free 106.0%): game code
+* **Where it stands** (473558e, stage 2 2P lag-free 106.0%): game code
   37%; the shadow sprite loop 11.3% (`loop_s` 9.0, `loop_sz` 2.3: about
   790 master cycles a piece, the four word stores and three ROM loads are
   most of it) and its call setup 2.7%; `hw_map_pair` 7.0% (about 22 calls
@@ -1126,7 +1126,7 @@ in the called code must still return into the right view.
   the SNES started them 100-135 lines after its vblank (the frame end, the
   NES NMI handler's prologue through the runtime) and drew them faster, so
   which vblanks it lost was a matter of phase: one more in every box scene
-  (a single screen running past the next vblank) at cd726e3, one fewer at
+  (a single screen running past the next vblank) at 76e707b, one fewer at
   the two-screen loads once the loads got faster. Now rt_vram_screen adds
   up the NES loop's CPU cycles per command (its code: a run 9n + 65, a
   literal 19n + 61, a sequence 17n + 81, a new address 103, the rest 245)
@@ -1164,8 +1164,8 @@ in the called code must still return into the right view.
   prologue (two rows of 32 tiles and 8 attribute bytes a frame) went from
   107 lines to 66, and the rain runs 50 logic frames per 50 (was 48-49).
 
-  The plain build reaches the title menu at frame 1334 (cd726e3: 1350; the
-  NES 1246 + about 76 of later boot; 1330 at d507fe8, before the lost
+  The plain build reaches the title menu at frame 1334 (76e707b: 1350; the
+  NES 1246 + about 76 of later boot; 1330 at db81c5d, before the lost
   vblanks were counted by rt_nmi). Left: the box scenes still lag (46-48
   logic frames per 50: their frame end starts at line 212, after the last
   IRQ, and runs to 231-236, then the late flush, so the NES NMI handler
@@ -1276,7 +1276,7 @@ in the called code must still return into the right view.
 * **PPUSCROLL and PPUADDR from X or Y** (`rt_ppu_write_2005_x`, `_2006_x`,
   `_2006_y`, ppu.asm): entries of their own into the store's code instead
   of hwentry.asm's FROM_X/FROM_Y wrappers (a JSL, P and A saved twice).
-* **Pictures** (overclocked VERIFY runs, 1500 logic frames, 4d3055d against
+* **Pictures** (overclocked VERIFY runs, 1500 logic frames, 4f35b29 against
   this): the visible objects (Y < 224 or > 240; hidden objects keep stale X
   bytes that depend on which of the three OAM buffers a frame draws into)
   are the same sequence in stage 1, the attract and the intro; stage 2 2P
@@ -1287,13 +1287,13 @@ in the called code must still return into the right view.
   differ in the title's three (as at R's round) and stage 3's. Against the
   NES (lag-free NES and SNES, a picture per logic frame, scratch
   stagecmp.py): stage 3, 1806 of 3248 NES pictures have an equal SNES one
-  at an offset of -1..4 at 4d3055d (1804 before R's round: R's one-pixel
+  at an offset of -1..4 at 4f35b29 (1804 before R's round: R's one-pixel
   parallax frames are closer to the NES), 1819 now; stage 2, 1943 and 1948.
   (The rest differ in every build: the NES's eight sprites per line and its
   flicker, which the SNES does not have.) Intro (introcmp): 1209 of 1210
-  within 0-3 frames (1207 at 4d3055d). The long
+  within 0-3 frames (1207 at 4f35b29). The long
   parity test: the same report (stage 3: 128 frames of sprite wave, as at
-  4d3055d).
+  4f35b29).
 * **Where it stands** (S, stage 2 2P lag-free 88.9%): the shadow sprite loop
   10.5% (`loop_n` 8.3, `loop_nz` 2.2), its call setup 3.0% and end 0.9%;
   `hw_map_pair` 4.9% (about 28 calls a logic frame, 24 real switches; the
@@ -1302,11 +1302,11 @@ in the called code must still return into the right view.
   (mostly its DMA); `rt_bands` 2.9%; `split_rec` 2.1%; `rt_ppu_write_2006`
   1.9%; `tpl_apply_obj` 1.6%; game code 34.9%.
 * **The intro** (power-on to the title menu: the bench's VERIFY run 1318
-  SNES frames, 1330 at 4d3055d; the plain build reaches the title menu at
-  frame 1322, 1334 at 4d3055d; the NES 1246). Per logic frame of the plain
+  SNES frames, 1330 at 4f35b29; the plain build reaches the title menu at
+  frame 1322, 1334 at 4f35b29; the NES 1246). Per logic frame of the plain
   build, the SNES's emulated frame less the NES's: 59 after the boot (the SNES's later start), 60 from logic frame
   300 (the rain), then about +2 at each box scene and +6 in the last
-  stretch: 75 at the title menu (87 at 4d3055d). The NES itself lags a
+  stretch: 75 at the title menu (87 at 4f35b29). The NES itself lags a
   frame in some of the box scenes' windows. What costs the frames
   (TIME_LOG, the tpl_check exits logged): each screen change starts a chain
   of full builds. The new screen's frame end (rows: all 60 dirty after the
@@ -1470,7 +1470,7 @@ in the called code must still return into the right view.
   drift per logic frame as before (lagdrift: 59, 60, 61; the box scene's
   +1 moves between scenes with the timing: it is the post-load vblank, see
   below). VERIFY pictures (introcmp) 1208 of 1210, stagecmp 1947 / 1818,
-  as at 918c7e0.
+  as at c2e80ef.
 * **Checked** (U): the backdrop's flashes and other palette-only frames
   build no picture: the 44 full builds of the intro (TLOG 15) are the
   screen loads' four each; the palette is not in a template's signature.
@@ -1479,7 +1479,7 @@ in the called code must still return into the right view.
   and stage 2 +64 at the end (of which 62 at the start, the boot), stage
   2 2P +49 (the NES lags more there), stage 3 +273: the SNES lags about
   14 frames per 100 logic frames in stage 3 (bench: lag 11.7%, lag-free
-  90.7%, work per logic frame 100.9%), 280 at 918c7e0. Stage 3's lag is
+  90.7%, work per logic frame 100.9%), 280 at c2e80ef. Stage 3's lag is
   timing, not the CPU's total (the lag-free figure is under 91): left.
 * **The pads from the auto-joypad read** (U; ppu.asm `rt_read_pads`,
   nmi.asm turns NMITIMEN bit 0 on). The NES loop's 8 serial reads through
@@ -1561,7 +1561,7 @@ in the called code must still return into the right view.
   emulated frame less the NES's, against logic frame 0; the boot's offset
   is +62 at logic frame 100; tests/test_snes_drift.py):
 
-  | play | 1311c7b | now |
+  | play | f52e2a0 | now |
   |---|---:|---:|
   | stage 1 | +66 | +65 |
   | stage 2 | +64 | +63 |
@@ -1571,7 +1571,7 @@ in the called code must still return into the right view.
   | stages 4, 5, 6, 7 | | +65 each |
 
   (W, below: stage 3 2P, the test's own figure from logic frame 300
-  (where the offset is +60): +238 at a2f2386, +126 now.)
+  (where the offset is +60): +238 at b05686e, +126 now.)
 
   Stage 3 in two players is still behind: its last part (logic frames
   ~2800-3300, both players and many enemies) takes 102% of a frame lag-free
@@ -1590,7 +1590,7 @@ in the called code must still return into the right view.
 * **Stage 3 in two players** (W). Measured over its last part only
   (scratch W/lfwin.py: lagfree_profile's method counting logic frames
   1180-1500 of the 1500-frame stretch, the idle loop left out): 119.2% of a
-  frame at a2f2386 (the whole stretch 102.4%, as V measured), and per logic
+  frame at b05686e (the whole stretch 102.4%, as V measured), and per logic
   frame (V/lfdist.py) a mean of 106% over logic frames 1180-1350 and 115%
   over 1350-1500 now, the median 111%: the last 150 logic frames (both
   players, five or six enemies) are over a frame on average, not in spikes.
@@ -2009,7 +2009,7 @@ in the called code must still return into the right view.
 * **The waves' peaks, measured per logic frame** (AD; scratch AD/lfdtop.py:
   V/lfdist's overclocked run with the work charged per instruction, summed
   over the logic frames above 100% and printed per frame for the worst).
-  At b739d48 stage2_wave's 96 frames above 100% averaged 106.7%: the
+  At 564ae57 stage2_wave's 96 frames above 100% averaged 106.7%: the
   runtime 62.3 points, the game 44. What the peak frames add to an average
   one is the sprite path (about +9: the sort, obj_draw and its fast part,
   order) and the game's enemy code; about 30 points of the runtime are the
@@ -2135,7 +2135,7 @@ in the called code must still return into the right view.
   TOLERANCE from its lowest point so far, so that where the NES lags more
   than the SNES (stage 2 in two players: -109 by the end of its 1500 logic
   frames, the waves -373, stage 3 in two players -54) the SNES cannot lose
-  those frames back where the NES does not lag. At e7306a7 every play is
+  those frames back where the NES does not lag. At 859b162 every play is
   at most +2 from its lowest (the stage start's load, logic frame 1381 or
   1394).
 * **Where it stands** (AE): stage2_wave per logic frame (AD/lfdtop.py,
@@ -2294,18 +2294,18 @@ in the called code must still return into the right view.
 
 ### 9.3 The split (2027-01)
 
-The port moved from tmnt3-disassembly (up to a765873) to its own
+The port moved from tmnt3-disassembly (up to 01dad04) to its own
 repository, tmnt3-snes, with its history; the disassembly keeps no SNES
 code. Its 59 SNES conditionals (`.ifdef`/`.ifndef SNES`, and one
 `.elseif .defined(SNES)` in a VERIFY chain) in banks 0, 1, 12, 26, 30 and
 31, `main.asm` and `nes.inc` became the 45 label-anchored hunks of
 `snes/patches/`, and `hw.inc`'s SNES half `snes/include/hw.inc` (README:
 Patches). The first
-build from a hook-free disassembly was compared with a765873's
+build from a hook-free disassembly was compared with 01dad04's
 (`tools/snes/romcmp.py`): the same 2 MB but for the build id at
 `$7FE0-$7FFF` (now this repository's commit) and the header checksum
 words (`$FFDC-$FFDF` of each of the 17 views' banks), which follow from
-it. So every gate passed at a765873 holds for it.
+it. So every gate passed at 01dad04 holds for it.
 
 ## 10. Build id
 
@@ -2318,7 +2318,7 @@ zero-filled field:
 
 `<sha>` is `git rev-parse --short=7 HEAD` of **this repository,
 tmnt3-snes** (since the split from the disassembly; before it, of
-tmnt3-disassembly, where the port lived up to its commit a765873), the same
+tmnt3-disassembly, where the port lived up to its commit 01dad04), the same
 as in the ROM file names (`tmnt3-snes-<sha>.sfc`); `+` means the tree had
 uncommitted changes to tracked files, or the disassembly checkout the build
 took its source from (`$TMNT3_DISASM`, `tools/snes/disasm.py`) was not the

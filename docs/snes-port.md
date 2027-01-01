@@ -659,7 +659,7 @@ SNES B and A → NES A (jump), Select, Start, D-pad.
 
 ### 4.0 Since the split
 
-The port left tmnt3-disassembly after its commit a765873 (README:
+The port left tmnt3-disassembly after its commit 01dad04 (README:
 History). The disassembly is now the NES game only, with no trace of the
 port: its `src/hw.inc` macros assemble to the NES instructions and nothing
 else, and the `.ifdef SNES` blocks described below (4.1, the notes in

@@ -5197,7 +5197,7 @@ story_delta: .byte 2, 2, 3, 3, 3, 3, 2, 2, 2, 3, 3, 3
 ; split 1: A (16) = hud_vram_addr. The status bar's line is the same in
 ; every stage (NES line 190, 189 in stage 3): a line out of HUD_MIN-HUD_MAX
 ; (the IRQ model off in a lagging frame: the status bar drawn 40-55 lines
-; too high was reported on 04001eb) takes the last good one, and the two
+; too high was reported on 917a371) takes the last good one, and the two
 ; other splits move with it
 HUD_MIN = 186
 HUD_MAX = 196

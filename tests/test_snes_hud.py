@@ -1,6 +1,6 @@
 """The status bar on the SNES against the NES while stage 1 scrolls
 vertically (the HUD moves between its three places in the nametables,
-hud_location_vram; reported on 04001eb: the status bar drawn 40-55 lines
+hud_location_vram; reported on 917a371: the status bar drawn 40-55 lines
 too high, or as garbage, while the screen scrolled down).
 
 Stage 1's play (plays.py, VERIFY builds): the play spends logic frames
@@ -119,7 +119,7 @@ def test_status_bar_redraw_keeps_the_picture():
     vertical scroll takes the camera into another HUD zone) turns rendering
     off in the last IRQ, below the picture, and the NMI turns it back on:
     the NES shows every picture. The SNES showed 5 black frames (reported
-    on 10f3ab6, stage 1's dock): rt_frame_end took the mask at the frame's
+    on b0c1169, stage 1's dock): rt_frame_end took the mask at the frame's
     end for the whole picture. The redraw started by hand at stage 1's
     start, where the status bar is (the same tiles drawn again)."""
     sfc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

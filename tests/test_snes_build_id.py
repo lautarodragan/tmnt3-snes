@@ -16,10 +16,10 @@ SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
 
 
 def test_tag_bytes():
-    t = build_id.tag_bytes("10f3ab6+")
+    t = build_id.tag_bytes("b0c1169+")
     assert len(t) == build_id.SIZE
-    assert t.startswith(b"TMNT3SNES:10f3ab6+\x00")
-    assert build_id.find_ids(b"xx" + t + b"yy") == ["10f3ab6+"]
+    assert t.startswith(b"TMNT3SNES:b0c1169+\x00")
+    assert build_id.find_ids(b"xx" + t + b"yy") == ["b0c1169+"]
     assert build_id.find_ids(b"xx" + build_id.tag_bytes("unknown")) == ["unknown"]
     assert build_id.find_ids(b"TMNT3SNES:nothex\x00") == []
 

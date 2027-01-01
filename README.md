@@ -167,13 +167,13 @@ when its tree had changes or the disassembly checkout was not
 ## History
 
 The port was developed inside tmnt3-disassembly up to its commit
-[a765873](https://github.com/lautarodragan/tmnt3-disassembly/commit/a765873)
+[01dad04](https://github.com/lautarodragan/tmnt3-disassembly/commit/01dad04)
 and moved here with its history (`git filter-repo` of the port's paths:
 `snes/`, `tools/snes/`, the SNES tests, docs and core patches;
 `tools/emu/snes.py` became `tools/snes/emu.py`, `tools/compare.py` and
 `tools/parity.py` moved under `tools/snes/`, `src/hw.inc`'s SNES half and
 `src/hw_stubs.inc` became `snes/include/`). The `.ifdef SNES` blocks the
 disassembly had became `snes/patches/`; the first build here is
-byte-identical to a765873's but for the build id and the header checksum.
+byte-identical to 01dad04's but for the build id and the header checksum.
 Older notes in the docs name paths as they were then (`src/` is the
 disassembly's; an `.ifdef SNES` block is now a hunk of `snes/patches/`).
