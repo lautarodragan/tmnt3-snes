@@ -842,6 +842,14 @@
 +.endif
  .ifdef VERIFY
      ; VERIFY builds (tools/shift.py, tools/shift_check.py): no stirring, whose
+@@ nmi_handler @@
+     jsr run_game_frame
+     jsr draw_objects
++.ifdef SPC_DRIVER
++    jsl rt_snd_sel_end          ; (the SPC700 driver build: bank_select_copy as sound_frame left it)
++.endif
+     lda #$00
+     ldx ppu_queue_end
 @@ nmi_lagged @@
      pla
      rti

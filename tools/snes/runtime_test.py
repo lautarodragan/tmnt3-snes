@@ -43,6 +43,7 @@ from tools.snes.chr import to_snes_2bpp  # noqa: E402
 from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
+TEST_BUILD = os.path.join(BUILD, "rt_test")   # the test ROM's sound program and layout
 MODULES = ["ppu", "oam", "vblank", "apu", "data", "verify", "init"]
 REG_EVENTS = {0x2000: 1, 0x2001: 2, 0x2003: 4, 0x2004: None, 0x2005: 5, 0x2006: 6, 0x2007: 7,
               0x8000: 10, 0x8001: 11, 0xA000: 12}
@@ -209,7 +210,7 @@ def record(play_name, frames, rom=None, shots=()):
 def assemble(apu=False):
     os.makedirs(BUILD, exist_ok=True)
     objs = []
-    flags = ["--cpu", "65816", "-I", "snes", "-I", "snes/runtime", "-I", "build/snes",
+    flags = ["--cpu", "65816", "-I", "snes", "-I", "snes/runtime", "-I", TEST_BUILD, "-I", "build/snes",
              "--bin-include-dir", "build/snes", "-D", "RT_TEST"]
     from tools.snes import views
     views.main(["--table", os.path.join(BUILD, "view_table.bin")])
@@ -235,9 +236,11 @@ def build_rom(rec, nes_path, apu=False, out=None):
     """The test ROM for a recording; nes_path: the NES build (or ROM) the data comes from."""
     from tools.snes import apu_build
     image, _ = apu_build.build(nes_path, disasm.CDL)
-    apu_bin = os.path.join(BUILD, "apu.bin")
+    # (its own sound program and layout: not `make snes`'s, whose options may differ)
+    os.makedirs(TEST_BUILD, exist_ok=True)
+    apu_bin = os.path.join(TEST_BUILD, "apu.bin")
     open(apu_bin, "wb").write(image)
-    items, next_bank = layout.build(nes_path, apu_bin)
+    items, next_bank = layout.build(nes_path, apu_bin, TEST_BUILD)
     code, labels = assemble(apu)
     trace = b"".join(rec.frames)
     start = next_bank * 0x10000

@@ -1030,7 +1030,7 @@ SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
 ; has sound_channel_id+4 and +5 on ports 2 and 3 (rt_snd_sync).
 .ifdef SPC_DRIVER
 .export rt_snd_start, rt_snd_stop, rt_snd_ch4, rt_snd_clear7, rt_snd_tick, rt_snd_sync, snd_items
-.export rt_snd_feed, rt_snd_sel, snd_drain
+.export rt_snd_feed, rt_snd_sel, rt_snd_sel_end, snd_drain
 .import rt_bank_select
 .import rt_irq_line, fe_win
 
@@ -1054,6 +1054,7 @@ snd_run_hint:   .res 1              ;   channels (0 nothing, 1 one plays, 2 none
 snd_prev:       .res 1              ; port 1 before the last run (0: not ready then: not known)
 snd_pstart:     .res 1              ; the last run starts a pause (no channel loop)
 snd_nruns:      .res 1              ; runs since the last rt_snd_sel
+snd_pend:       .res 1              ; rt_snd_sel left SEL_MARK: resolved at the next run or the frame's end
 
 .segment "CODE"
 
@@ -1120,12 +1121,85 @@ snd_apu_req:
     plp
     rtl
 
+.segment "CODE2"           ; (no room in the runtime's bank)
+; A (port 1 after the pending run: bit 3) into bank_select_copy and the bank
+; select where they still have rt_snd_sel's mark (8-bit A, not kept)
+.proc snd_sel_resolve
+    .a8
+    and #$08
+    beq :+
+    lda #$FF                ; ($46 - $47)
+:   clc
+    adc #$47
+    pha
+    lda f:BANK_SELECT_COPY
+    cmp #SEL_MARK
+    bne :+
+    lda 1,s
+    sta f:BANK_SELECT_COPY
+:   lda f:rt_bank_select
+    cmp #SEL_MARK
+    bne :+
+    lda 1,s
+    sta f:rt_bank_select
+:   pla
+    lda #0
+    sta f:snd_pend
+    rtl
+.endproc
+
+; from the game's NMI handler before its logic frame ends (bank 31,
+; nmi_handler): rt_snd_sel's mark resolved (waiting for the sound program's
+; answer if it has not run the driver yet). Keeps every register and the flags
+.proc rt_snd_sel_end
+    php
+    sep #$20
+    .a8
+    pha
+    lda f:snd_pend
+    beq :+
+    jsl snd_wait
+    lda f:APUIO1
+    jsl snd_sel_resolve
+:   pla
+    plp
+    rtl
+.endproc
+
+; every message sent played (the items not sent yet stay for their run): none on
+; its way or queued, the sound program ready (8-bit A, not kept)
+.proc snd_wait
+    .a8
+@wait:
+    jsl rt_apu_poll
+    lda f:apu_queued
+    ora f:apu_chunk
+    bne @wait
+    lda f:APUIO1
+    and #$10
+    beq @wait
+    rtl
+.endproc
+.segment "CODE"
+
 ; (rt_snd_tick, CODE2) for rt_snd_sel: one more run; port 1 before it if the
 ; sound program has played every message so far (else 0); no pause start yet.
 ; 8-bit A, not kept
 .segment "CODE2"
 .proc snd_tick_pre
     .a8
+    lda f:snd_pend          ; (the last rt_snd_sel's answer: its run done now, or
+    beq @go                 ; waited for, before this one goes)
+    lda f:apu_chunk
+    ora f:apu_queued
+    bne :+
+    lda f:APUIO1
+    and #$10
+    bne :++
+:   jsl snd_wait
+:   lda f:APUIO1
+    jsl snd_sel_resolve
+@go:
     lda f:snd_nruns         ; (rt_snd_sel: this run's, and port 1 before it if the
     inc a                   ; sound program has played every message so far)
     sta f:snd_nruns
@@ -1618,7 +1692,13 @@ rt_apu_stream:              ; the ring's sample as the sound program has it (apu
 ; the driver; so, from the run's items and port 1 before it (bit 5: the next
 ; run finds a channel playing if its items start or stop nothing; bit 6: the
 ; fade at its last two steps), without waiting where that tells (a single run,
-; the hint known), else waiting for the answer. Keeps every register and the flags
+; the hint known); else a mark ($4F: the bank select $47, bits 3-5 unused) in
+; both, which the answer replaces at the next run or at the logic frame's end
+; (rt_snd_sel_end) where nothing wrote them since (the game writes the two
+; together; its IRQ handlers copy bank_select_copy to the bank select, the
+; mark with it). Keeps every register and the flags
+SEL_MARK = $4F
+BANK_SELECT_COPY = $0000E9
 .proc rt_snd_sel
     php
     rep #$30
@@ -1657,13 +1737,15 @@ rt_apu_stream:              ; the ring's sample as the sound program has it (apu
     bne @set
     bra @out
 @wait:
-    jsl snd_drain
-    lda f:APUIO1
-    and #$08
-    beq @out
+    lda #SEL_MARK           ; (not known yet: a mark, resolved when the sound program
+    sta f:BANK_SELECT_COPY  ; has answered, snd_sel_resolve)
+    sta f:rt_bank_select
+    lda #1
+    sta f:snd_pend
+    bra @out
 @set:
     lda #$46
-    sta a:$00E9             ; bank_select_copy (DB the game's: its RAM's mirror)
+    sta f:BANK_SELECT_COPY
     sta f:rt_bank_select
 @out:
     rep #$30

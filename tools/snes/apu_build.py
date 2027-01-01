@@ -323,6 +323,7 @@ IPL = 0xFFC0
 RING_MIN = 0x2000       # a DMC sample longer than this (BRR bytes) plays from the ring
 ST_PER = 128            # timer 0's divider: 8 kHz / 128, a count every 16 ms
 ST_MARGIN = 48          # blocks the ring's writes stay behind the DSP's reads
+TICK_PER = 104          # timer 1's divider: a run's apply 13 ms after its message (tick_wait)
 FAST_CHUNK = 85         # the loader's transfers to a chunk (255 bytes)
 ST_K = 4                # the ring's blocks to a data message
 ST_SINK = 0x0E70        # where a data message not asked for goes (36 bytes free in the tables)
@@ -389,6 +390,7 @@ tick_req:
 	mov a, snd_p1
 	mov snd_paused, a
 	mov snd_sel, #0
+	mov snd_ran, #1
 	call !sound_frame
 	jmp !tick_next
 tick_not_run:
@@ -433,6 +435,61 @@ tick_reg:
 	call !snd_wx0
 tick_skip:
 	jmp !tick_next
+
+; the apply of a message with a run at a fixed time after it came (timer 1:
+; TICK_PER counts of 8 kHz), not when the driver is done (2-11 ms): the
+; audio's latency that of the default build's packets, without the driver's
+; time in it; at once if the next message is already coming
+snd_ran = $EB
+tick_t1:
+	mov $F1, #$81           ; (timer 1 off and on: from 0; timer 0 runs on)
+	mov $F1, #$83
+	mov a, $FE
+	mov snd_ran, #0
+	ret
+; after the items: the echo (sound_channel_id+4, +5), port 1's flags and
+; request; ready for the next message (port 1) while the apply waits
+tick_post:
+	mov a, !$0110
+	mov $F6, a
+	mov a, !$0111
+	mov $F7, a
+	call !snd_flags
+	call !st_status
+	mov a, st_stat
+	mov $F5, a
+	ret
+; (the ring's data messages are taken while it waits: not the apply's time)
+tick_wait:
+	mov a, snd_ran
+	beq tick_wait_out
+tick_wait_loop:
+	mov a, $F4
+	cmp a, tok
+	beq tick_wait_t
+	mov a, $F5
+	cmp a, #$40
+	bne tick_wait_out       ; (the next message: the apply now, then that)
+	mov a, $F4
+	mov tok, a
+	mov a, $F5
+	mov wire+0, a
+	mov a, $F6
+	mov wire+1, a
+	mov a, $F7
+	mov wire+2, a
+	mov a, tok
+	mov $F4, a
+	mov $F5, #0
+	call !st_data_sub
+	mov a, st_stat
+	mov $F5, a
+	bra tick_wait_loop
+tick_wait_t:
+	mov a, $FE
+	beq tick_wait_loop
+tick_wait_out:
+	ret
 
 ; after a message's run: port 1's bits for bank_select_copy (snes/runtime/apu.asm
 ; rt_snd_sel): 3 the run stored $46 there; 5 the next run will (a channel's id
@@ -550,8 +607,12 @@ st_status_out:
 	mov st_stat, a
 	ret
 
-; a data message (wire+0 $40: its header received)
+; a data message (wire+0 $40: its header received), from main or while an
+; apply waits (tick_wait)
 st_data:
+	call !st_data_sub
+	jmp !main
+st_data_sub:
 	mov st_dst, #<ST_SINK
 	mov st_dst+1, #>ST_SINK
 	mov a, st_on
@@ -624,8 +685,7 @@ st_data_restore:
 	mov st_hi, #0
 	mov st_hi+1, #0
 st_data_out:
-	call !st_status
-	jmp !main
+	jmp !st_status
 
 ; the DMC voice keyed on with srcn (dmc_found): the ring's sample or another
 st_keyon:
@@ -760,12 +820,12 @@ def _driver_apu_text(thresholds):
     sub("\tcall wire_len           ; (the masks: the length)", "\tcall tick_len")
     sub("\tmov $F5, #0             ; busy with it\n",
         "\tmov $F5, #0             ; busy with it\n\tbbs wire+0.6, tick_data\n"
-        "\tcall !tick\n\tjmp !tick_apply\ntick_data:\n\tjmp !st_data\n")
+        "\tcall !tick_t1\n\tcall !tick\n\tcall !tick_post\n\tcall !tick_wait\n\tjmp !tick_apply\n"
+        "tick_data:\n\tjmp !st_data\n")
     sub("main:\n\tmov $F5, #$52", "main:\n\tmov $F5, st_stat")
     sub("\tmov kon, #0\n\tmov kof, #0\n", "tick_apply:\n\tmov kon, #0\n\tmov kof, #0\n")
     sub("no_kon:\n\tjmp !main",
-        "no_kon:\n\tmov a, !$0110          ; (the echo: sound_channel_id+4, +5)\n\tmov $F6, a\n"
-        "\tmov a, !$0111\n\tmov $F7, a\n\tcall !snd_flags\n\tcall !st_status\n\tjmp !main")
+        "no_kon:\n\tjmp !main")
     # the length level from the thresholds (lookup: a = period high, y = low)
     sub("lookup:\n\tclrc\n", "lookup:\n\tmov lk_hi, a\n\tclrc\n")
     lv = ("\tmov a, y\n\tmov y, lk_hi\n\tmov k, #0\n" +
@@ -782,7 +842,8 @@ def _driver_apu_text(thresholds):
              "\tmov st_on, #3\n\tmov st_first, #1\n\tmov st_wp, #<FILL0\n\tmov st_wp+1, #>FILL0\n"
              "\tmov st_left, #<ST_FILL\n\tmov st_left+1, #>ST_FILL\n"
              "\tmov st_rl, #<ST_F0M\n\tmov st_rl+1, #>ST_F0M\n"
-             "\tmov $FA, #ST_PER\n\tmov $F1, #$81\n\tmov a, $FD\n\tcall !st_status\n")
+             "\tmov $FA, #ST_PER\n\tmov $FB, #TICK_PER\n\tmov $F1, #$81\n\tmov a, $FD\n"
+             "\tcall !st_status\n")
     sub("\n\tmov x, #0\ndsp_init_loop:", "\n" + init + "\tmov x, #0\ndsp_init_loop:")
     # the DMC voice: the ring's loop point is not its end; a key-on or a stop
     # tells the ring
@@ -802,10 +863,10 @@ def _ring_msgs(rb, nb):
 
 def _ring_consts(ring, rb, nb, srcn, pace, f0):
     return ("FADE_STEPS = $0130\nSND_IDS = $010C\nRING = $%04X\nRING_SRCN = %d\nST_RB = %d\nST_MSGS = %d\nST_FILL = %d\n"
-            "ST_WRAP = %d\nST_PACE = %d\nST_MARGIN = %d\nST_PER = %d\nST_K = %d\n"
+            "ST_WRAP = %d\nST_PACE = %d\nST_MARGIN = %d\nST_PER = %d\nTICK_PER = %d\nST_K = %d\n"
             "ST_KB = %d\nST_XF = %d\nST_SINK = $%04X\nFILL0 = $%04X\nST_F0M = %d\n" % (
                 ring, srcn, rb, _ring_msgs(rb, nb), (f0[1] + rb) // ST_K, 1 if nb > rb else 0,
-                pace, ST_MARGIN, ST_PER, ST_K, 9 * ST_K, 3 * ST_K, ST_SINK, f0[0], f0[1] // ST_K))
+                pace, ST_MARGIN, ST_PER, TICK_PER, ST_K, 9 * ST_K, 3 * ST_K, ST_SINK, f0[0], f0[1] // ST_K))
 
 
 def build_driver(nes_path, cdl_path, lbl=None):

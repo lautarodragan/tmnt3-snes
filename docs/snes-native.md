@@ -500,9 +500,18 @@ standalone test.**
     (snd_hints: a song or effect start, one plays; a stop, none; a DMC
     sample, no change; id 0, a fade, bank 5's store: not known) and port 1
     before the run it sets bank_select_copy and rt_bank_select to $46 where
-    the NES does, waiting for the sound program's answer only where that
-    does not tell (runs owed, a hint not known, the fade's last steps; stage
-    2: 5 of 3247 calls). Not emulated: R6 mapped to the last channel's bank
+    the NES does (stage 2: 3242 of 3247 calls). Where that does not tell
+    (runs owed, a hint not known, the fade's last steps) it leaves a mark in
+    both, $4F (the bank select $47 to the MMC3 and the runtime: bits 3-5 are
+    not used), which the answer replaces at the next run (snd_tick_pre) or
+    before the logic frame ends (rt_snd_sel_end, from nmi_handler), where
+    nothing wrote them since: every write of bank_select_copy in the game
+    goes with a bank select write, and its readers (the IRQ handlers' exits,
+    update_sound_lagged, nmi_lagged) only copy it to the bank select, the
+    mark with it. (Waiting for the answer at update_sound instead made the 2P
+    stages lag on: a lagging frame's update_sound carries a run owed, whose
+    wait for the sound program's two runs made the next frame lag too: stage
+    3 2P drifted +38.) Not emulated: R6 mapped to the last channel's bank
     (never read through, as before).
   The registers sound_frame leaves: X as before (rt_snd_tick); A is
   overwritten by run_game_frame's first load; C is update_sound's in the
@@ -510,8 +519,31 @@ standalone test.**
   last channel's update's on the NES, update_sound's $47 here) is not known
   to be read: not proven by reading every path, but no difference in the
   16,700 logic frames of the parity plays.
-* Not run on the driver build yet: introcmp, stagecmp, the drift test,
-  bsnes, the full suite.
+* **The apply's latency (SP2).** The sound program ran the driver as the
+  tick came and applied the packet when done: the audio 10 ms earlier
+  against the picture than the default build's (avsync), and with the
+  driver's time in it (2-11 ms). Now a message with a run is applied at a
+  fixed time after it came, 13 ms (timer 1, TICK_PER = 104 counts of
+  8 kHz; a song's start, the longest run, is done by then), or at once
+  when the next message comes first (runs owed); port 1 says ready before
+  the wait (tick_post: the echo, the flags, the request), and the ring's
+  data messages are taken during it without the apply (tick_wait). Audio
+  against Mesen from power-on (SP/avsync.py, 2 s windows from NES frame
+  300): the SNES's audio behind its picture, relative to the NES, +1, -1,
+  -11, +1, -4, -5, -3, 0 ms (the default build 0, -2, -12, 0, -1, -2, -2,
+  0; before, -9 to -13 in most windows), envelope correlation 0.97, 0.45,
+  0.62, 0.59, 0.65, 0.74, 0.85, 0.89 (the default 0.97, 0.37, 0.63, 0.73,
+  0.55, 0.58, 0.67, 0.87). Title to stage 1 (power-on, sync.start_game):
+  $BB's audio the default build's (correlation 1.000 per 100 ms window).
+* **Gates on the driver build (SP2)**: `make snes SPC_DRIVER=1`; tests 60
+  passed, 4 skipped (the drift test included); SNES_PARITY=1 5 passed;
+  introcmp 1210/1210 (P/introcmp_split.py, at offset 2 as the default);
+  stagecmp stage 3 1832, stage 2 1949, stage 3 2P 1827 (the default's);
+  first picture at frame 70 (default 71). tools/snes/runtime_test.py no longer
+  writes build/snes/apu.bin and layout.* (its test ROM's are in
+  build/snes/rt_test): a test run left the default build's sound program
+  there, and the driver build's VERIFY ROMs built after it (the story and
+  drift tests) hung at the upload.
 * Left, in order: the gates above on the driver build; the waves'
   remaining cost (the messages' polls); then the default. (Done by SP2: the
   ARAM, $BB at its full rate through the ring; the boot, the loader and the
