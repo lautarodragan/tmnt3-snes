@@ -226,9 +226,10 @@ def _lines(path):
         yield "%s:%d" % (path, n), line.split(";")[0].rstrip()
 
 
-def assemble(path, layout=None):
+def assemble(path, layout=None, labels=None):
     """(start address, bytes) of the source file; `layout`, a list, gets
-    (where, address, zeros added, reason) of each .org."""
+    (where, address, zeros added, reason) of each .org; `labels`, a dict,
+    every label and constant with its value."""
     stmts = []
     for where, line in _lines(path):
         s = line.strip()
@@ -308,6 +309,8 @@ def assemble(path, layout=None):
     result = run(symbols, True)
     if layout is not None:
         layout += gaps
+    if labels is not None:
+        labels.update(symbols)
     return result
 
 

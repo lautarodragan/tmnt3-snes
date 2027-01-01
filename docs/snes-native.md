@@ -306,6 +306,89 @@ escalation rule this milestone comes before the remaining generic cuts.
 * The option "the music never freezes" (the SPC ticking on its own timer)
   comes for free afterwards, off by default.
 
+**Status (SP, 2027-01): what the driver touches, the translation, its
+standalone test.**
+* The driver's RAM is $00D0-$00DF (sound_channel_flags is 6 bytes,
+  $DA-$DF), $0100-$01AD and $07C0-$07FB (sound_ptr, the loops, the
+  returns). Outside bank 26, every instruction the CDL marks as code with
+  an operand there (scratch SP/ramreaders.py), and every access in Mesen
+  runs with the read and write watch on those ranges (SP/dynreaders.py,
+  stage 8 to the ending, 20000 frames): bank 8's area_clear_step_1 reads
+  sound_channel_id+5 and +4 (run in the stage 8 play); bank 5's
+  dirtbag_cart_start writes 0 to sound_channel_id+4; bank 31's reset clears
+  all of it (the SPC starts cleared too); and **bank 30's clear_game_ram /
+  clear_stage_ram zero $0400-$07FF, the driver's $07C0-$07FB included**
+  (4 times in the stage 8 play): a request of its own ("clear the stream
+  state"). The driver reads one byte of the game's, game_paused ($45: sent
+  with each tick), and writes bank_select_copy and the MMC3 (sound_frame's
+  map of each channel's bank: the NES-visible side stays with the 65816).
+* The data: bank $1A's from note_periods_low ($AEF2-$BFB7, 4.3 KB: the
+  tables, the effect and song headers, the envelopes, songs $AF-$B2),
+  $1B ($C001-$DFDE: the effects and songs $A9-$AE), $1C ($C001-$DFAE, songs
+  $95-$9A), $1D ($C001-$DFBC, $9B-$A1) and $0F's songs ($CFC0-$DFFF,
+  $A2-$A8; $C000-$CFC0 is the DMC sample $BB, which the sound program has as
+  BRR): 32.9 KB. Each song read alone in the SPC700 model (SP/extents.py,
+  4000 runs) reads 0.1-1.8 KB of its bank over 2-9 pages; every song's
+  data is read by some song (1D's songs $9D-$9F, $A1 and 0F's $A2-$A5 are
+  not in the CDL's traces, but the game names them).
+* ARAM: the sound program now takes $0200-$953B (its code to $061B, the
+  tables, the pitch table $1000-$27FF, the samples $2800-$953B: the DMC
+  sample $BB alone 18.1 KB of BRR, played at each game start: the story's
+  first sound). With the driver's code (4.3 KB) and all the data resident it
+  is about 71 KB; with the pitch table's length levels by thresholds
+  instead of a table (2 KB, the same levels) about 69 KB. **It does not fit
+  in 64 KB without a change to the audio or uploads**: the options are (a)
+  $BB's BRR at half its rate (12.4 kHz, 9 KB less: everything resident, with
+  3 KB to spare), (b) song data uploaded per song (a song's pages of its
+  bank, at most 2.3 KB, about 15 ms of the 65816 at its start, or the start
+  deferred), (c) $BB uploaded when it is asked for (18 KB, 8 frames). Not
+  decided (the owner's call); the integration is behind an option, and its
+  sound program (tools/snes/apu_build.py `--driver`, build_driver) takes
+  (a) for now: apu.s and the tick $0200-$0681, the tables, the pitch table
+  $1000-$1FFF, the samples $2000-$69CB ($BB 9.0 KB), the driver's code
+  $69CB-$7AA9, bank $1D's data at $7B00, $0F's at $9BC0-$ABFF, $1A's at
+  $AEF2-$BFB7, $1B's at $C000, $1C's at $E000-$FFAE: 0.7 KB left at
+  $AC00-$AEF1 and 1.9 KB at $0681-$0DFF.
+* The translation (tools/snes/sound_xlate.py): bank 26's source from
+  sound_start to note_periods_low, instruction by instruction, from the
+  disassembly's own file (so it follows the disassembly like the patches:
+  an instruction it has no translation for stops the build with its line).
+  4.3 KB of SPC700 code, one long branch. Kept exactly: A, X, Y, the flags
+  and the memory of every instruction; where the SPC700 has no such
+  instruction (inc/dec/shifts abs,X; PLA's flags; the inline jump tables
+  after a JSR, whose return address is one less on the 6502; jmp (ind)) a
+  short sequence with the same effect. The APU stores go to the sound
+  program's packet (pkt, its written bits, the running length counters and
+  the DMC command by apu_store's rules); the stream reads through an ARAM
+  copy of sound_stream whose high byte goes through the mapped bank's
+  offset (snd_map, at sound_frame's map of the channel's bank); bank $1A's
+  data stays at its NES addresses.
+* The standalone test (tools/snes/sound_harness.py, tests/
+  test_snes_spc_driver.py): Mesen plays the NES ROM with the write and read
+  watch on the APU and the driver's entry points and records, per run of
+  sound_frame, the requests since the last run (sound_start ids from
+  play_sound, stop_all_sounds, bank 5's store, bank 30's clear, APU stores
+  from outside the driver), game_paused and the APU writes of its packet;
+  the translated driver runs in a Python SPC700 model (tools/snes/spc_cpu.py)
+  with the same requests and ticks. **Every run the same APU writes in the
+  same order**: stage 1, 2, 2_wave, 3, 3_2p, 4, 5, 6, 7 (12000 runs each)
+  and 8 (20000), from power-on (title, menus, the story, the stages, the
+  bosses). (The IRQs come in the runs: a run ends at update_sound's store of
+  sound_call_busy or update_sound_lagged's of bank_select_copy.)
+* The SPC700's time (the model's cycle count, by the manual's table):
+  2300-2700 cycles a run on average, 6700-6900 at the 99th percentile,
+  10600-11100 at the most (a song's start: start_song's loops, set_note_length's
+  and scale_by_timer's loops, up to 256 adds: the SPC700's MUL would cut
+  them), of about 17000 a frame; the packet's apply (apu.s) adds a few
+  hundred.
+* Left, in order: the ARAM decision (above); the tick protocol in apu.s
+  (the requests and game_paused in, sound_frame, the apply; the channel 4
+  and 5 ids out); the 65816 side (play_sound, stop_all_sounds, bank 5's and
+  bank 30's stores as requests; sound_frames a tick; bank 8's reads of the
+  ids from the echo of the last run and the requests since; init_apu's
+  stores as requests), behind an assemble-time option; then the in-game
+  gates and the measurement.
+
 ## 7. The IRQ replay, handler by handler
 
 The replay stays as the fallback. Each handler with a native equivalent is
