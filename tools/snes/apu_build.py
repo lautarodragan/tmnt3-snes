@@ -388,6 +388,7 @@ tick_req:
 	bne tick_not_run
 	mov a, snd_p1
 	mov snd_paused, a
+	mov snd_sel, #0
 	call !sound_frame
 	jmp !tick_next
 tick_not_run:
@@ -432,6 +433,46 @@ tick_reg:
 	call !snd_wx0
 tick_skip:
 	jmp !tick_next
+
+; after a message's run: port 1's bits for bank_select_copy (snes/runtime/apu.asm
+; rt_snd_sel): 3 the run stored $46 there; 5 the next run will (a channel's id
+; not 0 after this run, the fade's next step done: 1 stops everything, 2 ends
+; channels 2 and 3), if its message starts or stops nothing; 6 the fade at
+; those steps
+snd_fl = $EA
+snd_flags:
+	mov snd_fl, #0
+	mov a, snd_sel
+	beq snd_flags_p
+	mov snd_fl, #$08
+snd_flags_p:
+	mov a, !FADE_STEPS
+	beq snd_flags_ids
+	cmp a, #3
+	bcs snd_flags_ids
+	or snd_fl, #$40
+snd_flags_ids:
+	mov y, a
+	cmp y, #1
+	beq snd_flags_out
+	mov x, #5
+snd_flags_loop:
+	mov a, !SND_IDS+x
+	beq snd_flags_next
+	cmp y, #2
+	bne snd_flags_any
+	cmp x, #2
+	beq snd_flags_next
+	cmp x, #3
+	beq snd_flags_next
+snd_flags_any:
+	or snd_fl, #$20
+	ret
+snd_flags_next:
+	dec x
+	bpl snd_flags_loop
+snd_flags_out:
+	ret
 """
 
 STREAM = """
@@ -446,9 +487,9 @@ STREAM = """
 ; load the ring nor FILL0 (bank $1C's songs: none plays before the intro's
 ; music, long after): the 65816 sends them first ("fill": FILL0's ST_F0
 ; blocks, then the ring's ST_RB). The 65816 sends when port 1 asks for it
-; (st_stat): $53 the next ST_K blocks, $54 the first of a restore (block 0),
-; $55 the first of a play (block ST_RB), $56 the first of the fill; $52
-; nothing. A data message: a header
+; (st_stat): $13 the next ST_K blocks, $14 the first of a restore (block 0),
+; $15 the first of a play (block ST_RB), $16 the first of the fill; $12
+; nothing (bit 4: ready for a message; bits 3, 5, 6: snd_flags). A data message: a header
 ; (wire+0 $40, +1, +2 the index of its first block), then ST_XF transfers of
 ; 3 bytes (ST_K blocks), received here straight into the ring; taken only if
 ; it is the one asked for (else into ST_SINK).
@@ -477,7 +518,7 @@ st_status:
 	mov a, #$FF
 st_status_t:
 	mov st_time, a
-	mov st_stat, #$52
+	mov st_stat, #$12
 	movw ya, st_left
 	beq st_status_out
 	mov a, st_on
@@ -492,18 +533,21 @@ st_status_t:
 	cmpw ya, st_need
 	bcc st_status_out
 st_status_want:
-	mov st_stat, #$53
+	mov st_stat, #$13
 	mov a, st_first
 	beq st_status_out
-	mov st_stat, #$54
+	mov st_stat, #$14
 	mov a, st_on
 	cmp a, #2
 	beq st_status_out
-	mov st_stat, #$55
+	mov st_stat, #$15
 	cmp a, #1
 	beq st_status_out
-	mov st_stat, #$56
+	mov st_stat, #$16
 st_status_out:
+	mov a, st_stat
+	or a, snd_fl
+	mov st_stat, a
 	ret
 
 ; a data message (wire+0 $40: its header received)
@@ -721,7 +765,7 @@ def _driver_apu_text(thresholds):
     sub("\tmov kon, #0\n\tmov kof, #0\n", "tick_apply:\n\tmov kon, #0\n\tmov kof, #0\n")
     sub("no_kon:\n\tjmp !main",
         "no_kon:\n\tmov a, !$0110          ; (the echo: sound_channel_id+4, +5)\n\tmov $F6, a\n"
-        "\tmov a, !$0111\n\tmov $F7, a\n\tcall !st_status\n\tjmp !main")
+        "\tmov a, !$0111\n\tmov $F7, a\n\tcall !snd_flags\n\tcall !st_status\n\tjmp !main")
     # the length level from the thresholds (lookup: a = period high, y = low)
     sub("lookup:\n\tclrc\n", "lookup:\n\tmov lk_hi, a\n\tclrc\n")
     lv = ("\tmov a, y\n\tmov y, lk_hi\n\tmov k, #0\n" +
@@ -757,7 +801,7 @@ def _ring_msgs(rb, nb):
 
 
 def _ring_consts(ring, rb, nb, srcn, pace, f0):
-    return ("RING = $%04X\nRING_SRCN = %d\nST_RB = %d\nST_MSGS = %d\nST_FILL = %d\n"
+    return ("FADE_STEPS = $0130\nSND_IDS = $010C\nRING = $%04X\nRING_SRCN = %d\nST_RB = %d\nST_MSGS = %d\nST_FILL = %d\n"
             "ST_WRAP = %d\nST_PACE = %d\nST_MARGIN = %d\nST_PER = %d\nST_K = %d\n"
             "ST_KB = %d\nST_XF = %d\nST_SINK = $%04X\nFILL0 = $%04X\nST_F0M = %d\n" % (
                 ring, srcn, rb, _ring_msgs(rb, nb), (f0[1] + rb) // ST_K, 1 if nb > rb else 0,

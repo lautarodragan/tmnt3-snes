@@ -55,6 +55,15 @@ from tools.snes import sync
 SFC = os.path.join(ROOT, "build", "tmnt3-snes.sfc")
 
 
+def build_options():
+    """The assemble-time options of the last `make snes` (build/snes/options.txt):
+    ["SPC_DRIVER"] for `make snes SPC_DRIVER=1`, else []."""
+    opts = os.path.join(ROOT, "build", "snes", "options.txt")
+    if os.path.exists(opts) and "SPC_DRIVER=1" in open(opts).read().split():
+        return ["SPC_DRIVER"]
+    return []
+
+
 def verify_roms(tmp):
     """(NES ROM, SNES ROM) of the VERIFY build (-D VERIFY: the RNG from the
     harness's mailbox, tools/emu/sync.py), built into directory tmp from
@@ -74,10 +83,7 @@ def verify_roms(tmp):
     prg = os.path.join(tmp, "program.nes")
     sfc = os.path.join(tmp, "verify.sfc")
     dbg = os.path.join(tmp, "program.dbg")
-    defines = ["VERIFY"]
-    opts = os.path.join(ROOT, "build", "snes", "options.txt")
-    if os.path.exists(opts) and "SPC_DRIVER=1" in open(opts).read().split():
-        defines.append("SPC_DRIVER")     # (the runtime of `make snes SPC_DRIVER=1`)
+    defines = ["VERIFY"] + build_options()  # (the runtime of the last `make snes`)
     run(*disasm.program_ca65(o, defines))
     run("ld65", "-C", "snes/program.cfg", "--dbgfile", dbg, "-o", prg, o)
     run(sys.executable, "-m", "tools.snes.mkrom", "--prg", prg, "--views", "snes/views.txt",

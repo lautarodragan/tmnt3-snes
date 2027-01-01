@@ -472,22 +472,50 @@ standalone test.**
   channel loop, or kept where a pause starts (silence_apu); rt_snd_tick now
   returns that (with sound_paused_last followed on the 65816), which took
   out zp_F1 (stop_all_sounds keeps the caller's X there: 329 frames from
-  power-on) and the stage events' zero-page and object differences. Left
-  (4 of the 5 tests fail): $0008 (from logic frame 259 on, a few frames at
-  a time, NES $6F against $70), $000A, one frame of $0000 and of $00E9, at
-  the stages' events (1606, 1680 ...): most likely Y, which sound_frame
-  leaves as the last active channel's update left it and the 65816 side
-  cannot know without waiting for the sound program's run. Next: find the
-  reader of that Y (the first instruction after update_sound that reads Y
-  before writing it) and either give it the value (the sound program
-  echoes the run's A and Y; the reader waits like rt_snd_sync) or show the
-  difference harmless; until then the driver build is not parity-clean.
+  power-on) and the stage events' zero-page and object differences. The rest
+  (SP2) was not Y: **the driver build's parity is clean** (5 of 5; stage 2,
+  stage 2 2P, stage 1, stage 3, 4150-4220 logic frames each). Three causes:
+  * $0008 from logic frame 259 (NES $6F, SNES $70): load_area_map's pointer
+    to its area's map, one byte later in the SNES program: clear_stage_ram's
+    hunk (`jsr hw_snd_clear7` for `lda #$00`) made bank 30 one byte longer
+    from there on, and its data moved with it. Now the hunk keeps the size:
+    clear_game_ram's last loop and its `rts` go to hw_snd_clear7 in bank 31
+    (`jmp`, padded to the NES size), which clears, sends the request and
+    returns as the loop did (A 0, X 0, Z set, C from the loop's cpx); bank 30
+    is now laid out exactly as in the default build.
+  * $0008-$000A at the stages' events (1680 ...): dispatch_jump_table's
+    return address and target, code addresses of bank 31, whose layout the
+    driver build changes: the parity test's code map was the default build's.
+    tools/snes/bench.py build_options() now gives the options of the last
+    `make snes` to the test's and parity.py's code maps as to the VERIFY
+    ROM, so they are classified as code addresses like the default build's.
+  * $00E9 (one frame of stage 1): bank_select_copy, which sound_frame sets to
+    $46 (and the bank select with it) when its channel loop finds a channel
+    playing, where the driver build left update_sound's $47. The sound
+    program sends, after each run, whether it stored it (port 1 bit 3),
+    whether the next run will find a channel playing if its message starts
+    or stops nothing (bit 5: an id not 0 after the fade's next step) and
+    whether the fade is at its last two steps (bit 6). update_sound
+    (sound_frames_sel, bank 31) then calls rt_snd_sel: from the run's items
+    (snd_hints: a song or effect start, one plays; a stop, none; a DMC
+    sample, no change; id 0, a fade, bank 5's store: not known) and port 1
+    before the run it sets bank_select_copy and rt_bank_select to $46 where
+    the NES does, waiting for the sound program's answer only where that
+    does not tell (runs owed, a hint not known, the fade's last steps; stage
+    2: 5 of 3247 calls). Not emulated: R6 mapped to the last channel's bank
+    (never read through, as before).
+  The registers sound_frame leaves: X as before (rt_snd_tick); A is
+  overwritten by run_game_frame's first load; C is update_sound's in the
+  default build too (rt_sound_take's clc, not sound_frame's cpx); Y (the
+  last channel's update's on the NES, update_sound's $47 here) is not known
+  to be read: not proven by reading every path, but no difference in the
+  16,700 logic frames of the parity plays.
 * Not run on the driver build yet: introcmp, stagecmp, the drift test,
   bsnes, the full suite.
-* Left, in order: sound_frame's Y for the game (parity, above); the gates
-  above on the driver build; the waves' remaining cost (the messages'
-  polls); then the default. (Done by SP2: the ARAM, $BB at its full rate
-  through the ring; the boot, the loader and the fill.)
+* Left, in order: the gates above on the driver build; the waves'
+  remaining cost (the messages' polls); then the default. (Done by SP2: the
+  ARAM, $BB at its full rate through the ring; the boot, the loader and the
+  fill; the parity.)
 
 ## 7. The IRQ replay, handler by handler
 

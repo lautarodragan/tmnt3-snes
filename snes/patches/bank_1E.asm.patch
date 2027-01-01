@@ -76,16 +76,21 @@
 +    .res 113 - (* - flush_ppu_queue), $FF    ; (the NES size: the code after stays where it is)
  ; attract demo: the next demo's area and p1_turtle (from demo_number, which
  ; cycles through 8), 1 player, demo_active = 1.
-@@ clear_stage_ram @@
-     ldx #$58
- loc_1E8260:
+@@ loc_1E8260 @@
+     bne @loop2
+     ldx #$80
 +.ifdef SPC_DRIVER
-+    jsr hw_snd_clear7           ; (the SPC700 driver build: the driver's $07C0-$07FB
-+.else                           ; cleared, a request; then A = 0, bank_1F.asm)
-     lda #$00
++    jmp hw_snd_clear7           ; (the SPC700 driver build: this loop, then the driver's
++    .res 4, $FF                 ; $07C0-$07FB cleared, a request, bank_1F.asm; the NES size)
++.else
+ @loop3:
+     sta ppu_queue,x
+@@ loc_1E8260 @@
+     bne @loop3
+     rts
 +.endif
- @loop:
-     sta zp_00,x
+ ; jsr dispatch_jump_table / .addr table: jumps to entry A of the table that
+ ; follows the jsr (pulls the return address; the caller never returns there).
 @@ far_load_area_map @@
  ; get_bg_collision with map_bank mapped
  far_get_bg_collision:
@@ -148,7 +153,11 @@
      mmc3_bank_stx MMC3_BANK_DATA
      inc sound_call_busy
 -    jsr sound_frame
++.ifdef SPC_DRIVER
++    jsr sound_frames_sel        ; (the SPC700 driver build: bank_select_copy as sound_frame leaves it)
++.else
 +    jsr sound_frames
++.endif
      dec sound_call_busy
  loc_1E9168:
 @@ loc_1E9168 @@

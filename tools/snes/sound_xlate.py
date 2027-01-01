@@ -23,8 +23,9 @@ instruction, a short sequence with the same effect:
   a call that keeps every register and the flags;
 * the MMC3 map of a channel's data bank in sound_frame (`mmc3_bank_sta
   MMC3_BANK_DATA`): `snd_map`, which selects the channel bank's place in
-  ARAM for the stream reads; the bank select and bank_select_copy stores
-  are dropped (the 65816 keeps the NES-visible side, docs);
+  ARAM for the stream reads; the bank select store is dropped and
+  bank_select_copy's goes to snd_sel (the 65816 keeps the NES-visible side,
+  told whether the run stored it: apu_build.py TICK, docs);
 * `lda (sound_stream),y`: through `snd_xs`, the stream pointer as an ARAM
   address (sound_stream itself keeps the NES address: its stores also
   write snd_xs, the high byte through the bank's offset).
@@ -59,6 +60,7 @@ DP = {                          # the SPC700 direct page of the driver's extra s
     "snd_xs": 0xE4,             # word: sound_stream as an ARAM address
     "snd_apu_en": 0xE6,         # the last $4015 & $0F (apu_store's apu_enabled)
     "snd_bank": 0xE7,           # the last bank mapped (snd_map)
+    "snd_sel": 0xE8,            # sound_frame's store of $46 to bank_select_copy, this run (the tick)
 }
 MASK = (0x24, 0x25, 0x26)       # apu.s MASK0-2 (pkt+20..22)
 PKT = 0x10                      # apu.s pkt
@@ -332,7 +334,7 @@ class Translator:
             if mode == "zpy" and r == "a":
                 mode = "absy"
             if v == self.sym.get("bank_select_copy"):
-                return []                              # (the 65816 side)
+                return ["mov snd_sel, %s" % r]         # (the 65816's, told after the run: the tick)
             if isinstance(v, int) and 0x4000 <= v <= 0x4017:
                 raise XlateError("plain store to the APU")
             out = []

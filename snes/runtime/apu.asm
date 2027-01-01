@@ -333,10 +333,11 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     lda apu_queued
     beq @out
     lda APUIO1              ; the sound program still busy with the last packet
-    cmp #$52
 .ifdef SPC_DRIVER
-    bcc @out                ; (the driver build: $53-$55 are ready too, asking for
-.else                       ; the ring's data: rt_snd_feed)
+    and #$10                ; (the driver build: bit 4, the rest its requests and
+    beq @out                ; flags: rt_snd_feed, rt_snd_sel)
+.else
+    cmp #$52
     bne @out
 .endif
     rep #$20
@@ -1029,7 +1030,8 @@ SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
 ; has sound_channel_id+4 and +5 on ports 2 and 3 (rt_snd_sync).
 .ifdef SPC_DRIVER
 .export rt_snd_start, rt_snd_stop, rt_snd_ch4, rt_snd_clear7, rt_snd_tick, rt_snd_sync, snd_items
-.export rt_snd_feed
+.export rt_snd_feed, rt_snd_sel, snd_drain
+.import rt_bank_select
 .import rt_irq_line, fe_win
 
 SND_ITEMS = 32
@@ -1047,6 +1049,11 @@ snd_t:          .res 1
 snd_wp:         .res 2
 snd_cur:        .res 2              ; rt_snd_feed: the block the next message starts with
 snd_fill:       .res 1              ;   1: of the fill (FILL0, then the ring), 0: of the ring's sample
+snd_hint:       .res 1              ; rt_snd_sel: what the items since the last run do to the
+snd_run_hint:   .res 1              ;   channels (0 nothing, 1 one plays, 2 none, 3 not known); the last run's
+snd_prev:       .res 1              ; port 1 before the last run (0: not ready then: not known)
+snd_pstart:     .res 1              ; the last run starts a pause (no channel loop)
+snd_nruns:      .res 1              ; runs since the last rt_snd_sel
 
 .segment "CODE"
 
@@ -1113,6 +1120,33 @@ snd_apu_req:
     plp
     rtl
 
+; (rt_snd_tick, CODE2) for rt_snd_sel: one more run; port 1 before it if the
+; sound program has played every message so far (else 0); no pause start yet.
+; 8-bit A, not kept
+.segment "CODE2"
+.proc snd_tick_pre
+    .a8
+    lda f:snd_nruns         ; (rt_snd_sel: this run's, and port 1 before it if the
+    inc a                   ; sound program has played every message so far)
+    sta f:snd_nruns
+    lda #0
+    sta f:snd_pstart
+    lda f:apu_chunk         ; (every message so far played: none on its way or
+    ora f:apu_queued        ; queued, the sound program ready)
+    bne @busy
+    lda f:APUIO1
+    and #$10
+    beq @prev
+    lda f:APUIO1
+    bra @prev
+@busy:
+    lda #0
+@prev:
+    sta f:snd_prev
+    rtl
+.endproc
+.segment "CODE"
+
 ; a run of sound_frame (the SNES build's sound_frames), with game_paused as now;
 ; if the NMI came in snd_put, the item waits for it (snd_late). Returns X and
 ; the carry as sound_frame leaves them (the game's code after update_sound
@@ -1127,6 +1161,7 @@ rt_snd_tick:
     .a8
     .i8
     pha
+    jsl snd_tick_pre        ; (rt_snd_sel's: this run, port 1 before it)
     lda 4,s
     ora #$01                ; (C = 1: sound_frame's cpx #$06, or its cmp #$00)
     sta 4,s
@@ -1135,7 +1170,10 @@ rt_snd_tick:
     beq @loop               ; (the same: the channel loop, X = 6)
     sta f:snd_paused_last
     cmp #0
-    bne :+                  ; (a pause starts: silence_apu, X kept)
+    beq @loop
+    lda #1                  ; (a pause starts: silence_apu, X kept)
+    sta f:snd_pstart
+    bra :+
 @loop:
     lda #6
     sta 3,s
@@ -1177,6 +1215,7 @@ rt_snd_tick:
     .a8
     .i8
     pha
+    jsl snd_hints
     lda #1
     sta f:snd_busy
     lda f:snd_head
@@ -1341,7 +1380,7 @@ rt_snd_tick:
 ; (rt_apu_poll: a run's message rt_snd_tick could not start goes on here, not
 ; at the next vblank); then a message of SND_RING_K blocks of rt_apu_stream when the
 ; sound program asks for it (port 1: $53 the next, $54 from block 0, $55 from
-; block SND_RING_BLOCKS), the wire is free, and the beam is at least FEED_ROOM
+; block SND_RING_BLOCKS, $56 from the fill's block 0; bit 4: ready), the wire is free, and the beam is at least FEED_ROOM
 ; lines from the vblank's NMI and from the next IRQ (the message goes under
 ; SEI, about 13 lines: an NMI in it would find the runtime busy, nmi.asm, and
 ; wait for it). Keeps every register and the flags. (CODE2: the NMI sees it as
@@ -1360,7 +1399,8 @@ rt_apu_stream:              ; the ring's sample as the sound program has it (apu
     ora f:apu_queued
     bne @want
     lda f:APUIO1
-    cmp #$53
+    and #$17                ; (ready, asking: $13-$16)
+    cmp #$13
     bcs @want
     pla
     plp
@@ -1408,24 +1448,25 @@ rt_apu_stream:              ; the ring's sample as the sound program has it (apu
     lda APUIO1
     cmp APUIO1
     bne @no
-    cmp #$53
+    and #$17
+    cmp #$13
     bcc @no
     bra @go
 @no:
     jmp @out
 @go:
-    ldx #0                  ; $54: a restore, from the ring's block 0
+    ldx #0                  ; $14: a restore, from the ring's block 0
     ldy #0
-    cmp #$54
+    cmp #$14
     beq @cur
-    ldx #SND_RING_BLOCKS    ; $55: a play, from block SND_RING_BLOCKS
-    cmp #$55
+    ldx #SND_RING_BLOCKS    ; $15: a play, from block SND_RING_BLOCKS
+    cmp #$15
     beq @cur
-    ldx #0                  ; $56: the fill, from its block 0
+    ldx #0                  ; $16: the fill, from its block 0
     iny
-    cmp #$56
+    cmp #$16
     beq @cur
-    ldx snd_cur             ; $53: the next
+    ldx snd_cur             ; $13: the next
     ldy snd_fill
 @cur:
     stx snd_cur
@@ -1523,6 +1564,135 @@ rt_apu_stream:              ; the ring's sample as the sound program has it (apu
 .endproc
 .segment "CODE"
 
+; (snd_put) what item A (X: its first byte) does to the channels' ids, for
+; rt_snd_sel: a start of a song or an effect: one plays (its channels' ids are
+; not 0: taken, or kept for a higher one); of a DMC sample: nothing; of 0 (not
+; a header) or of the fade ($BC and up): not known; a stop: none; bank 5's store
+; to channel 4's id: not known; a run: the hint is the run's, the next
+; starts over. Keeps A, X, Y (CODE2: no room in the runtime's bank)
+.segment "CODE2"
+.proc snd_hints
+    .a8
+    .i8
+    pha
+    cmp #6
+    bne @not_run
+    lda f:snd_hint
+    sta f:snd_run_hint
+    lda #0
+    bra @set
+@not_run:
+    cmp #2
+    bne :+
+    lda #2                  ; (stop: none)
+    bra @set
+:   cmp #3
+    beq @unknown
+    cmp #1
+    bne @out
+    lda f:snd_hint
+    cmp #3
+    beq @out                ; (not known already)
+    txa
+    beq @unknown
+    cmp #$BC
+    bcs @unknown
+    cmp #$B3
+    bcs @out                ; (a DMC sample)
+    lda #1
+    bra @set
+@unknown:
+    lda #3
+@set:
+    sta f:snd_hint
+@out:
+    pla
+    rtl
+.endproc
+
+; from the SNES build's update_sound after its runs (bank 31: sound_frames_sel;
+; CODE2):
+; bank_select_copy as sound_frame leaves it on the NES: $46 (and the bank
+; select) if its channel loop found a channel playing, else update_sound's $47.
+; The sound program's answer (port 1 bit 3 after a run) comes when it has run
+; the driver; so, from the run's items and port 1 before it (bit 5: the next
+; run finds a channel playing if its items start or stop nothing; bit 6: the
+; fade at its last two steps), without waiting where that tells (a single run,
+; the hint known), else waiting for the answer. Keeps every register and the flags
+.proc rt_snd_sel
+    php
+    rep #$30
+    pha
+    phx
+    phy
+    sep #$30
+    .a8
+    .i8
+    lda f:snd_nruns
+    tax
+    lda #0
+    sta f:snd_nruns
+    cpx #1
+    bne @wait               ; (runs owed: the last one's answer)
+    lda f:snd_pstart
+    bne @out                ; (a pause starts: no channel loop)
+    lda f:snd_late
+    bne @out                ; (the run not sent yet: never from update_sound, see snd_put)
+    lda f:snd_prev
+    beq @wait
+    tax
+    lda f:snd_run_hint
+    beq @none
+    cmp #2
+    beq @out                ; (stopped: none)
+    cmp #1
+    bne @wait               ; (not known)
+    txa
+    and #$40
+    bne @wait               ; (the fade's last steps: it may end them)
+    bra @set
+@none:
+    txa
+    and #$20
+    bne @set
+    bra @out
+@wait:
+    jsl snd_drain
+    lda f:APUIO1
+    and #$08
+    beq @out
+@set:
+    lda #$46
+    sta a:$00E9             ; bank_select_copy (DB the game's: its RAM's mirror)
+    sta f:rt_bank_select
+@out:
+    rep #$30
+    ply
+    plx
+    pla
+    plp
+    rtl
+.endproc
+.segment "CODE"
+
+; every item so far sent and played: the ring sent, the queue empty, the sound
+; program ready (8-bit A; X, Y kept)
+.proc snd_drain
+    .a8
+@wait:
+    jsr snd_send
+    jsl rt_apu_poll
+    lda f:snd_count
+    ora f:apu_queued
+    ora f:apu_chunk
+    bne @wait
+    lda f:APUIO1
+    and #$10
+    beq @wait
+    rtl
+.endproc
+
+.segment "CODE2"           ; (no room in the runtime's bank)
 ; the echo of the last message: sound_channel_id+4 and +5 into the game's RAM
 ; ($0110, $0111) once every item so far has been played (bank 8's
 ; area_clear_step_1 reads them): the ring sent, the queue empty, the sound
@@ -1533,16 +1703,7 @@ rt_snd_sync:
     pha
     sep #$20
     .a8
-@wait:
-    jsr snd_send
-    jsl rt_apu_poll
-    lda f:snd_count
-    ora f:apu_queued
-    ora f:apu_chunk
-    bne @wait
-    lda f:APUIO1
-    cmp #$52                ; (ready: $52, or $53-$55 asking for the ring's data)
-    bcc @wait
+    jsl snd_drain           ; (ready; port 1's other bits: rt_snd_feed's, rt_snd_sel's)
     lda f:APUIO2
     sta a:$0110
     lda f:APUIO3
@@ -1551,4 +1712,5 @@ rt_snd_sync:
     pla
     plp
     rtl
+.segment "CODE"
 .endif

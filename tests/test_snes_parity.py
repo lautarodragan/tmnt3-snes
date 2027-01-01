@@ -30,7 +30,10 @@ def roms(tmp_path_factory, rom):
 @pytest.fixture(scope="module")
 def maps():
     from tools.snes import parity
-    m = (parity.CodeMap(["VERIFY"], "src/tmnt3.cfg"), parity.CodeMap(["SNES", "VERIFY"], "snes/program.cfg"))
+    from tools.snes import bench
+    # (the SNES program's labels as the ROM has them: the options of the last `make snes`)
+    m = (parity.CodeMap(["VERIFY"], "src/tmnt3.cfg"),
+         parity.CodeMap(["SNES", "VERIFY"] + bench.build_options(), "snes/program.cfg"))
     return m + (parity.code_high_pairs(m),)
 
 

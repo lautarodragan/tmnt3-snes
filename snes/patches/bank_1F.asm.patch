@@ -860,6 +860,12 @@
 +    bcs sound_frames
 +    rts
 +.ifdef SPC_DRIVER
++; update_sound's (the SPC700 driver build): the runs, then bank_select_copy and
++; the bank select as sound_frame leaves them (snes/runtime/apu.asm rt_snd_sel)
++sound_frames_sel:
++    jsr sound_frames
++    jsl rt_snd_sel
++    rts
 +; the SPC700 driver build (docs/snes-native.md 6; snes/runtime/apu.asm): the
 +; game's calls of the sound driver and its stores to the driver's RAM as
 +; requests to the sound program, for banks 5, 8 and 30 (no room there)
@@ -869,7 +875,11 @@
 +hw_snd_stop:                    ; stop_all_sounds' sound_stop_all
 +    jsl rt_snd_stop
 +    rts
-+hw_snd_clear7:                  ; clear_game_ram's start: $07C0-$07FB will be 0
++hw_snd_clear7:                  ; clear_game_ram's last loop, then $07C0-$07FB cleared:
++@loop3:                         ; (A = 0, X = $80; returns as the loop: A = 0, X = 0,
++    sta ppu_queue,x             ; Z set, C from its cpx)
++    inx
++    bne @loop3
 +    jsl rt_snd_clear7
 +    lda #$00
 +    rts
