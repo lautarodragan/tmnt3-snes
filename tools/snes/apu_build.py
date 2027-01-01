@@ -266,10 +266,21 @@ def main(argv):
     args = ap.parse_args(argv)
     if args.driver:
         image, info = build_driver(args.nes, args.cdl)
-        print("driver build: code $%04X-$%04X, banks %s, halved DMC %s" % (
+        ring, rb, nb, srcn = info["ring"]
+        print("driver build: code $%04X-$%04X, banks %s, ring $%04X-$%04X (%d of %d blocks)" % (
             info["driver"][0], info["driver"][1],
             " ".join("$%02X@$%04X" % (b, a) for b, a in sorted(info["places"].items())),
-            info["halved"]))
+            ring, ring + 9 * rb, rb, nb))
+        # the ring's sample as the 65816 sends it, and what the runtime needs
+        # to know of the image (tools/snes/layout.py --driver)
+        base = os.path.splitext(args.out)[0]
+        with open(base + "_stream.bin", "wb") as f:
+            f.write(info["stream"])
+        import json
+        with open(base + "_driver.json", "w") as f:
+            json.dump({"ring": info["ring"], "upload": info["upload"], "loader": info["loader"],
+                       "chunk": FAST_CHUNK, "k": ST_K, "fill0": info["fill0"], "stream": os.path.relpath(base + "_stream.bin", ROOT)},
+                      f, indent=1)
     else:
         image, info = build(args.nes, args.cdl)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
@@ -287,20 +298,34 @@ def main(argv):
 # and the driver's data in ARAM. apu.s's text, changed here (the default build
 # keeps apu.s as it is): the wire form is a tick (TICK below) instead of a
 # packet; the packet's apply runs on what the driver wrote; the pitch table's
-# length levels by thresholds (the same levels: 2 KB less); a DMC sample may be
-# kept at half its rate (HALF_DMC: its DMC_TAB SRCN's bit 7 halves the pitch).
+# length levels by thresholds (the same levels: 2 KB less); the longest DMC
+# sample (the title's "Cowabunga", $BB: 18 KB of BRR at its full rate) plays
+# from a ring that the 65816 keeps filled while it plays (STREAM below).
 #
-# ARAM: $0200 apu.s and the tick; $0E00 tables; $0EA0 the driver's $07C0-$07FB;
-# $0F00 directory; $1000-$1FFF pitch (low, high); $2000 samples; the driver's
-# code; the channel banks, a whole page each from the first page of their data:
-# $1B at $C000 (its NES address), $1C at $E000, $1D and $0F after the driver;
-# bank $1A's data (note_periods_low to $BFB7) at its NES address.
+# ARAM: $0200 apu.s, the tick and the ring's code, then small samples;
+# $0E00 tables; $0EA0 the driver's $07C0-$07FB; $0F00 directory; $1000-$1FFF
+# pitch (low, high); $2000 samples; the driver's code; the channel banks, a
+# whole page each from the first page of their data: $1D and $0F after the
+# driver, $1B at $C000 (its NES address), $1C at $E000; the ring from the end
+# of $0F's data up to bank $1A's data (note_periods_low to $BFB7, at its NES
+# address).
+#
+# The upload (snes/runtime/apu.asm rt_apu_upload, SPC_DRIVER): the IPL loads
+# only LOADER (into the ring, which is filled later), which then takes the
+# rest of the image at three bytes a handshake (the IPL: one); the ring is
+# filled by the 65816 while the intro runs (its first "restore", below).
 DRV_SAMPLES = 0x2000
 DRV_DATA = {0x1A: None, 0x1B: 0xC000, 0x1C: 0xE000, 0x1D: "low", 0x0F: "low"}
-HALF_DMC = 0x800        # DMC samples longer than this (bytes): BRR at half the rate
 DP_THR = 0x80           # [5] words: the period from which each length level starts
 DP_TICK = 0x8A          # snd_nreq, snd_rp, snd_p1, snd_p2, lk_hi
+DP_ST = 0x90            # the ring's state (STREAM)
 IPL = 0xFFC0
+RING_MIN = 0x2000       # a DMC sample longer than this (BRR bytes) plays from the ring
+ST_PER = 128            # timer 0's divider: 8 kHz / 128, a count every 16 ms
+ST_MARGIN = 48          # blocks the ring's writes stay behind the DSP's reads
+FAST_CHUNK = 85         # the loader's transfers to a chunk (255 bytes)
+ST_K = 4                # the ring's blocks to a data message
+ST_SINK = 0x0E70        # where a data message not asked for goes (36 bytes free in the tables)
 
 TICK = """
 ; --- the SPC700 driver's messages (tools/snes/apu_build.py, build_driver) ----------
@@ -310,7 +335,8 @@ TICK = """
 ; $07C0-$07FB: clear_game_ram), 5 reg value (an APU store from outside the
 ; driver), 6 game_paused (a run of sound_frame). The stores go to pkt and its
 ; written bits, which the packet's apply (tick_apply) then plays: one apply a
-; message, a message ending at its run.
+; message, a message ending at its run. wire+0 = $40: the header of a message
+; of the ring's data (STREAM).
 snd_nreq = {t0}
 snd_rp = {t1}
 snd_p1 = {t2}
@@ -319,10 +345,14 @@ lk_hi = {t4}
 
 tick_len:
 	mov a, wire+0
+	bbs wire+0.6, tick_len_data
 	and a, #$0F
 	mov y, a
 	mov a, !tick_lens+y
 	mov wlen, a
+	ret
+tick_len_data:
+	mov wlen, #3
 	ret
 tick_lens:
 	.byte 3, 6, 9, 12, 15, 18, 21, 24, 27
@@ -402,7 +432,275 @@ tick_reg:
 	call !snd_wx0
 tick_skip:
 	jmp !tick_next
+"""
+
+STREAM = """
+; --- the ring (tools/snes/apu_build.py, build_driver) --------------------------------
+; The sample RING_SRCN ($BB's BRR, ST_NB blocks) plays from a ring of ST_RB
+; blocks at RING: the first ST_RB blocks are there (the last with the loop
+; flag: the DSP goes on at RING), and while it plays, the 65816 sends the
+; blocks from ST_RB on, each written where the DSP has played the one ST_RB
+; before it (by timer 0 since the key-on: ST_PACE blocks a count, ST_MARGIN
+; behind). When it ends or another sample takes the voice, the 65816 sends
+; the ring's first blocks again ("restore"). At start-up the loader does not
+; load the ring nor FILL0 (bank $1C's songs: none plays before the intro's
+; music, long after): the 65816 sends them first ("fill": FILL0's ST_F0
+; blocks, then the ring's ST_RB). The 65816 sends when port 1 asks for it
+; (st_stat): $53 the next ST_K blocks, $54 the first of a restore (block 0),
+; $55 the first of a play (block ST_RB), $56 the first of the fill; $52
+; nothing. A data message: a header
+; (wire+0 $40, +1, +2 the index of its first block), then ST_XF transfers of
+; 3 bytes (ST_K blocks), received here straight into the ring; taken only if
+; it is the one asked for (else into ST_SINK).
+st_on = {s0}                    ; 0 the ring as it starts, 1 playing, 2 restoring, 3 the fill
+st_wrap = {s1}                  ; 1 until the DSP has passed the ring's loop point
+st_first = {s2}                 ; 1 until the first message of a play or restore
+st_time = {s3}                  ; timer 0's counts since the key-on (at most 255)
+st_stat = {s4}                  ; port 1 at main
+st_next = {s6}                  ; word: the block the next message starts with
+st_wp = {s8}                    ; word: where it goes
+st_need = {sa}                  ; word: ring blocks the DSP must have played for it
+st_sent = {sc}                  ; word: messages taken in this play
+st_left = {se}                  ; word: messages left (the play's, or the restore's)
+st_hi = {s10}                   ; word: messages the next restore must send again
+st_mrg = {s12}                  ; word: ST_MARGIN
+st_dst = {s14}                  ; word: where a data message goes
+st_cnt = {s16}                  ; its transfers left
+st_rl = {s18}                   ; word: the fill's messages left for FILL0
+
+; every message: the time, then port 1's request
+st_status:
+	mov a, $FD
+	clrc
+	adc a, st_time
+	bcc st_status_t
+	mov a, #$FF
+st_status_t:
+	mov st_time, a
+	mov st_stat, #$52
+	movw ya, st_left
+	beq st_status_out
+	mov a, st_on
+	beq st_status_out
+	cmp a, #1
+	bne st_status_want      ; (a restore: as fast as it comes)
+	mov a, st_time
+	mov y, #ST_PACE
+	mul ya
+	subw ya, st_mrg
+	bcc st_status_out       ; (the DSP not that far yet)
+	cmpw ya, st_need
+	bcc st_status_out
+st_status_want:
+	mov st_stat, #$53
+	mov a, st_first
+	beq st_status_out
+	mov st_stat, #$54
+	mov a, st_on
+	cmp a, #2
+	beq st_status_out
+	mov st_stat, #$55
+	cmp a, #1
+	beq st_status_out
+	mov st_stat, #$56
+st_status_out:
+	ret
+
+; a data message (wire+0 $40: its header received)
+st_data:
+	mov st_dst, #<ST_SINK
+	mov st_dst+1, #>ST_SINK
+	mov a, st_on
+	beq st_rx_go
+	mov a, wire+1
+	cmp a, st_next
+	bne st_rx_go
+	mov a, wire+2
+	cmp a, st_next+1
+	bne st_rx_go
+	movw ya, st_wp
+	movw st_dst, ya
+st_rx_go:
+	mov y, #0
+	mov st_cnt, #ST_XF
+st_rx:
+	mov a, $F4
+	cmp a, tok
+	beq st_rx
+	mov tok, a
+	mov a, $F5
+	mov [st_dst]+y, a
+	inc y
+	mov a, $F6
+	mov [st_dst]+y, a
+	inc y
+	mov a, $F7
+	mov [st_dst]+y, a
+	inc y
+	mov a, tok
+	mov $F4, a
+	dbnz st_cnt, st_rx
+	movw ya, st_dst
+	cmpw ya, st_wp
+	bne st_data_out         ; (not the one asked for)
+	mov a, #ST_KB
+	clrc
+	adc a, st_wp
+	mov st_wp, a
+	adc st_wp+1, #0
+	mov a, #ST_K
+	clrc
+	adc a, st_next
+	mov st_next, a
+	adc st_next+1, #0
+	mov st_first, #0
+	mov a, st_on
+	cmp a, #3
+	bne st_data_not_fill
+	decw st_rl              ; (the fill: FILL0 done, the ring next)
+	bne st_data_restore
+	mov st_wp, #<RING
+	mov st_wp+1, #>RING
+	bra st_data_restore
+st_data_not_fill:
+	cmp a, #1
+	bne st_data_restore
+	mov a, #ST_K
+	clrc
+	adc a, st_need
+	mov st_need, a
+	adc st_need+1, #0
+	incw st_sent
+	decw st_left
+	bra st_data_out
+st_data_restore:
+	decw st_left
+	bne st_data_out
+	mov st_on, #0           ; (the ring as it starts)
+	mov st_hi, #0
+	mov st_hi+1, #0
+st_data_out:
+	call !st_status
+	jmp !main
+
+; the DMC voice keyed on with srcn (dmc_found): the ring's sample or another
+st_keyon:
+	mov a, srcn
+	cmp a, #RING_SRCN
+	beq st_start
+	jmp !st_stop
+st_start:
+	mov a, st_on
+	cmp a, #3
+	bne st_start_go
+	ret                     ; (the fill not done: the ring as it is, no play)
+st_start_go:
+	call !st_stop           ; (again while playing: what it wrote, restored after)
+	mov st_on, #1
+	mov st_wrap, #ST_WRAP
+	mov st_first, #1
+	mov st_next, #<ST_RB
+	mov st_next+1, #>ST_RB
+	mov st_wp, #<RING
+	mov st_wp+1, #>RING
+	mov st_need, #ST_K
+	mov st_need+1, #0
+	mov st_sent, #0
+	mov st_sent+1, #0
+	mov st_left, #<ST_MSGS
+	mov st_left+1, #>ST_MSGS
+	mov a, $FD              ; (the time from now)
+	mov st_time, #0
+	ret
+
+; the ring's sample is done (its end, a stop, another sample): the restore
+st_stop:
+	mov a, st_on
+	cmp a, #1
+	bne st_stop_out
+	movw ya, st_sent
+	cmpw ya, st_hi
+	bcc st_stop_hi
+	movw st_hi, ya
+st_stop_hi:
+	movw ya, st_hi
+	movw st_left, ya
+	mov st_on, #2
+	mov st_first, #1
+	mov st_next, #0
+	mov st_next+1, #0
+	mov st_wp, #<RING
+	mov st_wp+1, #>RING
+	movw ya, st_left
+	bne st_stop_out
+	mov st_on, #0           ; (nothing written)
+st_stop_out:
+	ret
+
+; ENDX had the DMC voice (dmc_play's end): C set if that is the ring's loop
+; point, the sample still playing; else the end (the ring's sample keyed off
+; too, in case the DSP would loop it)
+st_endx:
+	mov a, st_on
+	cmp a, #1
+	bne st_endx_end
+	mov a, st_wrap
+	beq st_endx_stop
+	mov st_wrap, #0
+	setc
+	ret
+st_endx_stop:
+	call !st_stop
+	or kof, #$10
+st_endx_end:
+	clrc
+	ret
 tick_end:
+"""
+
+# the loader the IPL loads into the ring (docs: the boot). Port 0 a counter
+# (the next value: the IPL's last one + 1), each transfer ports 1-3; a chunk:
+# a header (ARAM address, transfers: at most FAST_CHUNK; 0: start the program
+# at LOAD), then its transfers of 3 bytes; each echoed on port 0
+LOADER = """
+	.org {at}
+loader:
+	mov a, $F4
+	mov x, a
+	inc x
+	mov $F5, #$4C           ; "L": ready
+ld_chunk:
+	cmp x, $F4
+	bne ld_chunk
+	mov a, $F5
+	mov $00, a
+	mov a, $F6
+	mov $01, a
+	mov a, $F7
+	mov $02, a
+	mov $F4, x
+	inc x
+	mov a, $02
+	beq ld_start
+	mov y, #0
+ld_xfer:
+	cmp x, $F4
+	bne ld_xfer
+	mov a, $F5
+	mov [$00]+y, a
+	inc y
+	mov a, $F6
+	mov [$00]+y, a
+	inc y
+	mov a, $F7
+	mov [$00]+y, a
+	inc y
+	mov $F4, x
+	inc x
+	dbnz $02, ld_xfer
+	bra ld_chunk
+ld_start:
+	jmp !$0200
 """
 
 
@@ -417,11 +715,13 @@ def _driver_apu_text(thresholds):
         s = s.replace(old, new)
     sub("\tcall wire_len           ; (the masks: the length)", "\tcall tick_len")
     sub("\tmov $F5, #0             ; busy with it\n",
-        "\tmov $F5, #0             ; busy with it\n\tcall !tick\n\tjmp !tick_apply\n")
+        "\tmov $F5, #0             ; busy with it\n\tbbs wire+0.6, tick_data\n"
+        "\tcall !tick\n\tjmp !tick_apply\ntick_data:\n\tjmp !st_data\n")
+    sub("main:\n\tmov $F5, #$52", "main:\n\tmov $F5, st_stat")
     sub("\tmov kon, #0\n\tmov kof, #0\n", "tick_apply:\n\tmov kon, #0\n\tmov kof, #0\n")
     sub("no_kon:\n\tjmp !main",
         "no_kon:\n\tmov a, !$0110          ; (the echo: sound_channel_id+4, +5)\n\tmov $F6, a\n"
-        "\tmov a, !$0111\n\tmov $F7, a\n\tjmp !main")
+        "\tmov a, !$0111\n\tmov $F7, a\n\tcall !st_status\n\tjmp !main")
     # the length level from the thresholds (lookup: a = period high, y = low)
     sub("lookup:\n\tclrc\n", "lookup:\n\tmov lk_hi, a\n\tclrc\n")
     lv = ("\tmov a, y\n\tmov y, lk_hi\n\tmov k, #0\n" +
@@ -433,16 +733,43 @@ def _driver_apu_text(thresholds):
         DP_THR + 2 * i, t & 0xFF, DP_THR + 2 * i + 1, t >> 8) for i, t in enumerate(thresholds))
     init += ("\tmov x, #$AE\n\tmov a, #0\nclear_p1:\n\tmov !$00FF+x, a\n\tdec x\n\tbne clear_p1\n"
              "\tmov x, #$3C\nclear_ram7:\n\tmov !SND_RAM7-1+x, a\n\tdec x\n\tbne clear_ram7\n")
+    # the ring: all of it to be sent (the IPL does not load it); timer 0
+    init += ("\tmov st_mrg, #<ST_MARGIN\n\tmov st_mrg+1, #>ST_MARGIN\n"
+             "\tmov st_on, #3\n\tmov st_first, #1\n\tmov st_wp, #<FILL0\n\tmov st_wp+1, #>FILL0\n"
+             "\tmov st_left, #<ST_FILL\n\tmov st_left+1, #>ST_FILL\n"
+             "\tmov st_rl, #<ST_F0M\n\tmov st_rl+1, #>ST_F0M\n"
+             "\tmov $FA, #ST_PER\n\tmov $F1, #$81\n\tmov a, $FD\n\tcall !st_status\n")
     sub("\n\tmov x, #0\ndsp_init_loop:", "\n" + init + "\tmov x, #0\ndsp_init_loop:")
-    # a DMC sample at half its rate: bit 7 of its SRCN
-    sub("\tmov a, !DMC_PH+y\n\tmov ph, a\n",
-        "\tmov a, !DMC_PH+y\n\tmov ph, a\n\tbbc srcn.7, dmc_full\n\tlsr ph\n\tror pl\n"
-        "\tand srcn, #$7F\ndmc_full:\n")
+    # the DMC voice: the ring's loop point is not its end; a key-on or a stop
+    # tells the ring
+    sub("\tmov dmc_play, #0        ; the sample reached its end\n\tmov $F3, #0\n",
+        "\tmov $F3, #0\n\tcall !st_endx\n\tbcs dmc_cmd\n"
+        "\tmov dmc_play, #0        ; the sample reached its end\n")
+    sub("\tmov kof, #$10\n\tmov dmc_play, #0\n", "\tcall !st_stop\n\tmov kof, #$10\n\tmov dmc_play, #0\n")
+    sub("\tmov a, !DMC_TAB+2+x\n\tmov srcn, a\n",
+        "\tmov a, !DMC_TAB+2+x\n\tmov srcn, a\n\tcall !st_keyon\n\tmov kof, #0\n")
     return s
 
 
+def _ring_msgs(rb, nb):
+    """Data messages of a play."""
+    return -(-(nb - rb) // ST_K) if nb > rb else 0
+
+
+def _ring_consts(ring, rb, nb, srcn, pace, f0):
+    return ("RING = $%04X\nRING_SRCN = %d\nST_RB = %d\nST_MSGS = %d\nST_FILL = %d\n"
+            "ST_WRAP = %d\nST_PACE = %d\nST_MARGIN = %d\nST_PER = %d\nST_K = %d\n"
+            "ST_KB = %d\nST_XF = %d\nST_SINK = $%04X\nFILL0 = $%04X\nST_F0M = %d\n" % (
+                ring, srcn, rb, _ring_msgs(rb, nb), (f0[1] + rb) // ST_K, 1 if nb > rb else 0,
+                pace, ST_MARGIN, ST_PER, ST_K, 9 * ST_K, 3 * ST_K, ST_SINK, f0[0], f0[1] // ST_K))
+
+
 def build_driver(nes_path, cdl_path, lbl=None):
-    """(image, info) of the driver build's sound program."""
+    """(image, info) of the driver build's sound program. info["ring"]:
+    (ARAM address, ring blocks, sample blocks, SRCN); info["stream"]: the
+    ring's sample as the 65816 sends it (the ring's first blocks as the ring
+    has them); info["upload"]: [(start, end)] of the image the loader takes
+    (all of it but the ring); info["loader"]: (address, bytes)."""
     from tools.emu.cdl import Cdl
     from tools.snes import nesdbg, sound_xlate
     nes = open(nes_path, "rb").read()
@@ -451,66 +778,104 @@ def build_driver(nes_path, cdl_path, lbl=None):
     assert levels == sorted(levels)
     thresholds = [levels.index(k) if k in levels else 2048 for k in range(1, 6)]
 
-    # samples (as build(), DMC samples over HALF_DMC bytes at half the rate)
+    # samples (as build())
     img = bytearray(0x10000)
-    sources, halved = {}, set()
+    sources = {}
     for d in range(4):
         for lv in range(PULSE_LEVELS):
             sources[d * 6 + lv] = pulse_sample(d, lv)
     for lv in range(TRI_LEVELS):
         sources[SRC_TRI + lv] = tri_sample(lv)
     dmc = dmc_samples(nes, nesdbg.load().symbols["dmc_samples"], Cdl.load(cdl_path))
-    dmc_src, dmc_tab = {}, []
+    dmc_src, dmc_tab, dmc_rate = {}, [], {}
     for rate, level, addr_v, len_v, off, data in dmc:
         key = (off, len(data), level)
         if key not in dmc_src:
             pcm = highpass([(v - level) * DMC_UNIT for v in dmc_decode(data, level)],
                            CPU / DMC_PERIODS[rate])
             n = SRC_DMC + len(dmc_src)
-            if len(data) > HALF_DMC:
-                pcm = [(pcm[i] + pcm[i + 1]) // 2 for i in range(0, len(pcm) - 1, 2)]
-                halved.add(n)
             dmc_src[key] = n
             sources[n] = brr.encode(pcm)
         if (addr_v, len_v) not in [(a, b) for a, b, _ in dmc_tab]:
             dmc_tab.append((addr_v, len_v, dmc_src[key]))
-    at = DRV_SAMPLES
-    for n in sorted(sources):
-        data = sources[n]
-        img[DIR + 4 * n:DIR + 4 * n + 4] = bytes([at & 0xFF, at >> 8, at & 0xFF, at >> 8])
-        img[at:at + len(data)] = data
-        at += len(data)
-    samples_end = at
+        dmc_rate.setdefault(dmc_src[key], set()).add(rate)
+    ring_n = max(dmc_src.values(), key=lambda n: len(sources[n]))
+    if len(sources[ring_n]) <= RING_MIN:
+        raise SystemExit("no DMC sample for the ring (the longest: %d bytes)" % len(sources[ring_n]))
+    ring_data = sources.pop(ring_n)
+    nb = len(ring_data) // 9
+    # the DSP's blocks per timer count at the sample's fastest rate (rounded down, less one)
+    blocks_per_count = max(CPU / DMC_PERIODS[r] for r in dmc_rate[ring_n]) / 16 * ST_PER / 8000
+    pace = int(blocks_per_count) - 1
 
-    # the driver's code after the samples; bank 1D and 0F after it
+    names = ("snd_nreq", "snd_rp", "snd_p1", "snd_p2", "lk_hi")
+    tick = TICK.format(**{"t%d" % i: "$%02X" % (DP_TICK + i) for i in range(len(names))})
+    tick += STREAM.format(**{"s%x" % i: "$%02X" % (DP_ST + i) for i in range(0x1A)})
+    text = _driver_apu_text(thresholds)
     lo = sound_xlate.data_labels(lbl)[sound_xlate.END]
     t = sound_xlate.Translator(lbl)
     src_path = os.path.join(disasm.BUILD, "apu_driver.s")
-    text = _driver_apu_text(thresholds)
-    names = ("snd_nreq", "snd_rp", "snd_p1", "snd_p2", "lk_hi")
-    tick = TICK.format(**{"t%d" % i: "$%02X" % (DP_TICK + i) for i in range(len(names))})
-    delta = [0] * 32
-    places = {}
-    for _ in range(2):
-        head = text + tick + "\n\t.org $%04X\n" % samples_end
+
+    def assemble(consts, samples_end, delta):
+        head = text + consts + tick + "\n\t.org $%04X\n" % samples_end
         tail = "snd_bank_delta:\n\t.byte " + ", ".join("$%02X" % d for d in delta) + "\n"
-        code_at, code, labels = sound_xlate.assemble(src_path, t, head, tail)
-        drv_end = code_at + len(code)
-        page = (drv_end + 0xFF) >> 8
-        for b in (0x1D, 0x0F):
-            first = _first_data(prg, b) >> 8
-            places[b] = ((page - first) & 0xFF) << 8     # (the ARAM address of its $C000)
-            delta[b] = (page - (0xC0 + first)) & 0xFF
-            page += 0x20 - first
-        for b in (0x1B, 0x1C):
-            places[b] = DRV_DATA[b]
-            delta[b] = ((DRV_DATA[b] >> 8) - 0xC0) & 0xFF
-        if page > (lo >> 8):
-            raise SystemExit("the driver's data: banks $1D and $0F reach $%04X, past bank $1A's "
-                             "data at $%04X" % (page << 8, lo))
-    if labels["tick_end"] > TABLES:
-        raise SystemExit("apu.s and the tick reach $%04X, past $%04X" % (labels["tick_end"], TABLES))
-    img[LOAD:labels["tick_end"]] = code[:labels["tick_end"] - LOAD]
+        return sound_xlate.assemble(src_path, t, head, tail)
+
+    # the code's size first (the constants do not change it)
+    _, code, labels = assemble(_ring_consts(0x8000, 4, nb, ring_n, pace, (0xE000, 4)), DRV_SAMPLES,
+                               [0] * 32)
+    code_end = labels["tick_end"]
+    drv_len = len(code) - (DRV_SAMPLES - LOAD)
+    if code_end > TABLES:
+        raise SystemExit("apu.s, the tick and the ring's code reach $%04X, past $%04X" % (code_end, TABLES))
+
+    # samples: the longest first into the room after the code, the rest from DRV_SAMPLES
+    place = {}
+    low = code_end
+    for n in sorted(sources, key=lambda n: (-len(sources[n]), n)):
+        if low + len(sources[n]) <= TABLES:
+            place[n] = low
+            low += len(sources[n])
+    at = DRV_SAMPLES
+    for n in sorted(sources):
+        if n not in place:
+            place[n] = at
+            at += len(sources[n])
+    samples_end = at
+    for n, a in place.items():
+        img[DIR + 4 * n:DIR + 4 * n + 4] = bytes([a & 0xFF, a >> 8, a & 0xFF, a >> 8])
+        img[a:a + len(sources[n])] = sources[n]
+
+    # the driver's code after the samples; banks 1D and 0F after it; the ring after them
+    drv_end = samples_end + drv_len
+    page = (drv_end + 0xFF) >> 8
+    places, delta = {}, [0] * 32
+    for b in (0x1D, 0x0F):
+        first = _first_data(prg, b) >> 8
+        places[b] = ((page - first) & 0xFF) << 8     # (the ARAM address of its $C000)
+        delta[b] = (page - (0xC0 + first)) & 0xFF
+        page += 0x20 - first
+    for b in (0x1B, 0x1C):
+        places[b] = DRV_DATA[b]
+        delta[b] = ((DRV_DATA[b] >> 8) - 0xC0) & 0xFF
+    ring = max(places[b] + _last_data(prg, b) + 1 for b in (0x1D, 0x0F))
+    rb = (lo - ring) // 9 // ST_K * ST_K
+    if rb < 0x100:
+        raise SystemExit("the ring: %d blocks from $%04X to bank $1A's data at $%04X" % (rb, ring, lo))
+    rb = min(rb, -(-nb // ST_K) * ST_K)
+    # the pace keeps every block ahead of the DSP (the check: the last one
+    # written well before the DSP plays it)
+    if nb > rb:
+        t_last = (ST_MARGIN + (nb - rb)) / pace              # counts, its write allowed
+        t_play = nb / blocks_per_count                       # the DSP plays it
+        assert t_play - t_last > 10, (t_play, t_last)
+
+    # FILL0: bank $1C's data ($E000 to the end), sent after the start
+    f0_at = DRV_DATA[0x1C]
+    f0 = (f0_at, -(-(places[0x1C] + _last_data(prg, 0x1C) + 1 - f0_at) // (9 * ST_K)) * ST_K)
+    at2, code, labels = assemble(_ring_consts(ring, rb, nb, ring_n, pace, f0), samples_end, delta)
+    assert at2 == LOAD and labels["tick_end"] == code_end and len(code) == samples_end - LOAD + drv_len
+    img[LOAD:code_end] = code[:code_end - LOAD]
     img[samples_end:drv_end] = code[samples_end - LOAD:]
     for b, a in places.items():
         first = _first_data(prg, b) & 0xFF00
@@ -521,6 +886,24 @@ def build_driver(nes_path, cdl_path, lbl=None):
     end = max(a + _last_data(prg, b) + 1 for b, a in places.items())
     if end > IPL:
         raise SystemExit("the driver's data reaches $%04X (the IPL ROM at $FFC0)" % end)
+    if ring + 9 * rb > lo:
+        raise SystemExit("the ring overlaps the channel banks")
+
+    # the ring: its sample as sent (whole messages of ST_K blocks: the blocks
+    # past the sample's end are never played, the restore writes over them),
+    # the ring's last block with the loop flag
+    stream = bytearray(ring_data)
+    stream += bytes(9 * max(rb, rb + ST_K * _ring_msgs(rb, nb)) - len(stream))
+    if nb > rb:
+        stream[9 * (rb - 1)] |= 0x03
+    img[DIR + 4 * ring_n:DIR + 4 * ring_n + 4] = bytes([ring & 0xFF, ring >> 8, ring & 0xFF, ring >> 8])
+    # the loader, in the ring (filled after the start)
+    ld_path = os.path.join(disasm.BUILD, "apu_loader.s")
+    with open(ld_path, "w") as f:
+        f.write(LOADER.format(at="$%04X" % ring))
+    ld_at, ld = spcasm.assemble(ld_path)
+    assert ld_at == ring and len(ld) < 9 * rb
+    img[ring:ring + len(ld)] = ld
 
     # pitch (low, high), volumes, DMC tables as build()
     for tt in range(2048):
@@ -543,12 +926,17 @@ def build_driver(nes_path, cdl_path, lbl=None):
     img[TABLES + 0x50] = vol(15 * MIX["tri"] * GAIN * 128 / tri_pp)
     img[TABLES + 0x51] = vol(MIX["dmc"] * GAIN * 128 / DMC_UNIT)
     img[TABLES + 0x52] = len(dmc_tab)
+    assert TABLES + 0x60 + 3 * len(dmc_tab) <= ST_SINK
     for i, (a, b, n) in enumerate(dmc_tab):
-        img[TABLES + 0x60 + 3 * i:TABLES + 0x63 + 3 * i] = bytes([a, b, n | (0x80 if n in halved else 0)])
+        img[TABLES + 0x60 + 3 * i:TABLES + 0x63 + 3 * i] = bytes([a, b, n])
+    assert end == places[0x1C] + _last_data(prg, 0x1C) + 1 and f0_at + 9 * f0[1] <= 0x10000
+    upload = [(LOAD, ring), (ring + 9 * rb, f0_at)]
     return bytes(img[LOAD:end]), {
-        "code_end": labels["tick_end"], "end": end, "samples_end": samples_end,
+        "code_end": code_end, "end": end, "samples_end": samples_end,
         "driver": (samples_end, drv_end), "places": places, "delta": delta,
-        "dmc": dmc_tab, "dmc_samples": len(dmc_src), "halved": sorted(halved), "labels": labels}
+        "dmc": dmc_tab, "dmc_samples": len(dmc_src), "labels": labels,
+        "ring": (ring, rb, nb, ring_n), "pace": pace, "stream": bytes(stream),
+        "upload": upload, "loader": (ring, len(ld)), "samples": place, "fill0": f0}
 
 
 def _first_data(prg, bank):

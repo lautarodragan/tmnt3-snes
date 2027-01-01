@@ -72,6 +72,7 @@ ifeq ($(SPC_DRIVER),1)
 RT_FLAGS += -D SPC_DRIVER
 PROGRAM_CA65FLAGS += -D SPC_DRIVER
 APU_FLAGS := --driver
+LAYOUT_FLAGS := --driver build/snes/apu_driver.json
 endif
 
 build/snes/options.txt: FORCE | build/snes
@@ -95,8 +96,8 @@ rt_modules := ppu oam vblank apu data verify init hwentry nmi irq build_id enemy
 rt_objs    := $(patsubst %,build/snes/rt_%.o,$(rt_modules))
 rt_src     := $(wildcard snes/runtime/*.asm snes/runtime/*.inc)
 
-build/snes/layout.inc: $(nes_rom) build/snes/apu.bin snes/runtime/nes_palette.txt tools/snes/layout.py | build/snes
-	$(PYTHON) -m tools.snes.layout --nes $(nes_rom) --apu build/snes/apu.bin
+build/snes/layout.inc: $(nes_rom) build/snes/apu.bin snes/runtime/nes_palette.txt tools/snes/layout.py build/snes/options.txt | build/snes
+	$(PYTHON) -m tools.snes.layout --nes $(nes_rom) --apu build/snes/apu.bin $(LAYOUT_FLAGS)
 
 build/snes/rt_%.o: snes/runtime/%.asm $(rt_src) snes/snes.inc build/snes/layout.inc build/snes/view_table.bin build/snes/src/main.asm build/snes/options.txt | build/snes
 	$(CA65) $(SNES_CA65FLAGS) $(RT_FLAGS) -I snes/runtime -I build/snes -I build/snes/src -o $@ $<

@@ -338,18 +338,59 @@ standalone test.**
   first sound). With the driver's code (4.3 KB) and all the data resident it
   is about 71 KB; with the pitch table's length levels by thresholds
   instead of a table (2 KB, the same levels) about 69 KB. **It does not fit
-  in 64 KB without a change to the audio or uploads**: the options are (a)
-  $BB's BRR at half its rate (12.4 kHz, 9 KB less: everything resident, with
-  3 KB to spare), (b) song data uploaded per song (a song's pages of its
-  bank, at most 2.3 KB, about 15 ms of the 65816 at its start, or the start
-  deferred), (c) $BB uploaded when it is asked for (18 KB, 8 frames). Not
-  decided (the owner's call); the integration is behind an option, and its
-  sound program (tools/snes/apu_build.py `--driver`, build_driver) takes
-  (a) for now: apu.s and the tick $0200-$0681, the tables, the pitch table
-  $1000-$1FFF, the samples $2000-$69CB ($BB 9.0 KB), the driver's code
-  $69CB-$7AA9, bank $1D's data at $7B00, $0F's at $9BC0-$ABFF, $1A's at
-  $AEF2-$BFB7, $1B's at $C000, $1C's at $E000-$FFAE: 0.7 KB left at
-  $AC00-$AEF1 and 1.9 KB at $0681-$0DFF.
+  in 64 KB without a change to the audio or uploads**. The options were (a)
+  $BB's BRR at half its rate (12.4 kHz, 9 KB less), (b) song data uploaded
+  per song, (c) $BB uploaded when it is asked for. The owner's decision: no
+  quality lowered anywhere, a general or a specific solution both fine.
+  **Chosen: $BB played from a ring the 65816 keeps filled** (SP2, below,
+  "The ring"): everything else resident, $BB at its full rate, its start
+  and its sound exactly the default build's.
+* **The ring (SP2).** The sound program (tools/snes/apu_build.py
+  build_driver, STREAM and LOADER): apu.s, the tick and the ring's code
+  $0200-$08B6, then small samples to $0E00; the tables, the pitch table
+  $1000-$1FFF; the samples from $2000; the driver's code ($410C-$51EA); bank
+  $1D's data at $5200, $0F's to $82FF; **the ring $8300-$AEE0** (1248 of
+  $BB's 2017 BRR blocks); bank $1A's data at $AEF2-$BFB7, $1B's at $C000,
+  $1C's at $E000-$FFAE. At rest the ring holds $BB's first 1248 blocks, the
+  last with the loop flag (the DSP goes on at the ring's start). From $BB's
+  key-on, timer 0 (16 ms a count) says how far the DSP has played; port 1
+  asks the 65816 for the next blocks ($53; $55 the first of a play) as soon
+  as the DSP has played the ring positions they go to (23 blocks a count
+  against the DSP's 24.9, 48 behind), and the 65816 sends them in data
+  messages (a header: $40 and the block's index; then 12 transfers, 4
+  blocks, received straight into the ring). So block 1248 + p goes where
+  block p was, after the DSP has played block p and long before it plays
+  block 1248 + p (the window is 0.8 s; measured from the title's Start:
+  22-1073 blocks of margin, every one of the 769 in it). The ring's loop
+  point sets ENDX: not the end (st_endx); at the end, at a stop or when
+  another sample takes the voice, the 65816 sends the ring's first blocks
+  again ("restore", $54, as fast as it goes: done 24 frames after the end).
+  The 65816's side (snes/runtime/apu.asm rt_snd_feed) runs in the game's
+  idle loop (bank 31's reset_handler, `jsl rt_snd_feed`), a message at a time
+  under SEI when the wire is free and the beam at least 16 lines from the
+  vblank and from the next IRQ (an NMI in it is the runtime's, nmi.asm: its
+  NES NMI handler waits the few hundred microseconds); its data:
+  rt_apu_stream in RUNTIME2 (the sample as the ring has it, 18 KB). Audio
+  from power-on through the title's Start (snes9x): the key-on at the
+  same frame as the default build's (1309), and per 100 ms window the
+  correlation with the default build's full-rate $BB 1.000 over the whole
+  sample.
+* **The upload (SP2)**: the IPL loads only the loader (62 bytes, into the
+  ring), which takes the image but the ring and bank $1C's data ($E000-$FFAE)
+  at three bytes a handshake (ports 1-3, port 0 a counter; the 65816 writes
+  port 3 and port 0 with one 16-bit store at $2143, whose high byte is $2144,
+  port 0's mirror, and reads the next transfer while the loader takes the
+  last): 53 KB. The 65816 then sends bank $1C's data ("fill", $56) and the
+  ring's first blocks from the idle loop, done by frame 124 (no song of
+  bank $1C, songs $95-$9A, plays before the intro's music; $BB not before the
+  title). The first picture at frame 70 (the default build: 71; the driver
+  build before: 111).
+* The tick's message (SP2): rt_snd_tick pushes its own message's chunks as
+  the echoes come (the polls of the runtime came too late: a message left
+  for the next vblank's polls, which kept the wire busy in the idle loop);
+  the idle loop goes on with any message on its way (a run rt_snd_tick
+  could not start); rt_apu_poll runs under SEI in the driver build (an IRQ
+  whose deferred NMI handler polled inside another poll sent a chunk twice).
 * The translation (tools/snes/sound_xlate.py): bank 26's source from
   sound_start to note_periods_low, instruction by instruction, from the
   disassembly's own file (so it follows the disassembly like the patches:
@@ -443,12 +484,10 @@ standalone test.**
   difference harmless; until then the driver build is not parity-clean.
 * Not run on the driver build yet: introcmp, stagecmp, the drift test,
   bsnes, the full suite.
-* Left, in order: the ARAM decision (above, the owner's: the driver build
-  halves $BB's rate for now); sound_frame's Y for the game (parity, above);
-  the gates above on the driver build; the
-  boot (a faster loader for the driver's data after the IPL's upload of the
-  program, or the data uploaded while the intro runs); the waves' remaining
-  cost (the messages' polls); then the default.
+* Left, in order: sound_frame's Y for the game (parity, above); the gates
+  above on the driver build; the waves' remaining cost (the messages'
+  polls); then the default. (Done by SP2: the ARAM, $BB at its full rate
+  through the ring; the boot, the loader and the fill.)
 
 ## 7. The IRQ replay, handler by handler
 

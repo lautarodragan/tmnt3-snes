@@ -834,6 +834,14 @@
 +    .i8
      lda #$00
      ppu_sta PPUCTRL
+@@ reset_handler @@
+     cli
+ @stir_random:
++.ifdef SPC_DRIVER
++    jsl rt_snd_feed             ; (the SPC700 driver build: the sound program's ring, snes/runtime/apu.asm)
++.endif
+ .ifdef VERIFY
+     ; VERIFY builds (tools/shift.py, tools/shift_check.py): no stirring, whose
 @@ nmi_lagged @@
      pla
      rti

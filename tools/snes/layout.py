@@ -66,7 +66,30 @@ class Placer:
         return out
 
 
-def build(nes_path, apu_path, out_dir=BUILD):
+def _driver_upload(blocks, info):
+    """The SPC700 driver build's upload (tools/snes/apu_build.py build_driver,
+    snes/runtime/apu.asm rt_apu_upload): the IPL's block (the loader), then
+    the loader's: the image but the ring, in transfers of 3 bytes, cut where
+    the ROM's halves are. [(ARAM address, transfers, ROM address)]"""
+    def rom(k):
+        return blocks[k // HALF][1] + k % HALF
+    out = []
+    for start, end in info["upload"]:
+        k, e = start - apu_build.LOAD, end - apu_build.LOAD
+        while k < e:
+            n = min(e, (k // HALF + 1) * HALF) - k
+            out.append((apu_build.LOAD + k, (n + 2) // 3, rom(k)))
+            k += n
+    # a block's last transfer may write up to 2 bytes past it: the image's own
+    # (the next block's, sent after it; the loader's, at the ring's start: read
+    # from the same half), or past the image's end, below the IPL ROM
+    ring = info["ring"][0]
+    assert (ring - apu_build.LOAD) % HALF != 0
+    assert info["upload"][-1][1] + 2 < apu_build.IPL
+    return out
+
+
+def build(nes_path, apu_path, out_dir=BUILD, driver=None):
     os.makedirs(out_dir, exist_ok=True)
     nes = open(nes_path, "rb").read()
     chr_rom = nes[16 + 0x40000:16 + 0x80000]
@@ -90,11 +113,37 @@ def build(nes_path, apu_path, out_dir=BUILD):
         half = obj[b * 2048 // HALF]
         lines.append("    .faraddr $%06X" % (half[1] + (b * 2048) % HALF))
     lines.append("rt_apu_blocks:  ; count, then sound-RAM address, size, ROM address")
-    lines.append("    .byte %d" % len(blocks))
-    for off, addr, start, size in blocks:
-        lines.append("    .word $%04X, $%04X" % (apu_build.LOAD + start, size))
-        lines.append("    .faraddr $%06X" % addr)
-    lines.append("RT_APU_START = $%04X" % apu_build.LOAD)
+    if driver is None:
+        lines.append("    .byte %d" % len(blocks))
+        for off, addr, start, size in blocks:
+            lines.append("    .word $%04X, $%04X" % (apu_build.LOAD + start, size))
+            lines.append("    .faraddr $%06X" % addr)
+        lines.append("RT_APU_START = $%04X" % apu_build.LOAD)
+    else:
+        # the SPC700 driver build: the IPL loads the loader, the loader the rest
+        info = json.load(open(driver))
+        ld, ld_len = info["loader"]
+        k = ld - apu_build.LOAD
+        assert k // HALF == (k + ld_len - 1) // HALF
+        lines.append("    .byte 1")
+        lines.append("    .word $%04X, $%04X" % (ld, ld_len))
+        lines.append("    .faraddr $%06X" % (blocks[k // HALF][1] + k % HALF))
+        lines.append("RT_APU_START = $%04X" % ld)
+        fast = _driver_upload(blocks, info)
+        lines.append("rt_apu_fast:    ; the loader's: count, then sound-RAM address, transfers, ROM address")
+        lines.append("    .byte %d" % len(fast))
+        for a, t, r in fast:
+            lines.append("    .word $%04X, $%04X" % (a, t))
+            lines.append("    .faraddr $%06X" % r)
+        lines.append("RT_APU_FAST_CHUNK = %d" % info["chunk"])
+        lines.append("SND_RING_BLOCKS = %d" % info["ring"][1])
+        lines.append("SND_RING_K = %d          ; blocks to a data message" % info["k"])
+        f0, f0n = info["fill0"]
+        k = f0 - apu_build.LOAD
+        assert k // HALF == (k + 9 * f0n - 1) // HALF
+        lines.append("rt_apu_fill0 = $%06X     ; FILL0 in the image's ROM copy (apu_build.py STREAM)"
+                     % (blocks[k // HALF][1] + k % HALF))
+        lines.append("SND_FILL0_BLOCKS = %d" % f0n)
     lines.append("rt_nes_palette: ; NES colour -> BGR15 (snes/runtime/nes_palette.txt)")
     pal = [nes_palette.bgr15(c) for c in nes_palette.load()]
     for k in range(0, 64, 8):
@@ -120,8 +169,9 @@ def main(argv):
     ap.add_argument("--nes", default=disasm.NES_ROM)
     ap.add_argument("--apu", default=os.path.join(BUILD, "apu.bin"))
     ap.add_argument("--out", default=BUILD)
+    ap.add_argument("--driver", help="the SPC700 driver build: apu_build.py's json (SPC_DRIVER=1)")
     args = ap.parse_args(argv)
-    items, end = build(args.nes, args.apu, args.out)
+    items, end = build(args.nes, args.apu, args.out, args.driver)
     print("layout: %d blocks in banks $C%X-$%02X" % (len(items), FIRST_BANK, 0xC0 + end - 1))
     return 0
 

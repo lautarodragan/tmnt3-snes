@@ -32,6 +32,12 @@
 .export rt_apu_w12, rt_apu_w13, rt_apu_w15, rt_apu_w17
 .export rt_apu_x00, rt_apu_x01, rt_apu_x02, rt_apu_x03
 .import rt_apu_blocks, RT_APU_START
+.ifdef SPC_DRIVER
+.import rt_apu_fast, SND_RING_BLOCKS
+.importzp RT_APU_FAST_CHUNK, SND_RING_K
+.import SND_FILL0_BLOCKS
+.import rt_apu_fill0: far
+.endif
 
 APUIO0 = $2140
 APUIO1 = $2141
@@ -50,6 +56,10 @@ apu_reg:        .res 1
 apu_ptr:        .res 3
 apu_left:       .res 2
 apu_blocks:     .res 1
+.ifdef SPC_DRIVER
+apu_aram:       .res 2      ; rt_apu_upload's loader phase: the block's sound-RAM address
+apu_n:          .res 2      ;   the chunk's transfers
+.endif
 apu_busy:       .res 1
 apu_chunk:      .res 1      ; the next chunk of the packet on its way: its offset in
                             ; apu_fifo (0: none on its way)
@@ -324,7 +334,11 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     beq @out
     lda APUIO1              ; the sound program still busy with the last packet
     cmp #$52
+.ifdef SPC_DRIVER
+    bcc @out                ; (the driver build: $53-$55 are ready too, asking for
+.else                       ; the ring's data: rt_snd_feed)
     bne @out
+.endif
     rep #$20
     .a16
     lda apu_tail
@@ -368,6 +382,9 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
 ; not 0 (APU_POLL). Keeps every register and the data bank
 .proc rt_apu_poll
     php
+.ifdef SPC_DRIVER
+    sei                     ; (the driver build polls from rt_snd_tick and the idle
+.endif                      ; loop too: an IRQ's NMI handler must not poll inside one)
     sep #$20
     .a8
     pha
@@ -741,6 +758,9 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
     sta APUIO0
 :   cmp APUIO0
     bne :-
+.ifdef SPC_DRIVER
+    jsl fast_upload             ; (the IPL loaded the loader: the rest through it)
+.endif
 :   lda APUIO1                  ; the program's "OK"
     cmp #'O'
     bne :-
@@ -754,6 +774,141 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
     plp
     rtl
 .endproc
+
+.ifdef SPC_DRIVER
+; the SPC700 driver build: the image but the ring through the loader the IPL
+; started (tools/snes/apu_build.py LOADER): port 0 a counter, a chunk's header
+; (sound-RAM address, transfers: at most RT_APU_FAST_CHUNK) then its transfers
+; of 3 bytes, each echoed; a header of 0 transfers starts the program. DB $80,
+; D on apu_ptr, 8-bit A, 16-bit X and Y (CODE2: no room in the runtime's bank)
+.segment "CODE2"
+.proc fast_upload
+    .a8
+    .i16
+:   lda APUIO1                  ; the loader's "L"
+    cmp #$4C
+    bne :-
+    lda apu_token               ; the counter it waits for
+    inc a
+    sta apu_token
+    lda f:rt_apu_fast
+    sta apu_blocks
+    ldx #1                      ; X: offset in rt_apu_fast
+@block:
+    rep #$20
+    .a16
+    lda f:rt_apu_fast,x         ; sound-RAM address
+    sta apu_aram
+    lda f:rt_apu_fast + 2,x     ; transfers
+    sta apu_left
+    lda f:rt_apu_fast + 4,x     ; ROM address
+    sta apu_ptr
+    sep #$20
+    .a8
+    lda f:rt_apu_fast + 6,x
+    sta apu_ptr + 2
+    phx
+    ldy #0                      ; Y: offset in the block
+@chunk:
+    rep #$20
+    .a16
+    tya
+    clc
+    adc apu_aram
+    sta APUIO1                  ; ports 1, 2: the chunk's address
+    lda apu_left
+    cmp #RT_APU_FAST_CHUNK
+    bcc :+
+    lda #RT_APU_FAST_CHUNK
+:   sta apu_n
+    lda apu_left
+    sec
+    sbc apu_n
+    sta apu_left
+    sep #$20
+    .a8
+    lda apu_n
+    sta APUIO3
+    lda apu_token
+    sta APUIO0
+:   cmp APUIO0
+    bne :-
+    inc apu_token
+    ; a transfer: ports 1-2 (X), then 3 and 0 (the counter: written last, by
+    ; the 16-bit store at $2143, whose high byte is $2144, port 0's mirror);
+    ; the next one's bytes read while the loader takes the last
+    rep #$20
+    .a16
+    lda [$00],y                 ; apu_ptr (the direct page is on it)
+    tax
+    iny
+    iny
+    sep #$20
+    .a8
+    lda apu_token
+    xba
+    lda [$00],y
+    iny
+@xfer:
+    stx APUIO1
+    rep #$20
+    .a16
+    sta APUIO3
+    sep #$20
+    .a8
+    inc apu_token
+    dec apu_n
+    beq @last
+    rep #$20
+    .a16
+    lda [$00],y
+    tax
+    iny
+    iny
+    sep #$20
+    .a8
+    lda apu_token
+    dec a                       ; (the counter just written: its echo)
+:   cmp APUIO0
+    bne :-
+    inc a
+    xba
+    lda [$00],y
+    iny
+    bra @xfer
+@last:
+    lda apu_token
+    dec a
+:   cmp APUIO0
+    bne :-
+    rep #$20
+    .a16
+    lda apu_left
+    sep #$20
+    .a8
+    beq :+
+    jmp @chunk
+:   rep #$20
+    .a16
+    pla
+    clc
+    adc #7
+    tax
+    sep #$20
+    .a8
+    dec apu_blocks
+    beq :+
+    jmp @block
+:   stz APUIO3                  ; the end: the program starts
+    lda apu_token
+    sta APUIO0
+:   cmp APUIO0
+    bne :-
+    rtl
+.endproc
+
+.segment "CODE"
+.endif
 
 .ifndef RT_TEST
 ; --- the sound driver's multiplications (bank 26, the SNES build) ------------
@@ -874,8 +1029,11 @@ SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
 ; has sound_channel_id+4 and +5 on ports 2 and 3 (rt_snd_sync).
 .ifdef SPC_DRIVER
 .export rt_snd_start, rt_snd_stop, rt_snd_ch4, rt_snd_clear7, rt_snd_tick, rt_snd_sync, snd_items
+.export rt_snd_feed
+.import rt_irq_line, fe_win
 
 SND_ITEMS = 32
+TICK_WAIT = 64              ; rt_snd_tick's polls for its message, at most
 
 .segment "BSS"
 snd_items:      .res 3 * SND_ITEMS  ; a ring: type, p1, p2
@@ -887,6 +1045,8 @@ snd_late_p:     .res 1
 snd_paused_last: .res 1             ; sound_paused_last as the sound program has it
 snd_t:          .res 1
 snd_wp:         .res 2
+snd_cur:        .res 2              ; rt_snd_feed: the block the next message starts with
+snd_fill:       .res 1              ;   1: of the fill (FILL0, then the ring), 0: of the ring's sample
 
 .segment "CODE"
 
@@ -991,6 +1151,19 @@ rt_snd_tick:
 :   lda #6
     jsr snd_put
     jsr snd_send
+    ; the run's message on its way now, as the echoes come (the sound program
+    ; runs it at this vblank, as the NES runs sound_frame here; the idle loop
+    ; finds the wire free for the ring's data, rt_snd_feed), unless the sound
+    ; program is busy with an earlier one (runs owed): then by the polls
+    ldx #TICK_WAIT
+@push:
+    lda f:apu_chunk
+    beq @out
+    lda f:APUIO1
+    beq @out
+    jsl rt_apu_poll
+    dex
+    bne @push
 @out:
     pla
     ply
@@ -1163,6 +1336,193 @@ rt_snd_tick:
     rts
 .endproc
 
+; the ring's data (tools/snes/apu_build.py STREAM): from the game's idle loop
+; (bank 31's reset_handler): the messages on their way, as the echoes come
+; (rt_apu_poll: a run's message rt_snd_tick could not start goes on here, not
+; at the next vblank); then a message of SND_RING_K blocks of rt_apu_stream when the
+; sound program asks for it (port 1: $53 the next, $54 from block 0, $55 from
+; block SND_RING_BLOCKS), the wire is free, and the beam is at least FEED_ROOM
+; lines from the vblank's NMI and from the next IRQ (the message goes under
+; SEI, about 13 lines: an NMI in it would find the runtime busy, nmi.asm, and
+; wait for it). Keeps every register and the flags. (CODE2: the NMI sees it as
+; the runtime's too)
+SND_K = SND_RING_K
+FEED_ROOM = 16
+.segment "CODE2"
+rt_apu_stream:              ; the ring's sample as the sound program has it (apu_build.py)
+    .incbin "apu_stream.bin"
+.proc rt_snd_feed
+    php
+    sep #$20
+    .a8
+    pha
+    lda f:apu_chunk
+    ora f:apu_queued
+    bne @want
+    lda f:APUIO1
+    cmp #$53
+    bcs @want
+    pla
+    plp
+    rtl
+@want:
+    rep #$30
+    phx
+    phy
+    phb
+    sep #$20
+    .a8
+    .i16
+    lda #$80
+    pha
+    plb
+    sei
+    lda apu_busy
+    ora snd_busy
+    ora fe_win
+    bne @no
+    lda apu_chunk
+    ora apu_queued
+    beq :+
+    jsl rt_apu_poll         ; (a message on its way or queued: on with it, as the
+    bra @no                 ; polls would; the ring's data when the wire is free)
+:
+    lda STAT78
+    lda SLHV
+    lda OPVCT
+    xba
+    lda OPVCT
+    and #$01
+    xba
+    rep #$20
+    .a16
+    clc
+    adc #FEED_ROOM
+    cmp #225                ; (the vblank's NMI)
+    bcs @no
+    adc #6                  ; (the NES line the beam shows, FEED_ROOM lines later:
+    cmp rt_irq_line         ; rt_pal_idle)
+    bcs @no
+    sep #$20
+    .a8
+    lda APUIO1
+    cmp APUIO1
+    bne @no
+    cmp #$53
+    bcc @no
+    bra @go
+@no:
+    jmp @out
+@go:
+    ldx #0                  ; $54: a restore, from the ring's block 0
+    ldy #0
+    cmp #$54
+    beq @cur
+    ldx #SND_RING_BLOCKS    ; $55: a play, from block SND_RING_BLOCKS
+    cmp #$55
+    beq @cur
+    ldx #0                  ; $56: the fill, from its block 0
+    iny
+    cmp #$56
+    beq @cur
+    ldx snd_cur             ; $53: the next
+    ldy snd_fill
+@cur:
+    stx snd_cur
+    tya
+    sta snd_fill
+    lda #$40                ; the header: $40, the block
+    sta APUIO1
+    rep #$20
+    .a16
+    txa
+    sta APUIO2
+    ; the source: FILL0's blocks in the image's ROM copy, the ring's in rt_apu_stream
+    ldy #.loword(rt_apu_stream)
+    lda snd_fill
+    and #$00FF
+    beq @ring
+    txa
+    sec
+    sbc #SND_FILL0_BLOCKS
+    tax
+    bcs @ring               ; (the fill past FILL0: the ring's)
+    txa
+    adc #SND_FILL0_BLOCKS   ; (carry clear)
+    tax
+    ldy #.loword(rt_apu_fill0)
+@ring:
+    sty apu_n               ; (free after the upload)
+    txa
+    asl
+    asl
+    asl
+    stx apu_aram
+    clc
+    adc apu_aram
+    clc
+    adc apu_n
+    sta apu_ptr
+    sep #$20
+    .a8
+    lda #^rt_apu_stream
+    sta apu_ptr + 2
+    lda snd_fill
+    beq :+
+    ldx snd_cur
+    cpx #SND_FILL0_BLOCKS
+    bcs :+
+    lda #^rt_apu_fill0
+    sta apu_ptr + 2
+:
+    lda apu_token
+    inc a
+    sta apu_token
+    sta APUIO0
+:   cmp APUIO0
+    bne :-
+    phd
+    pea apu_ptr
+    pld                     ; [$00] is apu_ptr
+    ldy #0
+@xfer:
+    lda [$00],y
+    sta APUIO1
+    iny
+    lda [$00],y
+    sta APUIO2
+    iny
+    lda [$00],y
+    sta APUIO3
+    iny
+    lda apu_token
+    inc a
+    sta apu_token
+    sta APUIO0
+:   cmp APUIO0
+    bne :-
+    cpy #9 * SND_K
+    bne @xfer
+    pld
+    rep #$20
+    .a16
+    lda snd_cur
+    clc
+    adc #SND_K
+    sta snd_cur
+@out:
+    rep #$30
+    plb
+    ply
+    plx
+    sep #$20
+    .a8
+    pla
+    plp
+    rtl
+.endproc
+.segment "CODE"
+
 ; the echo of the last message: sound_channel_id+4 and +5 into the game's RAM
 ; ($0110, $0111) once every item so far has been played (bank 8's
 ; area_clear_step_1 reads them): the ring sent, the queue empty, the sound
@@ -1181,8 +1541,8 @@ rt_snd_sync:
     ora f:apu_chunk
     bne @wait
     lda f:APUIO1
-    cmp #$52
-    bne @wait
+    cmp #$52                ; (ready: $52, or $53-$55 asking for the ring's data)
+    bcc @wait
     lda f:APUIO2
     sta a:$0110
     lda f:APUIO3

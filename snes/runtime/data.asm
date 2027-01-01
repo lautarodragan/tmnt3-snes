@@ -4,6 +4,9 @@
 .p816
 
 .export rt_chr_bg, rt_chr_obj, rt_apu_blocks, rt_nes_palette, RT_APU_START, rt_view_table, rt_pair_view
+.ifdef SPC_DRIVER
+.export rt_apu_fast, RT_APU_FAST_CHUNK, SND_RING_BLOCKS, SND_RING_K, rt_apu_fill0, SND_FILL0_BLOCKS
+.endif
 
 .segment "RODATA"
 .include "layout.inc"
