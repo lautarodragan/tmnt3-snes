@@ -204,6 +204,7 @@ APU_QUEUE = 4               ; messages (32 bytes apart in apu_fifo, 8 slots)
 .endproc
 
 ; --- upload -------------------------------------------------------------------------
+.segment "CODE2"           ; (start-up only)
 .proc rt_apu_upload
     php
     phb
@@ -295,6 +296,7 @@ APU_QUEUE = 4               ; messages (32 bytes apart in apu_fifo, 8 slots)
     plp
     rtl
 .endproc
+.segment "CODE"
 
 ; the image but the ring through the loader the IPL
 ; started (tools/snes/apu_build.py LOADER): port 0 a counter, a chunk's header
@@ -450,8 +452,10 @@ TICK_WAIT = 64              ; rt_snd_tick's polls for its message, at most
 
 .segment "BSS"
 snd_items:      .res 3 * SND_ITEMS  ; a ring: type, p1, p2
+snd_alone:      .res 1              ; (after it) 6 at each run sent alone (rt_snd_tick)
 snd_head:       .res 1
 snd_count:      .res 1
+snd_alone_w:    .res 1              ;   its first byte
 snd_busy:       .res 1              ; 1 while snd_put appends (an NMI's rt_snd_tick waits)
 snd_late:       .res 1              ; a run the NMI left to snd_put, and its game_paused
 snd_late_p:     .res 1
@@ -638,6 +642,9 @@ snd_apu_req:
 ; runs with them): X = 6 and C = 1 from its channel loop, X kept where it
 ; silences the APU for a pause that starts (game_paused not 0 and not what
 ; the last run had: sound_paused_last, followed here)
+.segment "CODE2"
+snd_tick_slow:
+    jml snd_tick_full
 rt_snd_tick:
     php
     phx
@@ -646,6 +653,89 @@ rt_snd_tick:
     .a8
     .i8
     pha
+    ; nothing but the run to send (most frames), or one sound_start and the
+    ; run, the wire free and the sound program ready: in one transfer
+    ; (snes/sound/tick.s: $20 or $21, game_paused, the id), here and now:
+    ; nothing queued, no echo to wait for (the polls see it, apu_chunk).
+    ; What snd_tick_pre, snd_put, snd_hints and snd_send do for it, no more
+    lda a:snd_busy
+    ora a:snd_pend
+    ora a:apu_chunk
+    ora a:apu_queued
+    ora a:apu_busy
+    bne snd_tick_slow
+    lda a:APUIO1
+    bit #$10
+    beq snd_tick_slow
+    ldy #$20
+    ldx a:snd_count
+    beq @alone
+    dex
+    bne snd_tick_slow
+    pha                     ; (one item: a sound_start?)
+    lda a:snd_head
+    asl a
+    adc a:snd_head          ; (C clear)
+    tax
+    pla
+    ldy a:snd_items,x
+    dey
+    bne snd_tick_slow
+    ldy a:snd_items + 1,x
+    sty a:APUIO3
+    stz a:snd_count
+    ldx a:snd_head
+    inx
+    cpx #SND_ITEMS
+    bcc :+
+    ldx #0
+:   stx a:snd_head
+    ldy #$21
+@alone:
+    sty a:snd_alone_w
+    sta a:snd_prev          ; (rt_snd_sel's: this run, port 1 before it)
+    inc a:snd_nruns
+    stz a:snd_pstart
+    lda a:snd_hint
+    sta a:snd_run_hint
+    stz a:snd_hint
+    lda 4,s                 ; (X and the carry as below)
+    ora #$01
+    sta 4,s
+    lda a:$0045             ; game_paused
+    tay
+    cmp a:snd_paused_last
+    beq @alone_loop
+    sta a:snd_paused_last
+    cmp #0
+    beq @alone_loop
+    inc a:snd_pstart
+    bra @alone_send
+@alone_loop:
+    lda #6
+    sta 3,s
+@alone_send:
+    lda #6
+    sta a:snd_alone         ; (for tools/snes/sound_ticks.py's watch)
+    lda a:snd_alone_w
+    sta a:APUIO1
+    sty a:APUIO2
+    stz a:apu_end           ; (one transfer: done at its echo, rt_apu_poll)
+    lda #1
+    sta a:apu_chunk
+    lda a:apu_token
+    inc a
+    sta a:apu_token
+    sta a:APUIO0
+    pla
+    ply
+    plx
+    plp
+    rtl
+.segment "CODE"
+snd_tick_full:              ; (the registers pushed)
+    .a8
+    .i8
     jsl snd_tick_pre        ; (rt_snd_sel's: this run, port 1 before it)
     lda 4,s
     ora #$01                ; (C = 1: sound_frame's cpx #$06, or its cmp #$00)

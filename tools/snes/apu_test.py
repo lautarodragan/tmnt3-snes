@@ -48,6 +48,12 @@ def messages(play, frames, rom=None):
                 items.append({"start": (1,), "stop": (2, 0), "ch4": (3,), "clear7": (4, 0),
                               "w": (5,)}[q[0]] + tuple(q[1:]))
             items.append((6, r["paused"]))
+            if len(items) == 1:                     # (the run alone, or one start and the run)
+                msgs.append(bytes([0x20, r["paused"], 0]))
+                continue
+            if len(items) == 2 and items[0][0] == 1:
+                msgs.append(bytes([0x21, r["paused"], items[0][1]]))
+                continue
             for k in range(0, len(items), 8):
                 part = items[k:k + 8]
                 msgs.append(bytes([len(part), 0, 0]) + b"".join(bytes((i + (0, 0))[:3]) for i in part))

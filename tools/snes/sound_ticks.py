@@ -75,8 +75,8 @@ def _snes_watch(sfc, core=None):
     L.retro_cdl_watch.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
     L.retro_cdl_watch_log.restype = ctypes.c_size_t
     L.retro_cdl_watch_log.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    L.retro_cdl_watch(items & 0xFFFF, 96, 1)
-    c.watches = [(items & 0xFFFF, 96)]
+    L.retro_cdl_watch(items & 0xFFFF, 97, 1)   # (96: snd_alone, a run sent without the ring)
+    c.watches = [(items & 0xFFFF, 97)]
     last = {}
 
     def take():

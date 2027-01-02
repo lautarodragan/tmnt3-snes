@@ -25,7 +25,7 @@ instruction, a short sequence with the same effect:
   MMC3_BANK_DATA`): `snd_map`, which selects the channel bank's place in
   ARAM for the stream reads; the bank select store is dropped and
   bank_select_copy's goes to snd_sel (the 65816 keeps the NES-visible side,
-  told whether the run stored it: apu_build.py TICK, docs);
+  told whether the run stored it: snes/sound/tick.s, docs);
 * `lda (sound_stream),y`: through `snd_xs`, the stream pointer as an ARAM
   address (sound_stream itself keeps the NES address: its stores also
   write snd_xs, the high byte through the bank's offset).

@@ -8,7 +8,9 @@
 ; driver), 6 game_paused (a run of sound_frame). The stores go to pkt and its
 ; written bits, which the packet's apply (tick_apply) then plays: one apply a
 ; message, a message ending at its run. wire+0 = $40: the header of a message
-; of the ring's data (ring.s).
+; of the ring's data (ring.s). wire+0 = $20: a run alone, most frames'
+; message, in this one transfer: wire+1 game_paused; $21: one sound_start
+; before it, of the id wire+2.
 snd_nreq = $8A
 snd_rp = $8B
 snd_p1 = $8C
@@ -18,6 +20,7 @@ lk_hi = $8E
 tick_len:
 	mov a, wire+0
 	bbs wire+0.6, tick_len_data
+	bbs wire+0.5, tick_len_data
 	and a, #$0F
 	mov y, a
 	mov a, !tick_lens+y
@@ -34,6 +37,7 @@ tick:
 	mov MASK1, #0
 	mov MASK2, #0
 	mov DMCCMD, #0
+	bbs wire+0.5, tick_alone
 	mov a, wire+0
 	and a, #$0F
 	mov snd_nreq, a
@@ -42,6 +46,16 @@ tick_next:
 	mov a, snd_nreq
 	bne tick_req
 	ret
+tick_alone:
+	bbc wire+0.0, tick_alone_run
+	mov a, wire+2
+	call !sound_start
+tick_alone_run:
+	mov a, wire+1
+	mov snd_paused, a
+	mov snd_sel, #0
+	mov snd_ran, #1
+	jmp !sound_frame
 tick_req:
 	dec snd_nreq
 	mov x, snd_rp
