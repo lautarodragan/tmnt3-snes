@@ -9,8 +9,7 @@
 ;                  the game runs and its PPUCTRL has NMIs on, the NES NMI
 ;                  handler, entered as an interrupt would enter it: its RTI
 ;                  comes back here, and the frame's work for the next vblank
-;                  (rt_frame_end: after the frame's last IRQ if it has IRQs
-;                  to come, rt_irq_end) and the sound packet follow
+;                  (the frame's IRQs, rt_irq_rest, then rt_frame_end) follows
 ;
 ; The NES vectors are read from the program's bank 31: the NMI handler at
 ; $FFFA, the reset handler at $FFF8 (the SNES build keeps a copy there: $FFFC
@@ -21,14 +20,14 @@
 
 .include "rt.inc"
 
-.export rt_sound_take, rt_sound_owe, rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_irq_end, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
-.export rt_nmi_depth, rt_nmi_lost, rt_nes_nmi
-.export end_pending, nmi_pending, nmi_pend_state, nmi_state_now   ; (for the debugging tools' labels)
+.export rt_sound_take, rt_sound_owe, rt_boot_game, rt_nmi, rt_game_on, rt_nmis, rt_nmi_deferred, rt_priv_sp, rt_nes_sp
+.export rt_nmi_depth, rt_nmi_lost, rt_late, rt_nes_nmi
+.export nmi_pending, nmi_pend_state, nmi_state_now   ; (for the debugging tools' labels)
 .import vs_nes_t, VS_T_PRE
-.import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump, rt_pal_idle, rt_wave_fix
+.import rt_init, rt_apu_upload, rt_vblank, rt_frame_end, rt_apu_pump, rt_wave_fix
 .import rt_bank_select, rt_nmi_prologue
 .import rt_ctrl, rt_views_on, rt_view_bank, rt_prg, rt_split_on, rt_split_count, rt_verify_take_rng, hud_frame
-.import rt_irq_frame, rt_irq_due, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
+.import rt_irq_frame, rt_irq_due, rt_irq_rest, rt_nmitimen, rt_irq_init, rt_in_irq, rt_irq_soon, rt_nmi_writes, rt_irq_vblank_done
 
 .segment "BSS"
 rt_game_on:     .res 1
@@ -42,11 +41,13 @@ nmi_s:          .res 2
 nmi_x:          .res 2
 rt_priv_sp:     .res 2      ; the interrupts' own stack (rt.inc)
 rt_nes_sp:      .res 2
-end_pending:    .res 1      ; the frame's IRQs are still to come: rt_frame_end waits
 nmi_pending:    .res 1      ; an NMI came in the runtime: the rest waits (rt_nmi_deferred)
 nmi_state_now:  .res 1      ; the game's NMIs at the vblank nmi_body runs for (nmi_state)
 nmi_pend_state: .res 1      ; the same, of the vblanks a waiting one stands for
 rt_sound_owed:  .res 1      ; runs of the sound driver owed for vblanks whose NES NMI handler never ran
+rt_late:        .res 1      ; the NES NMI handler running and the vblank: 0 none since it
+                            ; began, 1 the next handler waits for its end (nmi_pending),
+                            ; 2 a second one came: this frame lags, as on the NES
 rt_nmi_lost:    .res 1      ; vblanks with the game's NMIs off (ppu.asm rt_vram_screen counts them)
 SOUND_OWED_MAX = 8
 
@@ -127,16 +128,46 @@ SOUND_OWED_MAX = 8
     beq @later
     lda rt_in_irq           ; the game's IRQ handler: the NES NMI handler waits for
     bmi @later              ; it too (on the NES the IRQs are long done by the vblank)
-    lda rt_bank_select      ; hw_sound_bank's map (bank 31, bit 7): an NMI handler that
-    bmi @later              ; maps the bank being mapped would find rt_prg ahead of the view
     lda rt_nmi_depth        ; and an NMI in the NES NMI handler of a lagging frame
-    cmp #2                  ; (one in the frame's own: its lagging path, nmi_lagged,
-    bcc :+                  ; which on the NES is done long before the next vblank)
+    cmp #2
+    bcs @later
+    ; an NMI in a frame's own NES NMI handler: its logic runs past the vblank.
+    ; On the NES the frame lags (nmi_lagged: the logic does not advance). Here
+    ; the next NES NMI handler waits for the end of this one and runs then
+    ; (rt_nmi_deferred), late but not lost: a frame over the budget takes its
+    ; excess from the next one's idle time, and only what the frames
+    ; together do not have room for lags. One vblank only: at a second one in
+    ; the same handler (a screen load with the NMIs on) the frame lags as on
+    ; the NES, the run of the sound driver of the first one owed
+    lda rt_nes_nmi
+    beq @now
+    lda rt_late
+    bne @again
+    jsr nmi_state           ; (the game's NMIs off: a vblank lost, as on the NES)
+    bpl @now
+    inc rt_late
+    bra @later
+@again:
+    dec a
+    bne @now
+    inc rt_late
+    stz nmi_pending
+    stz nmi_pend_state
+    jsr owe
+    bra @now
 @later:
     jsl rt_vblank
     jsl rt_irq_soon
     lda nmi_pending         ; one waiting already: this vblank's NES NMI handler
     beq @pend               ; will not run. On the NES it would have run, or its
+    lda rt_late
+    dec a
+    bne :+
+    inc rt_late             ; (one that waited for the handler still running: that
+    stz nmi_pend_state      ; frame lags, rt_nmi_deferred has this one)
+    jsr owe
+    bra @pend
+:
     lda rt_game_on          ; lagging path, and either runs the sound driver:
     beq @pend               ; that run is owed (rt_sound_owed), if the game's
     jsr nmi_state           ; NMIs are on (or off only in the NES NMI handler's
@@ -151,7 +182,8 @@ SOUND_OWED_MAX = 8
     lda #1
     sta nmi_pending
     bra @out
-:   jsr nmi_state
+@now:
+    jsr nmi_state
     sta nmi_state_now
     lda #1
     jsr nmi_body
@@ -235,6 +267,15 @@ SOUND_OWED_MAX = 8
 ; from irq.asm: the NMI's work the runtime was in the way of
 .proc rt_nmi_deferred
     php
+    sep #$20
+    .a8
+    pha
+    lda f:nmi_pending       ; (none: most calls)
+    bne :+
+    pla
+    plp
+    rtl
+:   pla
     rep #$30
     phb
     phd
@@ -251,6 +292,17 @@ SOUND_OWED_MAX = 8
     lda rt_nmi_depth        ; (in the NES NMI handler of a lagging frame: later,
     cmp #2                  ; when it is done)
     bcs :+
+    lda rt_nes_nmi          ; (in a frame's own: when it is done too, unless it has
+    beq @run                ; run past a second vblank: rt_nmi)
+    lda nmi_pend_state
+    bpl @run
+    lda rt_late
+    cmp #2
+    beq @run
+    lda #1
+    sta rt_late
+    bra :+
+@run:
     stz nmi_pending
     TLOG 9
     lda nmi_pend_state
@@ -274,7 +326,10 @@ SOUND_OWED_MAX = 8
     beq :+
     jsl rt_vblank           ; (first: the transfers must be done in the vblank)
 :   pha
-    inc rt_nmi_depth
+    lda rt_nmi_depth        ; (not nested: the NES NMI handler to come has not
+    bne :+                  ; met a vblank)
+    stz rt_late
+:   inc rt_nmi_depth
     lda rt_in_irq           ; (not in the game's IRQ handler: rt_nmi waits for its end)
     pha
     stz rt_in_irq
@@ -283,14 +338,6 @@ SOUND_OWED_MAX = 8
     lda rt_game_on
     beq :+
     jsl rt_irq_frame
-    lda end_pending
-    beq @drop
-    stz end_pending
-    TLOG 7
-    jsl rt_frame_end
-    TLOG 8
-    bra :+
-@drop:
     ; records with no rt_frame_end to take them: a lagging frame's IRQs (its
     ; NES NMI handler is still running). They would pile up frame after
     ; frame: dropped (the NES shows that frame's picture again)
@@ -362,10 +409,7 @@ SOUND_OWED_MAX = 8
     bcs @apu                ; nested (a lagging frame): the outer one prepares the vblank
     jsl rt_irq_due
     bcc :+
-    lda #1                  ; IRQs to come: after the last one (irq.asm), or at the
-    sta f:end_pending       ; next NMI
-    jsl rt_pal_idle         ; (meanwhile the dirty rows' palettes, vblank.asm)
-    bra @apu
+    jsl rt_irq_rest         ; (IRQs to come: now)
 :   lda f:rt_nmi_depth      ; (the frame end's window lets the next NES NMI
     dec a                   ; handler in: it is not nested in this one)
     sta f:rt_nmi_depth
@@ -386,23 +430,4 @@ done:
     dec rt_nmi_depth
     pla
     rts
-.endproc
-
-; from irq.asm after an IRQ handler, when the frame has no IRQ left: the
-; frame's work for the next vblank, if the NMI left it for then
-.proc rt_irq_end
-    php
-    sep #$20
-    .a8
-    lda f:end_pending
-    beq :+
-    lda #0
-    sta f:end_pending
-    ; (an NMI meanwhile, in the runtime, leaves the NES NMI handler for
-    ; after: rt_nmi)
-    TLOG 3
-    jsl rt_frame_end
-    TLOG 4
-:   plp
-    rtl
 .endproc

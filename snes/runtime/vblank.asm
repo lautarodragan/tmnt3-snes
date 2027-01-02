@@ -36,9 +36,6 @@
 .export eq_t, eq_row, eq_fine
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
 .export hdma_front, frame_ready, pal_ahead, fe_win
-.ifndef RT_TEST
-.export rt_pal_idle
-.endif
 .import rt_wave_fix
 .import rt_mask, rt_vbl, rt_t, rt_fine_x, rt_mirror, rt_chr, rt_chr_dirty
 .import rt_split_on, rt_split_count, rt_split_start, rt_w, rt_v, hud_frame, rt_hud_vofs, rt_split_hash
@@ -1181,48 +1178,6 @@ rows_keep:
     plx
     rts
 .endproc
-
-; after the NES NMI handler, when the frame's IRQs are still to come (its
-; frame end waits for the last one): the palettes of the dirty rows now,
-; one row at a time while the next IRQ is at least ROOM lines away, so
-; that the frame end has them (the rows the NES draws, a vertical scroll's
-; new rows: about 2 lines each). Not in rt_frame_end's window (it may be
-; computing one), nor in a nested NMI
-.ifndef RT_TEST             ; (nmi.asm's: not in the tests)
-PAL_ROOM = 5
-.proc rt_pal_idle
-    php
-    sep #$20
-    .a8
-    .i16
-    lda fe_win
-    bne @out
-@row:
-    sei
-    lda STAT78
-    lda SLHV
-    lda OPVCT
-    xba
-    lda OPVCT
-    and #$01
-    xba
-    rep #$20
-    .a16
-    clc
-    adc #PAL_ROOM + 6       ; (the NES line the beam shows, ROOM lines later)
-    cmp f:rt_irq_line       ; (NONE: $7FFF)
-    bcs @out
-    jsr pal_ahead
-    bcc @out
-    sep #$20
-    .a8
-    cli
-    bra @row
-@out:
-    plp
-    rtl
-.endproc
-.endif
 
 ; from rt_vram_screen's wait for a vblank: the palettes of one dirty row that
 ; rt_pal_ok does not have, if any (C set: one done). Keeps every register

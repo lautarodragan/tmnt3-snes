@@ -29,10 +29,11 @@
 ; on the NES, wherever the SNES runs the handler.
 ;
 ; The handler's writes carry their own lines, so when it runs only matters
-; to the game's RAM: the IRQs of NES lines past 214 come at SNES line 208
-; (LAST_V), so that the handler is done before the vblank and the NMI (the
-; SNES picture ends at NES line 229; the NES vblank starts 11 lines later
-; than the SNES one). An IRQ whose line the beam has passed comes at once.
+; to the game's RAM: the IRQs of a frame come when the NES NMI handler's
+; logic is done (rt_irq_rest), as on the NES without lag, where it ends before
+; the first one's line; a logic that runs past the vblank gets them at their
+; lines (an IRQ whose line the beam has passed comes at once; those of NES
+; lines past 214 at SNES line 208, LAST_V, before the vblank and the NMI).
 
 .p816
 .smart
@@ -40,12 +41,12 @@
 .include "rt.inc"
 
 .export rt_mmc3_irq_C000, rt_mmc3_irq_C001, rt_mmc3_irq_E000, rt_mmc3_irq_E001
-.export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_site, rt_in_irq
+.export rt_irq_vblank_done, irq_cur, irq_clk, irq_cnt, rt_irq_mark, rt_irq_mark_late, rt_irq_skip, rt_nmi_writes, rt_irq_init, rt_irq, rt_irq_frame, rt_irq_soon, rt_irq_due, rt_irq_rest, rt_site, rt_in_irq
 .export rt_irq_window, rt_irq_cnt, site_line, site_first, irq_frame_n
 rt_irq_cnt = irq_cnt           ; (src/hw.inc, HW_STUB_IRQ)
 .export rt_irq_latch, rt_irq_reload, rt_irq_enabled, rt_irq_count, rt_irq_line, rt_irq_hw, site_want, irq_tmp
-.import fe_win, nmi_pending
-.import rt_split_line, rt_split_line_late, rt_split_cur, rt_split_late, rt_split_on, rt_view_bank, rt_irq_end, rt_nmi_deferred, rt_nmitimen
+.import fe_win, nmi_pending, rt_late, rt_nes_nmi
+.import rt_split_line, rt_split_line_late, rt_split_cur, rt_split_late, rt_split_on, rt_view_bank, rt_nmi_deferred, rt_nmitimen
 
 VTIMEL  = $4209
 WRDIVL  = $4204
@@ -94,6 +95,7 @@ site_mid:       .res 2
 
 ; --- the register writes ------------------------------------------------------
 
+.segment "CODE2"           ; (start-up only)
 .proc rt_irq_init
     php
     rep #$30
@@ -151,7 +153,7 @@ site_mid:       .res 2
     tyx
     lda f:SITES + 1,x
     sta f:site_want
-    jsr site_hash           ; X = the slot
+    jsr site_hash_i          ; X = the slot
 @probe:
     lda f:RT_SITE_HASH,x
     beq @free
@@ -194,6 +196,24 @@ site_mid:       .res 2
 .endproc
 
 zero_byte: .byte 0
+
+; (site_hash, below, in this bank)
+.proc site_hash_i
+    .a16
+    .i16
+    pha
+    asl                     ; (address >> 7: the high byte and bit 7, shifted)
+    xba
+    and #$00FF
+    eor 1,s
+    and #$00FF
+    asl
+    asl
+    tax
+    pla
+    rts
+.endproc
+.segment "CODE"
 
 ; A (16) = a site's address: X = its slot's offset in RT_SITE_HASH
 .proc site_hash
@@ -586,13 +606,19 @@ zero_byte: .byte 0
     .a8
     .i16
     bit rt_nmi_writes       ; the NES NMI handler's vblank part: no IRQ yet
-    bpl :+
+    bmi @off
+    jsr next_line
+    lda rt_nes_nmi          ; nor while its logic runs: the frame's IRQs come when
+    beq :+                  ; it is done (rt_irq_rest), as on the NES without lag
+    lda rt_late             ; (past the vblank, at their lines or at once)
+    bne :+
+@off:
     lda rt_nmitimen
     and #$DF
     sta rt_nmitimen
     sta f:NMITIMEN
     rts
-:   jsr next_line
+:
     jsr target_pos
     rep #$20
     .a16
@@ -625,7 +651,12 @@ zero_byte: .byte 0
 @set:
     sta rt_nmitimen
     sta f:NMITIMEN
-    rts
+    lda nmi_pending         ; an NMI came meanwhile (in the runtime): the IRQ it
+    beq :+                  ; asked for its work (rt_irq_soon) is undone by this:
+    lda rt_late             ; again (not while it waits for the NES NMI handler
+    bne :+                  ; still running, whose end runs it)
+    jsl rt_irq_soon
+:   rts
 .endproc
 
 ; from rt_nmi: an SNES IRQ at the next line, for the NMI's work the
@@ -830,20 +861,6 @@ rh_sched:
     jmp schedule                ; (next_line again: rt_irq_line, or NONE)
 .endproc
 
-; after an IRQ: if none is left in the frame, the frame's records are done
-.proc end_check
-    .a8
-    rep #$20
-    .a16
-    lda rt_irq_line
-    cmp #NONE
-    sep #$20
-    .a8
-    bne :+
-    jsl rt_irq_end
-:   rts
-.endproc
-
 .proc rt_irq
     GLUE_ENTER irq_a, irq_s
     sep #$20
@@ -898,7 +915,6 @@ rh_sched:
     sep #$20
     .a8
     jsr run_handler         ; (sets the timer again)
-    jsr end_check
     jsl rt_nmi_deferred     ; (an NMI that came in the handler)
     bra @out
 @arm:
@@ -949,6 +965,38 @@ rh_sched:
     stz irq_frame_n
     jsr schedule
     plb
+    plp
+    rtl
+.endproc
+
+; from nmi.asm when the NES NMI handler's logic is done and IRQs of its frame
+; are still to come: all of them, now. Their writes carry their own lines, so
+; the picture is the same, and the game's RAM is as on the NES without lag,
+; whose logic is done before the frame's first IRQ; the frame's work for the
+; next vblank (rt_frame_end) then has the rest of the frame, not what is left
+; after the last IRQ's line (the status bar's, at 208 or below: a picture
+; built anew there missed its vblank)
+.proc rt_irq_rest
+    php
+    sep #$20
+    rep #$10
+    .a8
+    .i16
+    phb
+    lda #$80
+    pha
+    plb
+@next:
+    rep #$20
+    .a16
+    lda rt_irq_line
+    cmp #NONE
+    sep #$20
+    .a8
+    beq :+
+    jsr run_handler
+    bra @next
+:   plb
     plp
     rtl
 .endproc
@@ -1066,7 +1114,7 @@ rh_sched:
 ; TLOG: A = id
 .segment "BSS"
 tlog_pos:       .res 1
-.segment "CODE"
+.segment "CODE2"
 .proc rt_tlog
     php
     rep #$30
@@ -1106,6 +1154,7 @@ tlog_pos:       .res 1
 .endproc
 .export rt_tlog, tlog_pos
 
+.segment "CODE"
 
 ; --- for the SNES build's batched handlers (bank_1F.asm) ---------------------
 
