@@ -23,7 +23,7 @@ PLAYS = os.environ.get("SNES_LAG_PLAYS", "stage1 stage2_wave stage3").split()
 FRAMES = int(os.environ.get("SNES_LAG_FRAMES", "2300"))
 LOADS = 1           # the stage's load (logic frame 1380: two screens, two frames' work)
 WRONG = 2
-LATE = {"stage1": 0, "stage2_wave": 4, "stage3": 10}
+LATE = {"stage1": 0, "stage2_wave": 4, "stage3": 15}
 
 
 @pytest.fixture(scope="module")

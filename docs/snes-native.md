@@ -2408,9 +2408,19 @@ picture again. At 9eaeaa5 (before) and now:
 
 | play | logic frames | NES lag | real lag in the play | late pictures | load, mean | load, 99% |
 |---|---|---|---|---|---|---|
-@@TABLE@@
+| attract | 12000 | 22 | 0 → 0 | 48 → 0 | 53% → 49% | 100% → 100% |
+| stage1 | 41224 | 25 | 0 → 0 | 444 → 1 | 52% → 47% | 79% → 77% |
+| stage2 | 29467 | 1204 | 12 → 0 | 12 → 0 | 61% → 58% | 92% → 89% |
+| stage2_wave | 9996 | 859 | 10 → 0 | 10 → 4 | 64% → 60% | 97% → 94% |
+| stage3 | 36090 | 672 | 34 → 0 | 6070 → 88 | 70% → 64% | 100% → 98% |
+| stage4 | 41747 | 56 | 0 → 0 | 59 → 1 | 50% → 45% | 75% → 68% |
+| stage5 | 42108 | 16 | 0 → 0 | 96 → 0 | 50% → 45% | 71% → 67% |
+| stage6 | 27160 | 6 | 0 → 0 | 3 → 0 | 57% → 51% | 76% → 70% |
+| stage7 | 41731 | 20 | 0 → 0 | 125 → 1 | 57% → 52% | 84% → 79% |
+| stage8 | 61747 | 80 | 0 → 0 | 110 → 1 | 57% → 51% | 76% → 71% |
 
-(The one frame left outside the play is the stage's load, logic frame 1380: two
+(attract: 12000 logic frames from power-on without input, the intro and the
+demos. The one frame left outside the play is the stage's load, logic frame 1380: two
 screens drawn in one logic frame, two frames' work, on a black screen. The
 loads' `real` was 2 before.) Where the lag was: stage 2's waves at spawn index
 8, 21 and 25 (7 or 8 enemies, 2 to 6 aux objects: 12 frames, one at a time, in
@@ -2467,13 +2477,13 @@ register (4.47% to 4.10 in the worst frames, for 3.5 KB).
 **What is left**: stage 2's worst frames are at 106% (lag-free work), made up
 for by the next frame and on time in practice (late_flush); stage 3's full
 builds where a band's height reaches 0 (its entries vanish) or the records'
-number changes: @@S3LATE@@ late pictures. The loads' frame at 1380.
+number changes: 88 late pictures. The loads' frame at 1380.
 
 **The sounds of stages 3 to 8** (scratch LAG/sndcmp.py, the same plays; the
 requests the 65816 sends against the NES's): every sound start the same id in the
-same logic frame, every run of the driver, stage by stage: @@SND@@. And the
+same logic frame, every run of the driver, stage by stage: 2704, 2110, 1532, 1997, 1699 and 3271 starts. And the
 translated driver's APU writes against the NES driver's, run for run
-(tools/snes/sound_harness.py, `--rom-layout`): @@HARN@@.
+(tools/snes/sound_harness.py, `--rom-layout`): 40000 runs of each of the six stages, none differs.
 
 ## 10. Build id
 
