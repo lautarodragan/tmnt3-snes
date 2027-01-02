@@ -22,6 +22,7 @@ from tools.snes import emu as snes
 PLAYS = os.environ.get("SNES_LAG_PLAYS", "stage1 stage2_wave stage3").split()
 FRAMES = int(os.environ.get("SNES_LAG_FRAMES", "2300"))
 LOADS = 1           # the stage's load (logic frame 1380: two screens, two frames' work)
+WRONG = 2
 LATE = {"stage1": 0, "stage2_wave": 4, "stage3": 10}
 
 
@@ -46,3 +47,15 @@ def test_no_lag_in_one_player(name, roms):
     assert not play, play
     assert r["real"] <= LOADS, r["events"]
     assert len(late) <= LATE.get(name, 30), late
+
+
+@pytest.mark.parametrize("name", [p for p in PLAYS if p != "stage1"])
+def test_the_pictures_are_those_without_lag(name, roms):
+    """Every picture shown at normal speed is one that the SNES without lag
+    (overclocked) shows about then: a frame late at times, never a torn or a
+    wrong one. (WRONG: pictures that the overclocked run is the one to miss.)"""
+    from tools.snes import lag
+    script = lag.nes_run(roms[0], name, FRAMES)
+    wrong = lag.wrong_pictures(lag.pictures(roms[1], name, script), lag.pictures(roms[1], name, script, lagfree=True))
+    print("%s: pictures not shown without lag, at logic frames %s" % (name, wrong))
+    assert len(wrong) <= WRONG, wrong

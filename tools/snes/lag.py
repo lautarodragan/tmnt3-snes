@@ -310,6 +310,32 @@ def print_loads(name, load, play, work, over, top):
             print("    %6.2f %6.2f  %s" % (v, m.get(k, 0), k))
 
 
+def pictures(sfc, name, script, lagfree=False):
+    """[(logic frame, hash)] of the picture after every emulated frame of the
+    script on the SNES, at normal speed or with its CPU overclocked."""
+    from tools.snes import emu as snes, sync
+    c = snes.Console(sfc, options=sync.SNES_LAG_FREE if lagfree else None)
+    out = []
+
+    def each():
+        out.append(hashlib.md5(c.image().tobytes()).digest())
+    (seq, _), _ = run(c, name, None, replay=script, probe=each)
+    c.close()
+    import numpy as np
+    at = np.searchsorted(seq, np.arange(1, len(out) + 1), side="right") - 1
+    return list(zip((int(i) for i in at), out))
+
+
+def wrong_pictures(shown, free, near=6):
+    """The logic frames of the pictures shown at normal speed that the run
+    without lag (overclocked) does not show within `near` logic frames: a
+    picture half one frame's and half another's, or a wrong one."""
+    at = {}
+    for i, h in free:
+        at.setdefault(h, []).append(i)
+    return sorted({i for i, h in shown if not any(abs(i - j) <= near for j in at.get(h, ()))})
+
+
 def events(nes, sfc):
     """The real lag: [(logic frame, lag frames)], from both machines' seq.
     Where the SNES takes more emulated frames for a logic frame than the
