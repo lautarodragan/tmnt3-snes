@@ -2294,14 +2294,16 @@ ch_end:  .word CH_BG1SC, CH_NBA, CH_OBSEL, CH_TM, $1000 ; (tpl_other: each table
     asl
     clc
     adc tpl_patch
+    dec a
+    dec a                       ; (not $0000 - 2,x: that is in the next bank)
     tax
     tya
     inc a
     sec
     sbc b_buf
-    sta a:$0000 - 2,x
-    lda #SRC_START
     sta a:$0000,x
+    lda #SRC_START
+    sta a:$0002,x
     tya
     clc
     adc #5
