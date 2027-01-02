@@ -235,14 +235,14 @@
 +    tay                         ; (Y: R7)
 +    lda a:rt_pair_bank,y        ; the view of the pair, as its bank
 +    cmp a:rt_view_bank
-+    beq @same
++    beq hw_map_same
 +    sta a:rt_view_bank
 +    pha
 +    plb                         ; the data bank, then the code's bank: on in the view
 +    pha
-+    pea @same - 1
++    pea hw_map_same - 1
 +    rtl
-+@same:
++hw_map_same:
 +    lda #$46                    ; the bank select left on R6 (bank_select_copy first:
 +    sta bank_select_copy        ; an IRQ handler writes it back to the bank select)
 +    sta a:rt_bank_select
@@ -903,6 +903,19 @@
 +    .res 37 - (* - read_joypad_bits), $FF    ; (the NES size)
  .endif
  ; the HUD is drawn in a row of the nametables that is off screen; when the
+@@ update_stage @@
+     jsr update_stage_objects
+     jsr update_hit_sparks
+-    jsr far_check_object_hits
+-    jsr far_update_hud
++    jsr push_bank_pair_0E       ; (the SNES build: far_check_object_hits and
++    jsr check_object_hits       ; far_update_hud without the two maps of the pair
++    lda #PAIR_NUMBER(update_hud)    ; they come from in between and after, which the
++    jsr hw_map_pair             ; next map replaces; bank_stack as they leave it)
++    jsr update_hud
++    dec bank_stack_depth
+     lda #PAIR_NUMBER(animate_bg_palettes)
+     jsr map_bank_pair
 @@ update_stage_objects @@
      .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF
      .byte $FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF,$FF

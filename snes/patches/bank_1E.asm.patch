@@ -748,6 +748,10 @@
      pla
      rts
 -@skip_sprite:
+-    iny
+-    iny
+-    iny
+-    bne @next_sprite
 +; draw_metasprite's map of its pair, left for draw_objects' end (the SNES
 +; build): the NES maps pair $10 or $12 for each object; the pieces and the
 +; pointer tables are read from the pair's view meanwhile, and the bank
@@ -851,14 +855,9 @@
 +; lagging frame's NMI handler in between reads BANK_NUMBER_A000 of the
 +; caller's pair, as in spr_pair_flush's case)
 +snes_far_bg_collision:
-+    ldy bank_stack_depth
-+    lda BANK_NUMBER_A000
-+    sta a:bank_stack,y
-     iny
--    iny
--    iny
--    bne @next_sprite
-+    sty bank_stack_depth
++    ldy bank_stack_depth        ; (the push's byte; the depth ends as it was: no
++    lda BANK_NUMBER_A000        ; push in between but a lagging frame's NMI handler's,
++    sta a:bank_stack,y          ; of the same byte)
 +    phb
 +    ldy map_bank
 +    lda a:rt_pair_bank,y
@@ -868,7 +867,8 @@
 +    ldy #$46
 +    jsr get_bg_collision
 +    plb
-+    jmp pop_bank_pair
++    ldy BANK_NUMBER_A000        ; (the NES pop of the pair mapped already: no view to
++    jmp hw_map_same             ; switch)
 +    .res 376 - (* - draw_metasprite), $FF    ; (the NES size: the data after stays where it is)
  ; draw_order = the slots 0-15 with a sprite and not hidden, sorted by obj_y
  ; (bubble sort); count in zp_18.
