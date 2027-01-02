@@ -107,6 +107,12 @@ to SPC700 code (`tools/snes/sound_xlate.py`), and the 65816 only sends it the
 sound starts and the runs ([`docs/snes-native.md`](docs/snes-native.md) 6).
 The last commit with the earlier path, the driver on the 65816, is 9eaeaa5.
 
+One deliberate difference from the NES's picture: while the screen scrolls,
+the NES shows up to 7 pixels of the column entering at the right edge with
+wrong tiles or colours (the game writes it when part of it is in the picture
+already); the port shows it right from its first pixel
+([`docs/snes-native.md`](docs/snes-native.md) 9.4).
+
 The dependency is one way: nothing in the disassembly refers to this
 repository.
 

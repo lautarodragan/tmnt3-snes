@@ -14,6 +14,7 @@ pictures with the NES's (`tests/test_snes.py`).
 | `ppu.asm` | PPUCTRL ... PPUDATA writes, PPUSTATUS / PPUDATA reads, MMC3 CHR registers and mirroring: the 2C02's loopy registers, the nametables as SNES tilemap words (with their attribute bytes), palette RAM, CHR registers |
 | `oam.asm` | OAM DMA: the 64 NES sprites as 128 SNES 8x8 objects, same order |
 | `vblank.asm` | `rt_frame_end` (after the frame: a queue of DMA transfers within the budget, the palette converted, the HDMA tables) and `rt_vblank` (in the NMI: the queue, the HDMA channels) |
+| `edge.asm` | the map's column entering at the right edge, built before the game writes it |
 | `split.inc` | the picture as HDMA tables: the frame-start state plus the mid-frame records, line by line; the CHR images in VRAM |
 | `apu.asm` | the sound driver's requests and runs as messages to the sound program (`snes/sound/`), the ring's data, the upload of `build/snes/apu.bin` |
 | `verify.asm` | the VERIFY builds' RNG mailbox |

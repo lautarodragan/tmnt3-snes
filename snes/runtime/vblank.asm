@@ -33,6 +33,7 @@
 
 .export rt_frame_end, rt_vblank, rt_vblank_init
 .export rt_vblank_deferred, rt_vblank_overruns, rt_vblank_maxline
+.export eq_t, eq_row, eq_fine
 .export bg_slot, obj_slot, n_bg, n_obj, cfg_slot, bg_cfg, obj_cfg, b_buf, queue, img_epoch, tpl_n
 .export hdma_front, frame_ready, pal_ahead, fe_win
 .ifndef RT_TEST
@@ -52,10 +53,14 @@ irq_cur = 0                 ; (no IRQ model in the tests)
 .import rt_chr_bg, rt_chr_obj, rt_nes_palette
 
 BUDGET  = 4800
+.import e_on, e_cur, e_old, e_check, e_sent, e_sent_row, e_sent_at, rt_edge_x
+.importzp EB_COL, EB_BASE, EB_DATA, EDGE_KEEP
+EDGE_ROWS = 28              ; the rows the game writes (24 or 25 over the status bar)
 IRQ_SPLIT_ON = $00E1        ; the game's irq_split_on (src/ram.inc): its splits armed
 Q_VRAM  = 1
 Q_OAM   = 2
 Q_CGRAM = 3
+Q_COL   = 4                 ; VRAM, down a column of the tilemap (edge_send)
 Q_SIZE  = 8                 ; kind, destination (word), source (3 bytes), size (word)
 Q_MAX   = 72
 
@@ -82,6 +87,14 @@ vb_tmp:     .res 2
 vb_row:     .res 2
 vb_nt:      .res 2
 vb_run:     .res 2
+eq_t:       .res 2          ; the scroll the picture starts with: t, fine X
+eq_fine:    .res 2
+eq_on:      .res 2          ; e_on, before the rows
+eq_qend:    .res 2          ; q_end before the rows
+eq_row:     .res 2
+eq_n:       .res 2
+eq_nt:      .res 2
+eq_mirror:  .res 2
 cg_stage:   .res 160        ; BG colours 0-15 (32 bytes), OBJ colours 128-191 (128)
 rt_vblank_deferred: .res 2  ; frames that left something for the next one (tests)
 rt_vblank_overruns: .res 2  ; flushes that ended after the vblank (tests)
@@ -399,6 +412,10 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     ; rest of the build and the rows with the IRQs on, the next frame's NES
     ; NMI handler free to run; a template patched opens it after)
     jsr fe_take_rows
+    lda e_on
+    beq :+
+    jsl edge_take
+:
     jsr build_picture
     TLOG 17
     jsr fe_open
@@ -408,6 +425,16 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     TLOG 18
     rep #$20
     .a16
+    lda e_on
+    sta eq_on
+    beq :+
+    lda q_end
+    sta eq_qend
+    lda budget              ; (the edge column's room)
+    sec
+    sbc #64
+    sta budget
+:
     lda vb_rows             ; (none dirty: most frames)
     ora vb_rows + 2
     ora vb_rows + 4
@@ -506,6 +533,10 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     inc vb_nt
     jmp @nt
 @nt_done:
+    lda eq_on
+    beq :+
+    jsl edge_queue
+:
     TLOG 19
 
     ; the left-column mask: window 1 (X 0-7) on BG1 / OBJ where PPUMASK
@@ -583,6 +614,300 @@ rt_vblank_maxline:  .res 2  ; the latest line a flush ended on, within the vblan
     .a8
     rts
 .endproc
+
+.segment "CODE2"                ; (no room in the runtime's bank)
+; the scroll at the picture's start, before the window (with splits, kept by
+; the first of them; 8-bit A)
+.proc edge_take
+    .a8
+    .i16
+    lda rt_mirror
+    sta eq_mirror
+    ldx rt_t
+    lda rt_fine_x
+    ldy rt_split_on - 1     ; (the high byte)
+    cpy #$0100
+    bcc :+
+    ldx rt_split_start
+    lda rt_split_start + 4
+    sta eq_mirror
+    lda rt_split_start + 2
+:   stx eq_t
+    sta eq_fine
+    stz eq_fine + 1
+    rtl
+.endproc
+
+; the right-edge column (edge.asm) over the rows: between two tiles, the 33rd
+; column of the picture, in the place in the tilemap of the one the window
+; hides at the left (docs/snes-native.md 9.4). Sent when VRAM does not have
+; it: a new one, new rows at the top, or rows sent this frame (from the
+; nametable, where the game has not written it yet). 16-bit A
+.proc edge_queue
+    .a16
+    .i16
+    lda budget
+    clc
+    adc #64
+    sta budget
+    php
+    sei                     ; (the window: the next frame's rt_edge)
+    lda reg_inidisp
+    bit #$0080
+    beq :+
+    stz e_on                ; picture off: no map until the game scrolls one
+    stz eq_fine
+    lda rt_edge_x           ; (not the camera: rt_edge is called next time)
+    eor #$0080
+    sta rt_edge_x
+    stz e_sent
+    stz e_check
+    bra @done
+:   lda q_end
+    cmp eq_qend
+    beq :+
+    stz e_sent
+:   ldx e_check
+    beq :+
+    jsr edge_left
+:   lda eq_fine
+    beq @still
+    lda #EDGE_KEEP
+    sta e_on
+    lda eq_mirror           ; (the two nametables one below the other)
+    and #$0001
+    beq @done
+    lda eq_t                ; the row of the two nametables' 60 at the top
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    and #$001F
+    sta eq_row
+    lda eq_t
+    and #$0800
+    beq :+
+    lda eq_row
+    clc
+    adc #30
+    sta eq_row
+:   ldx e_cur
+    jsr edge_holds
+    bcs :+
+    ldx e_old
+    jsr edge_holds
+    bcc @done
+:   cpx e_sent
+    bne :+
+    lda eq_row
+    cmp e_sent_row
+    beq @done
+:   stx e_sent
+    lda eq_row
+    sta e_sent_row
+    jsr edge_send
+@done:
+    plp
+    rtl
+@still:
+    dec e_on                ; (the camera on a tile: after a few frames nothing of
+    bne @done               ; this runs until it moves, rt_edge)
+    stz e_sent
+    bra @done
+.endproc
+
+; C: buffer X is the picture's column and has its rows; Y = the first one's
+; word. The column at the right is the left one's place in the tilemap
+.proc edge_holds
+    .a16
+    .i16
+    lda a:EB_COL,x
+    eor eq_t
+    and #$001F
+    bne @no
+    lda eq_row
+    sec
+    sbc a:EB_BASE,x
+    bcs :+
+    adc #60
+:   cmp #4                  ; (up to 3 rows in: 31 built, 28 sent)
+    bcs @no
+    asl
+    stx vb_tmp
+    adc vb_tmp
+    adc #EB_DATA
+    tay
+    sec
+    rts
+@no:
+    clc
+    rts
+.endproc
+
+; queues the EDGE_ROWS words at Y from row eq_row down (the nametables one
+; below the other)
+.proc edge_send
+    .a16
+    .i16
+    sty q_src
+    stz eq_nt
+    lda eq_row
+    ldx #VRAM_MAP >> 1
+    cmp #30
+    bcc :+
+    sbc #30
+    ldx #(VRAM_MAP >> 1) + $400
+    stx eq_nt
+:   sta eq_row              ; (the row in its nametable)
+    stx vb_tmp
+    lda #30
+    sec
+    sbc eq_row
+    cmp #EDGE_ROWS
+    bcc :+
+    lda #EDGE_ROWS
+:   sta eq_n
+    lda eq_row
+    asl
+    asl
+    asl
+    asl
+    asl
+    adc vb_tmp
+    sta vb_tmp
+    jsr add
+    lda queue + 1 - Q_SIZE,y    ; (the entry just added)
+    sec
+    sbc #VRAM_MAP >> 1
+    sta e_sent_at
+    lda #EDGE_ROWS          ; the rest from the other nametable's first row
+    sec
+    sbc eq_n
+    beq @out
+    ldy eq_n
+    sta eq_n
+    tya
+    asl
+    adc q_src
+    sta q_src
+    lda #(VRAM_MAP >> 1) + $400
+    ldx eq_nt
+    beq :+
+    lda #VRAM_MAP >> 1
+:   sta vb_tmp
+    jsr add
+@out:
+    rts
+add:
+    lda eq_t
+    and #$001F
+    ora vb_tmp
+    ldx q_end               ; (q_add)
+    sta queue + 1,x
+    lda q_src
+    sta queue + 3,x
+    lda eq_n
+    asl
+    sta queue + 6,x
+    eor #$FFFF
+    sec
+    adc budget
+    sta budget
+    txa
+    clc
+    adc #Q_SIZE
+    sta q_end
+    sep #$20
+    .a8
+    stz queue + 5,x         ; (the low WRAM)
+    lda #Q_COL
+    sta queue,x
+    stz queue + Q_SIZE,x    ; the end mark
+    ldy q_end
+    rep #$20
+    .a16
+    rts
+.endproc
+
+; buffer X's column is not the edge any more, and the nametable may have
+; something else for it (edge.asm, e_check): the rows where it has, dirty
+; (for the next frame: vb_rows, merged into rt_rows by fe_close)
+.proc edge_left
+    .a16
+    .i16
+    stz e_check
+    cpx #1
+    bne :+
+    lda #$FFFF
+    sta vb_rows
+    sta vb_rows + 2
+    sta vb_rows + 4
+    sta vb_rows + 6
+    rts
+:   lda a:EB_COL,x
+    and #$001F
+    asl
+    sta eq_n                ; (its byte in a row)
+    lda a:EB_BASE,x
+    sta eq_row
+    txa
+    clc
+    adc #EB_DATA
+    tay
+    lda #28
+@row:
+    pha
+    lda eq_row
+    cmp #30
+    bcc :+
+    adc #1                  ; (+ 2: the second nametable from row 32)
+:   pha
+    xba
+    lsr
+    lsr                     ; (64 bytes a row)
+    ora eq_n
+    tax
+    lda f:RT_TILEMAP,x
+    cmp a:0,y
+    beq @same
+    lda 1,s
+    lsr
+    lsr
+    lsr
+    tax                     ; (rt_rows' byte: 4 a nametable)
+    lda 1,s
+    phy
+    and #$0007
+    tay
+    sep #$20
+    .a8
+    lda #0
+    sec
+:   rol
+    dey
+    bpl :-
+    ora vb_rows,x
+    sta vb_rows,x
+    rep #$20
+    .a16
+    ply
+@same:
+    pla
+    iny
+    iny
+    lda eq_row
+    inc a
+    cmp #60
+    bcc :+
+    lda #0
+:   sta eq_row
+    pla
+    dec a
+    bne @row
+    rts
+.endproc
+.segment "CODE"
 
 ; the dirty rows into vb_rows (rt_rows cleared), before the window
 .proc fe_take_rows
@@ -801,10 +1126,12 @@ skip:
 
 
 ;  rows_keep: per row count n, the bits of rt_rows to keep (rows n and up)
+.segment "CODE2"
 rows_keep:
 .repeat 31, n
     .dword ($FFFFFFFF << n) & $FFFFFFFF
 .endrepeat
+.segment "CODE"
 
 ; A16 = a row of nametable vb_nt: its palettes, unless rt_pal_ok has them
 ; (ppu.asm: cleared by attribute writes and screen loads)
@@ -1262,6 +1589,7 @@ PAL_ROOM = 5
     beq @done
     cmp #Q_VRAM
     bne @not_vram
+@vram:
     ldy queue + 1,x
     sty VMADDL
     ldy queue + 3,x
@@ -1274,6 +1602,12 @@ PAL_ROOM = 5
     sta MDMAEN
     bra @advance
 @not_vram:
+    cmp #Q_COL              ; (down a column: + 32 words; the queue's last)
+    bne @not_col
+    lda #$81
+    sta VMAIN
+    bra @vram
+@not_col:
     cmp #Q_OAM
     bne @cgram
     stz OAMADDL

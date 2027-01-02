@@ -73,6 +73,24 @@
 -    iny
 -    iny
 -    bne @counted
++; update_map_drawing's map_bank_pair, then, when the camera has moved, the
++; runtime builds the column that enters at the right from the map
++; (snes/runtime/edge.asm)
++snes_edge_bank_pair:
++    jsr map_bank_pair
++    lda camera_x
++    cmp rt_edge_x
++    bne @moved
++    lda camera_y
++    cmp rt_edge_y
++    beq @return
++@moved:
++    php
++    sei
++    jsl rt_edge
++    plp
++@return:
++    rts
 +    .res 113 - (* - flush_ppu_queue), $FF    ; (the NES size: the code after stays where it is)
  ; attract demo: the next demo's area and p1_turtle (from demo_number, which
  ; cycles through 8), 1 player, demo_active = 1.
@@ -146,6 +164,13 @@
 +    .res 23 - (* - @map), $FF   ; (the NES size)
  ; push the bank mapped at $A000 on bank_stack, then map_bank_a000.
  push_bank_a000:
+@@ update_map_drawing @@
+ update_map_drawing:
+     lda map_bank
+-    jsr map_bank_pair
++    jsr snes_edge_bank_pair
+     jsr draw_map_row
+     jsr draw_map_column
 @@ update_sound @@
      mmc3_bank_stx MMC3_BANK_DATA
      inc sound_call_busy

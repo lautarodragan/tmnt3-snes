@@ -77,7 +77,7 @@ build/snes/runtime.o: $(snes_src) | build/snes
 # The runtime (snes/runtime/*.asm, linked with the start-up stub) and its
 # data: the CHR images and the sound program, placed by tools/snes/layout.py
 # in the lower halves of banks $C1 and up (build/snes/layout.inc, .json).
-rt_modules := ppu oam vblank apu data verify init hwentry nmi irq build_id enemy
+rt_modules := ppu oam vblank apu data verify init hwentry nmi irq build_id enemy edge
 rt_objs    := $(patsubst %,build/snes/rt_%.o,$(rt_modules))
 rt_src     := $(wildcard snes/runtime/*.asm snes/runtime/*.inc)
 

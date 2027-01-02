@@ -8,10 +8,12 @@
 .export rt_init
 .import rt_ppu_init, rt_oam_init, rt_vblank_init
 
+.import rt_edge_init
 .segment "CODE"
 .proc rt_init
     jsl rt_ppu_init
     jsl rt_oam_init
     jsl rt_vblank_init
+    jsl rt_edge_init
     rtl
 .endproc

@@ -3158,6 +3158,8 @@ fq_last:    .res 2              ; (the last byte's offset in the nametable)
 fq_chg:     .res 1              ; (palettes: bit 7, a byte changed; attributes: the columns changed)
 fq_step:    .res 2
 fq_end:     .res 2              ; (the string's end in FQ)
+fq_edge:    .res 2              ; nonzero: VRAM has the string's tiles (edge.asm)
+.import e_vc, e_alt, e_cur, e_sent, e_sent_row, e_sent_at   ; (edge.asm)
 .segment "CODE"
 fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 
@@ -3269,6 +3271,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     sty fq_y
     rep #$20
     .a16
+    stz fq_edge
     lda fq_n
     bne :+
     jmp @out
@@ -3297,6 +3300,28 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     cmp #$03C0
     bcs @slow_far
     sta fq_last
+    lda rt_off                  ; the map's 28 rows: edge.asm)
+    eor e_vc
+    and #$001F
+    bne @down
+    lda fq_cnt
+    cmp #28
+    beq :+
+    inc e_alt
+    bra @down
+:   ldx e_sent                  ; the map's: VRAM has had it since it entered, rows
+    beq @down                   ; and all? Then no row has to go
+    cpx e_cur
+    bne @down
+    lda rt_v
+    and rt_ntmask
+    beq :+
+    lda #$0400
+:   ora rt_off
+    cmp e_sent_at
+    bne @down
+    inc fq_edge
+@down:
     lda #64
     sta fq_step
     bra @fast
@@ -3313,6 +3338,14 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     cmp #$03C0
     bcs @slow_far
     sta fq_last
+    lda e_vc                    ; (the same, a row's string over it)
+    sec
+    sbc rt_off
+    and #$001F
+    cmp fq_cnt
+    bcs :+
+    inc e_alt
+:
     lda #2
     sta fq_step
 @fast:
@@ -3377,6 +3410,8 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 @marks:
     rep #$20
     .a16
+    lda fq_edge
+    bne @advance
     lda rt_off              ; the rows from v's to the last byte's: dirty
     lsr
     lsr
@@ -3414,6 +3449,7 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     cpx fq_r1
     bcc @mark
     beq @mark
+@advance:
     lda fq_cnt              ; v + n * the increment
     ldx rt_inc
     cpx #1
@@ -3517,6 +3553,10 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
 :   lda fq_val
 :   cmp f:RT_ATTR,x
     beq :+
+    pha
+    eor f:RT_ATTR,x
+    sta fq_edge             ; (the bits that change: for a string of one byte)
+    pla
     sta f:RT_ATTR,x
     phx                     ; (its column's bit: the columns that changed)
     txa
@@ -3542,6 +3582,12 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     sta rt_col_bit          ; (the columns of every attribute row of the
     rep #$20                ; string: a column more is computed for nothing)
     .a16
+    lda fq_cnt
+    cmp #1
+    bne @attr_rows
+    jsr edge_attr
+    bcs @attr_kept
+@attr_rows:
     lda fq_last
 :   jsr mark_row_col
     inc a
@@ -3640,11 +3686,82 @@ fq_incs:    .byte $00, $04, $00, $00, $04   ; ppu_queue_increments
     jmp @next
 .endproc
 
+; an attribute byte written (rows fq_last to fq_r1 - 1 of nametable rt_phys),
+; bits fq_edge of it changed: C, and its rows' palettes only marked to be
+; computed, when it is the map's for the column at the edge (the pair of
+; columns from it), which VRAM has with its palettes (edge.asm): the rows do
+; not have to go. The pair's second column is the one the window hides, until
+; its turn at the edge. 16-bit A
+.proc edge_attr
+    .a16
+    .i16
+    ldx e_sent
+    beq @no
+    cpx e_cur
+    bne @no
+    lda e_vc                ; its attribute column
+    lsr
+    lsr
+    and #$0007
+    sta rt_tmp
+    lda rt_off              ; ($03C0 + the byte: bits 0-2)
+    and #$0007
+    cmp rt_tmp
+    bne @no
+    lda e_vc
+    and #$0002
+    beq :+
+    lda #$00CC ^ $0033
+:   eor #$00CC              ; (the other pair's bits)
+    and fq_edge
+    and #$00FF
+    bne @no
+    lda rt_phys             ; its rows among those sent (28 from e_sent_row)
+    beq :+
+    lda #30
+:   clc
+    adc fq_last
+    sec
+    sbc e_sent_row
+    bcs :+
+    adc #60
+:   cmp #28 - 3
+    bcs @no
+    lda fq_last             ; (4 rows, in one byte of rt_rows)
+    lsr
+    lsr
+    lsr
+    ldy rt_phys
+    beq :+
+    ora #4
+:   tay
+    lda rt_rows,y
+    pha
+    lda fq_last
+:   jsr mark_row_col
+    inc a
+    cmp fq_r1
+    bcc :-
+    pla
+    sep #$20
+    .a8
+    sta rt_rows,y
+    rep #$20
+    .a16
+    sec
+    rts
+@no:
+    clc
+    rts
+.endproc
+
 ; fill_run's DMA sources: byte n at fill_bytes + n
+.segment "CODE2"                ; (no room in the runtime's bank)
 fill_bytes:
 .repeat 256, i
     .byte i
 .endrepeat
+.segment "CODE"
 
 ; palette RAM index -> rt_pal's (pal_write: $10, $14, $18, $1C are $00 ...)
 pal_dst:

@@ -1591,8 +1591,8 @@ sn_start:
   .endrepeat
 .endrepeat
 .endproc
-.segment "CODE"
 .endif
+.segment "CODE"
 
 ; draw_metasprite_oam's loop (bank 12): the pieces at (zp_10) from NES offset
 ; zp_0C, no clipping; zp_0C = the offset after them

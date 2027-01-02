@@ -41,7 +41,7 @@ from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
 TEST_BUILD = os.path.join(BUILD, "rt_test")   # the test ROM's sound program and layout
-MODULES = ["ppu", "oam", "vblank", "data", "verify", "init"]
+MODULES = ["ppu", "oam", "vblank", "data", "verify", "init", "edge"]
 REG_EVENTS = {0x2000: 1, 0x2001: 2, 0x2003: 4, 0x2004: None, 0x2005: 5, 0x2006: 6, 0x2007: 7,
               0x8000: 10, 0x8001: 11, 0xA000: 12}
 TRACE_BANK_FIRST = 0x10000

@@ -2286,8 +2286,8 @@ in the called code must still return into the right view.
   besides the pieces), the game's own enemy logic (banks 1 and 3);
   set_scroll's writes in one call (above: its picture at stage 2's 1653
   first). Then
-  bsnes against snes9x at lines 190-191, the right-edge scroll column as an
-  assemble-time option.
+  bsnes against snes9x at lines 190-191. (The right-edge scroll column: done,
+  9.4.)
 
 ### 9.3 The split (2027-01)
 
@@ -2303,6 +2303,96 @@ build from a hook-free disassembly was compared with 01dad04's
 `$7FE0-$7FFF` (now this repository's commit) and the header checksum
 words (`$FFDC-$FFDF` of each of the 17 views' banks), which follow from
 it. So every gate passed at 01dad04 holds for it.
+
+### 9.4 The right-edge scroll column: a deliberate difference from the NES
+
+**What the NES shows.** While a stage scrolls, a strip up to 7 pixels wide at
+the right edge has wrong tiles, then wrong colours. Between two tiles the
+picture needs 33 columns and the nametable has 32 (horizontal mirroring: the
+second nametable is below), so the column entering at the right is the one
+leaving at the left, which the game hides (PPUMASK bits 1 and 2). Two causes,
+both the original's, by the camera's X:
+
+| X mod 16 | the entering column | why |
+|---|---|---|
+| 1-3, 9-11 | the tiles of the column 256 pixels to the left | `draw_map_column` is asked for when X mod 8 reaches 4 (`scroll_camera`, `map_edge_offsets`: X + 252) |
+| 4-7 | its tiles, in the palettes of that other column | the attribute bytes (blocks of 16 pixels) are asked for at X mod 16 = 8 (X + 256) |
+| 8, 12-15, 0 | right | |
+
+`tools/snes/edge.py` reads what the picture was drawn from in every emulated
+frame (the scroll in the HDMA tables and the tilemap in VRAM; the nametables
+in Mesen) and compares the edge with the area's map (`map_screens`,
+`map_blocks`, `map_block_attrs`). In 40-85% of the frames between two tiles
+of every stage that scrolls, the NES's edge has a wrong cell, and the port's had
+the same ones in the same columns: nothing of it was the port's (no column a
+frame late, at normal speed or overclocked). Which scenes scroll:
+
+* stages 1 and 3-8 and the attract demo: to the right, one pixel a frame.
+  Nothing in the game scrolls to the left but the debug pause menu's free
+  scroll (`debug_free_scroll`, 4 pixels a frame in every direction), which has
+  the same strip.
+* stage 2 and its waves: the camera stands still, `irq_scroll_bands` scrolls
+  bands of a picture that is all in the nametable and repeats every 256
+  pixels: no column is written. The same for stage 3's parallax bands, the
+  intro's sliding pictures, the area intros.
+* vertically: a new row enters below the status bar's split (204 lines
+  under the top), and at the top under the 6 lines the SNES's picture
+  leaves out: nothing shows.
+
+**The fix** (`snes/runtime/edge.asm`; `edge_queue`, vblank.asm). The map is
+known long before, and a SNES tilemap word has its own palette. Once a frame
+`update_map_drawing` (bank 30, with the map's banks mapped) calls `rt_edge`:
+it keeps the column of the picture's last pixel for the camera the next NMI
+will show, at least 28 tilemap words (tile and palette) from the top row,
+built from the map, and builds the next one ahead, one block (4 rows) a frame. `rt_frame_end` queues
+the column after the tilemap rows (28 words down the tilemap, VMAIN $81, in
+two transfers when it crosses the nametables), when it is new, when the top
+row moved, and when rows were sent this frame (they come from the nametable
+shadow, where the column is still the NES's). The words go to the place of
+the column the window hides, so nothing else in the picture changes, and no
+wider tilemap is needed. It works in any direction and for any scroll below 8
+pixels a frame.
+
+The game does not see it: RAM, the nametable shadow (`RT_TILEMAP`, `RT_ATTR`),
+PPUDATA reads and every write are the NES's. Once the game has written the
+column, the shadow holds the same words; if it drew something else over the
+column meanwhile (`draw_map_block`, a broken wall: `e_alt`, set by
+`rt_flush_queue`), or the camera went left (the place is then the column that
+enters at the left), the rows that differ are sent again when the column
+leaves the edge (`edge_left`). Until then, for the 7 pixels of entering, such
+a change is not seen; that is the one thing it can show late.
+A frame with the picture off ends it until a map is scrolled again, so no
+other scene is touched.
+
+It is not an option of the build: the port's picture differs from the NES's
+here on purpose, in the last 8 pixels of a scrolling stage and nowhere else
+(a comparison with the NES's pictures has to leave those columns out).
+
+**What it saves.** The game's own writes of the column used to send all 28
+rows (1792 bytes of DMA, 4% of a frame) for 28 tiles, and as many again, with
+their palettes computed, for its attribute bytes, every 16 pixels. When VRAM
+has the column already, `rt_flush_queue` takes the tiles and the attributes
+into the shadow without sending a row (`fq_edge`, `edge_attr`): only for the
+map's 28 tiles at the place and the row the column was sent to (`e_sent`,
+`e_sent_at`), and for an attribute byte of which only the column's pair
+changes. Any other write sends its rows as before.
+
+**Checked** against 9eaeaa5 (the build before), VERIFY builds, overclocked,
+logic frame by logic frame: the RAM the same but for the stack page (stages 1
+and 3, the waves: 10500 frames); the pictures the same in X 0-247 (the intro
+and attract, stages 1-8, stages 2 and 3 in two players: 43000 frames) but for
+two frames of stage 3 in two players (one picture shown a frame later); in X
+248-255, 5100 frames differ. Against the NES, as many pictures match in X 0-247
+as before. The edge's cells are the map's in every frame of every play of the
+scan, and in the debug free scroll in every direction (the rest of its
+pictures the same too). `tests/test_snes_edge.py` keeps it: three plays, the
+attract demo, the free scroll, a tile drawn over the entering column.
+
+Cost (bench.py, lag-free, which reads within 0.3): stage 2 62.6% to 62.7%, its
+waves 71.7% both, stage 3 59.4% both, stage 5 (which scrolls the most) 51.3%
+to 51.6%. At normal speed stage 3 shows 1272 new pictures in 1948 frames (1265
+before), in two players 1021 in 1769 (1003). Nothing of it runs while the
+camera stands on a tile.
 
 ## 10. Build id
 
