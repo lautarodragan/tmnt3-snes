@@ -54,7 +54,7 @@ rt_w:           .res 1      ; the write toggle
 rt_fine_x:      .res 1
 rt_readbuf:     .res 1
 rt_mirror:      .res 1      ; MMC3 $A000 bit 0: 0 vertical, 1 horizontal
-rt_bank_select: .res 1      ; (bit 7: hw_sound_bank's map under way, src/bank_1F.asm)
+rt_bank_select: .res 1
 rt_chr:         .res 6      ; R0-R5
 rt_chr_dirty:   .res 1      ; bit n: Rn changed since the last vblank
 rt_prg:         .res 2      ; R6, R7
@@ -362,7 +362,8 @@ wave_last:      .res 2      ; the last line's value
     rtl
 .endproc
 
-.import rt_verify_pads
+.import rt_verify_pads, rt_verify_base
+.segment "CODE2"
 ; read_joypad_bits in VERIFY builds: the pads from the harness's mailbox
 ; (rt_verify_pads, verify.asm: pad 1, pad 2 in the NES bit order), zp_0C and
 ; zp_0D as the serial loop leaves them ($40 | the last bit); the vblank part
@@ -376,12 +377,24 @@ wave_last:      .res 2      ; the last line's value
     bpl :+
     sei
     jsl rt_irq_vblank_done
-:   lda f:rt_verify_pads
+:   phy
+    txy                     ; (X: the mailbox's entry, verify.asm)
+    ldx #0
+    lda $23                 ; (the game's frame counter)
+    cmp f:rt_verify_base
+    beq :+
+    ldx #2
+:   lda f:rt_verify_pads + 1,x
+    pha
+    lda f:rt_verify_pads,x
+    tyx
+    ply                     ; (pad 2)
     sta $08,x
     and #$01
     ora #$40
     sta $0C
-    lda f:rt_verify_pads + 1
+    tya
+    ply
     sta $09,x
     and #$01
     ora #$40
@@ -389,6 +402,7 @@ wave_last:      .res 2      ; the last line's value
     plp
     rtl
 .endproc
+.segment "CODE"
 
 BD_MAX = 14                     ; (the bands at most: 0-13)
 ; band Y - (j + 1)'s two values from the kept state (A8, data bank $7E;

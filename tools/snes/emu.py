@@ -100,6 +100,10 @@ class Console(retro.Console):
     def verify_pad_mailbox(self):
         return runtime_label("rt_verify_pads")
 
+    @property
+    def verify_base_mailbox(self):
+        return runtime_label("rt_verify_base")
+
     def _declare_api(self):
         # retro.Console calls this when the core has retro_cdl_enable: the
         # snes9x CDL patch has one too, with another API (contra3's
