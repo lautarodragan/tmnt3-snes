@@ -115,8 +115,9 @@ IRQ_REGS = {"MMC3_IRQ_LATCH": 0xC000, "MMC3_IRQ_RELOAD": 0xC001, "MMC3_IRQ_DISAB
 
 def entry_name(site):
     """The runtime entry point a site calls in the SNES build (src/hw.inc),
-    without its rt_ prefix; None for the joypads and $A001 (no call)."""
-    _, _, _, op, reg, index, cls = site
+    without its rt_ prefix; None for the joypads, $A001 and the sound driver's
+    APU stores (bank $1A: it runs on the SPC700) (no call)."""
+    path, _, _, op, reg, index, cls = site
     if cls == "ppu":
         a = PPU_REGS[reg]
         if op == "lda":
@@ -127,6 +128,8 @@ def entry_name(site):
     if cls == "oamdma":
         return "oam_dma_y"
     if cls == "apu":
+        if path.endswith("bank_1A.asm"):
+            return None
         v = int(re.search(r"^%s\s*=\s*\$([0-9A-F]+)" % reg,
                           open(os.path.join(SRC, "nes.inc")).read(), re.M).group(1), 16) - 0x4000
         if op == "sta":

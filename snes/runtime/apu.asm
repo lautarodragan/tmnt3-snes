@@ -1,36 +1,25 @@
-; apu.asm -- the 65816 side of the sound (docs/snes-port.md 3.7,
-; snes/sound/README.md): the APU register shadow the src/hw.inc macros
-; write, the per-frame packet to the sound program, and its upload.
+; apu.asm -- the 65816 side of the sound (snes/sound/README.md): the sound
+; program's upload, and the messages to it: the sound driver's requests and
+; runs (the driver runs there, docs/snes-native.md 6) and the ring's data.
 ;
-;   rt_apu_upload        at start-up: the sound program (build/snes/apu.bin,
-;                        in blocks: rt_apu_blocks) through the IPL loader,
-;                        started at RT_APU_START; returns when it says "OK"
-;   rt_apu_w00..rt_apu_w13, rt_apu_w15, rt_apu_w17
-;                        a store of A to $4000+n
-;   rt_apu_x00..rt_apu_x03
-;                        a store of A to $4000+n+X (the driver's sta SQ1_VOL,x)
-;   rt_apu_frame         after each run of the sound driver (update_sound,
-;                        update_sound_lagged): queues the packet (its wire
-;                        form: the written registers only), starts the next
-;                        one
-;   rt_apu_pump          from the NMI: the next queued packet, if it can go
-;
-; The shadow is tools/snes/apu_packets.py in 65816: the last value of each
-; register, which were written this frame, the channels whose length counter
-; runs (a length load while enabled; $4015 clears the disabled ones), the
-; DMC command (1 stop, 2 start if idle, 3 restart).
+;   rt_apu_upload        at start-up: the sound program (build/snes/apu.bin)
+;                        through the IPL loader and its own; returns when it
+;                        says "OK"
+;   rt_snd_start, rt_snd_stop, rt_snd_ch4, rt_snd_clear7, rt_apu_w10, rt_apu_w15
+;                        a request (the game's calls of the driver, its stores
+;                        to the driver's RAM, init_apu's stores)
+;   rt_snd_tick          a run of the driver (update_sound, update_sound_lagged)
+;   rt_snd_feed          from the idle loop: the ring's data
+;   rt_apu_poll          the message on its way: its next transfer
+;   rt_apu_pump          from the NMI: the next queued message, if it can go
 
 .p816
 .smart
 
 .include "rt.inc"
 
-.export rt_apu_poll, rt_apu_pump, apu_chunk, apu_queued, rt_apu_upload, rt_apu_frame, rt_apu_mute, rt_apu_packet, rt_apu_frames
-.export rt_apu_w00, rt_apu_w01, rt_apu_w02, rt_apu_w03, rt_apu_w04, rt_apu_w05
-.export rt_apu_w06, rt_apu_w07, rt_apu_w08, rt_apu_w09, rt_apu_w0a, rt_apu_w0b
-.export rt_apu_w0c, rt_apu_w0d, rt_apu_w0e, rt_apu_w0f, rt_apu_w10, rt_apu_w11
-.export rt_apu_w12, rt_apu_w13, rt_apu_w15, rt_apu_w17
-.export rt_apu_x00, rt_apu_x01, rt_apu_x02, rt_apu_x03
+.export rt_apu_poll, rt_apu_pump, apu_chunk, apu_queued, rt_apu_upload
+.export rt_apu_w10, rt_apu_w15
 .import rt_apu_blocks, RT_APU_START
 .import rt_apu_fast, SND_RING_BLOCKS
 .importzp RT_APU_FAST_CHUNK, SND_RING_K
@@ -41,23 +30,16 @@ APUIO0 = $2140
 APUIO1 = $2141
 APUIO2 = $2142
 APUIO3 = $2143
-PACKET = 27
 
 .segment "BSS"
-rt_apu_packet:  .res PACKET     ; 0-19 registers, 20-22 written, 23 running, 24 DMC, 25 mute, 26 0
-rt_apu_mute:    .res 1          ; debug: copied to byte 25
-rt_apu_frames:  .res 2          ; packets sent
-apu_enabled:    .res 1
 apu_token:      .res 1
-apu_val:        .res 1
-apu_reg:        .res 1
 apu_ptr:        .res 3
 apu_left:       .res 2
 apu_blocks:     .res 1
 apu_aram:       .res 2      ; rt_apu_upload's loader phase: the block's sound-RAM address
 apu_n:          .res 2      ;   the chunk's transfers
 apu_busy:       .res 1
-apu_chunk:      .res 1      ; the next chunk of the packet on its way: its offset in
+apu_chunk:      .res 1      ; the next chunk of the message on its way: its offset in
                             ; apu_fifo (0: none on its way)
 apu_end:        .res 1      ;   the offset past its last chunk
 apu_fifo:       .res 32 * 8 ; the queue: 8 slots (at most APU_QUEUE queued and one on
@@ -66,233 +48,30 @@ apu_fifo:       .res 32 * 8 ; the queue: 8 slots (at most APU_QUEUE queued and o
 apu_head:       .res 1
 apu_tail:       .res 1
 apu_queued:     .res 1
-apu_last_act:   .res 1      ; bytes 23 and 25 as the sound program has them
-apu_last_mute:  .res 1
 
 .segment "CODE"
 
-; --- register stores -----------------------------------------------------------
-; A register's store in a few instructions: its value, its written bit, and
-; for a length load ($4003/$4007/$400B/$400F) the channel's running bit if
-; it is enabled (apu_store's work, folded for the register); $4015 and an
-; indexed store past $4013 go through apu_store. A and P kept
-.macro APU_W n
+; init_apu's stores ($4010, $4015): requests. A and P kept
+rt_apu_w10:
     php
     phx
-    ldx #n
+    ldx #$10
     jmp snd_apu_req
-.endmacro
-
-.macro APU_X n
-    .local slow
-    php
-    sep #$20
-    .a8
-    .i8
-    cpx #$14 - n                ; (the index registers 8 bits: the game's)
-    bcs slow
-    sta f:rt_apu_packet + n,x
-    phb
-    pha
-    phy
-    lda #$80
-    pha
-    plb                         ; WRAM variables through $0000-$1FFF
-    lda f:apu_wbyte + n,x
-    tay
-    lda f:apu_wbit + n,x
-    ora a:rt_apu_packet + 20,y
-    sta a:rt_apu_packet + 20,y
-    lda f:apu_lbit + n,x
-    beq :+
-    and a:apu_enabled
-    ora a:rt_apu_packet + 23
-    sta a:rt_apu_packet + 23
-:   ply
-    pla
-    plb
-    plp
-    rtl
-slow:
-    sta f:apu_val
-    txa
-    clc
-    adc #n
-    jmp apu_store
-.endmacro
-
-.macro APU_W_SLOW n
+rt_apu_w15:
     php
     phx
-    ldx #n
+    ldx #$15
     jmp snd_apu_req
-.endmacro
 
-rt_apu_w00: APU_W $00
-rt_apu_w01: APU_W $01
-rt_apu_w02: APU_W $02
-rt_apu_w03: APU_W $03
-rt_apu_w04: APU_W $04
-rt_apu_w05: APU_W $05
-rt_apu_w06: APU_W $06
-rt_apu_w07: APU_W $07
-rt_apu_w08: APU_W $08
-rt_apu_w09: APU_W $09
-rt_apu_w0a: APU_W $0A
-rt_apu_w0b: APU_W $0B
-rt_apu_w0c: APU_W $0C
-rt_apu_w0d: APU_W $0D
-rt_apu_w0e: APU_W $0E
-rt_apu_w0f: APU_W $0F
-rt_apu_w10: APU_W $10
-rt_apu_w11: APU_W $11
-rt_apu_w12: APU_W $12
-rt_apu_w13: APU_W $13
-rt_apu_w15: APU_W_SLOW $15
-rt_apu_w17:                     ; the frame counter: nothing to do
-    rtl
-rt_apu_x00: APU_X $00
-rt_apu_x01: APU_X $01
-rt_apu_x02: APU_X $02
-rt_apu_x03: APU_X $03
+; --- the messages -----------------------------------------------------------------
+; They wait in a queue of APU_QUEUE and go out one at a time, a transfer of 3
+; bytes at a time while the frame goes on: the first when the sound program
+; is ready, each next one when it has echoed the last (rt_apu_poll, from the
+; runtime's frequent entry points, and rt_apu_pump, from the NMI).
 
-; per register $4000-$4013: its byte of the written bits (packet bytes
-; 20-22), its bit there, the running bit its length load sets (0: none)
-apu_wbyte:
-.repeat $14, i
-    .byte i >> 3
-.endrepeat
-apu_wbit:
-.repeat $14, i
-    .byte 1 << (i & 7)
-.endrepeat
-apu_lbit:
-.repeat $14, i
-    .if (i & 3) = 3 && i < $10
-        .byte 1 << (i >> 2)
-    .else
-        .byte 0
-    .endif
-.endrepeat
+APU_QUEUE = 4               ; messages (32 bytes apart in apu_fifo, 8 slots)
 
-; entered with P pushed (by the stub), A8 = register, apu_val = value
-.proc apu_store
-    .a8
-    rep #$10
-    .i16
-    phx
-    phy
-    pha
-    phb
-    pha
-    lda #$80
-    pha
-    plb                         ; WRAM variables through $0000-$1FFF
-    pla
-    sta apu_reg
-    cmp #$14
-    bcs @not_reg
-    ; a register: value, written bit
-    rep #$20
-    .a16
-    and #$001F
-    tax
-    sep #$20
-    .a8
-    lda apu_val
-    sta rt_apu_packet,x
-    rep #$20
-    .a16
-    txa
-    lsr
-    lsr
-    lsr
-    tay                         ; Y = byte of the written bits
-    txa
-    and #$0007
-    tax                         ; X = bit
-    sep #$20
-    .a8
-    lda f:bits,x
-    ora rt_apu_packet + 20,y
-    sta rt_apu_packet + 20,y
-    ; a length load ($4003/$4007/$400B/$400F) while enabled: the counter runs
-    lda apu_reg
-    and #$03
-    cmp #$03
-    bne @done
-    lda apu_reg
-    cmp #$10
-    bcs @done
-    rep #$20
-    .a16
-    and #$000C
-    lsr
-    lsr
-    tax
-    sep #$20
-    .a8
-    lda f:bits,x
-    and apu_enabled
-    ora rt_apu_packet + 23
-    sta rt_apu_packet + 23
-    bra @done
-@not_reg:
-    cmp #$15
-    bne @done
-    lda apu_val
-    and #$0F
-    sta apu_enabled
-    and rt_apu_packet + 23
-    sta rt_apu_packet + 23
-    lda apu_val
-    and #$10
-    beq @stop
-    lda rt_apu_packet + 24      ; set: restart after a clear, else start if idle
-    and #$01                    ; (1 or 3 -> 3)
-    beq :+
-    lda #3
-    bra @dmc
-:   lda #2
-    bra @dmc
-@stop:
-    lda #1
-@dmc:
-    sta rt_apu_packet + 24
-@done:
-    plb
-    pla
-    rep #$10
-    ply
-    plx
-    lda f:apu_val
-    plp
-    rtl
-.endproc
-
-bits: .byte $01, $02, $04, $08, $10, $20, $40, $80
-
-; --- the packet -----------------------------------------------------------------
-; One packet per run of the sound driver (rt_apu_frame, called by the SNES
-; build's update_sound and update_sound_lagged right after sound_frame), so
-; that each NES frame's writes reach the sound program as one packet, as the
-; sound program's per-packet clocks (sweep, linear counter) expect. The
-; packets wait in a queue of APU_QUEUE (no merging while it has room) and go
-; out one at a time, a chunk at a time while the frame goes on: the first
-; when the sound program is ready, each next one when it has echoed the last
-; (rt_apu_poll, from the runtime's frequent entry points, and rt_apu_pump,
-; from the NMI).
-
-APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
-
-; The packets go in their wire form (snes/sound/README.md; tools/snes/
-; apu_packets.py, wire()): the three written masks (bit 7 of the third: the
-; running, DMC and mute bytes follow, sent when the DMC command is not 0 or
-; the others changed), then the values of the written registers in register
-; order; the sound program keeps the rest. Most packets are 2-3 transfers,
-; not 9.
-
-; the oldest queued packet's first chunk, if none is on its way and the
+; the oldest queued message's first chunk, if none is on its way and the
 ; sound program is ready (DB $80, 8-bit A, 16-bit X; X, Y not kept)
 .proc start_next
     .a8
@@ -301,7 +80,7 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     bne @out
     lda apu_queued
     beq @out
-    lda APUIO1              ; the sound program still busy with the last packet
+    lda APUIO1              ; the sound program still busy with the last message
     and #$10                ; (bit 4, the rest its requests and
     beq @out                ; flags: rt_snd_feed, rt_snd_sel)
     rep #$20
@@ -342,7 +121,7 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     rts
 .endproc
 
-; the next chunk of the packet on its way, or the next packet of the queue;
+; the next chunk of the message on its way, or the next one of the queue;
 ; called (JSL) by the runtime's entry points while apu_chunk or apu_queued is
 ; not 0 (APU_POLL). Keeps every register and the data bank
 .proc rt_apu_poll
@@ -353,7 +132,7 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     pha
     lda f:apu_chunk
     bne @chunk
-    lda f:apu_busy          ; (rt_apu_frame interrupted: its queue is not
+    lda f:apu_busy          ; (snd_send interrupted: the queue is not
     bne @out                ; consistent)
     rep #$10
     .i16
@@ -407,7 +186,7 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     rtl
 .endproc
 
-; from the NMI: the queue's next packet, if it can go (keeps every register)
+; from the NMI: the queue's next message, if it can go (keeps every register)
 .proc rt_apu_pump
     php
     sep #$20
@@ -423,158 +202,6 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     plp
     rtl
 .endproc
-
-.proc rt_apu_frame
-    php
-    rep #$30
-    pha
-    phx
-    phy
-    phb
-    sep #$20
-    .a8
-    .i16
-    lda #$80
-    pha
-    plb
-    lda apu_busy            ; an NMI in the middle of rt_apu_frame: these
-    beq :+                  ; writes go with the next packet
-    jmp @skip
-:   lda apu_queued          ; the queue full: these writes go with the next
-    cmp #APU_QUEUE          ; packet
-    bcc :+
-    jmp @skip
-:   inc apu_busy
-    lda rt_apu_mute
-    sta rt_apu_packet + 25
-    stz rt_apu_packet + 26
-    ; the wire form into the head slot (Y: its address; the bytes go at 1,y on)
-    rep #$20
-    .a16
-    lda apu_head
-    and #$0007
-    asl
-    asl
-    asl
-    asl
-    asl
-    adc #.loword(apu_fifo)  ; (carry clear: A < $100)
-    tay
-    pha
-    sep #$20
-    .a8
-    lda rt_apu_packet + 20
-    sta a:1,y
-    lda rt_apu_packet + 21
-    sta a:2,y
-    lda rt_apu_packet + 24  ; the running, DMC and mute bytes: if the DMC has a
-    bne @extras             ; command or the others changed
-    lda rt_apu_packet + 23
-    cmp apu_last_act
-    bne @extras
-    lda rt_apu_packet + 25
-    cmp apu_last_mute
-    bne @extras
-    lda rt_apu_packet + 22
-    sta a:3,y
-    iny
-    iny
-    iny
-    bra @values
-@extras:
-    lda rt_apu_packet + 22
-    ora #$80
-    sta a:3,y
-    lda rt_apu_packet + 23
-    sta a:4,y
-    sta apu_last_act
-    lda rt_apu_packet + 24
-    sta a:5,y
-    lda rt_apu_packet + 25
-    sta a:6,y
-    sta apu_last_mute
-    rep #$20
-    .a16
-    tya
-    clc
-    adc #6
-    tay
-    sep #$20
-    .a8
-@values:
-    ldx #$FFFF
-    lda rt_apu_packet + 20
-    beq :+
-    jsr values
-:   ldx #7
-    lda rt_apu_packet + 21
-    beq :+
-    jsr values
-:   ldx #15
-    lda rt_apu_packet + 22
-    beq :+
-    jsr values
-:   rep #$20                ; the length, rounded up to whole transfers, in
-    .a16                    ; the slot's first byte
-    tya
-    sec
-    sbc 1,s
-    tax
-    ply                     ; (Y: the slot's address)
-    sep #$20
-    .a8
-    lda f:round3,x
-    sta a:0,y
-    lda apu_head
-    inc a
-    and #7
-    sta apu_head
-    inc apu_queued
-    jsr start_next
-@sent:
-    stz rt_apu_packet + 20      ; the next frame's: nothing written yet
-    stz rt_apu_packet + 21
-    stz rt_apu_packet + 22
-    stz rt_apu_packet + 24
-    rep #$20
-    .a16
-    inc rt_apu_frames
-    sep #$20
-    .a8
-    stz apu_busy
-@skip:
-    rep #$30
-    plb
-    ply
-    plx
-    pla
-    plp
-    rtl
-.endproc
-
-; the values of the registers whose bits A8 has (X: the first's index - 1)
-; to the wire form at 1,y on (DB $80)
-.proc values
-    .a8
-    .i16
-@bit:
-    inx
-    lsr a
-    bcc @next
-    xba                     ; (the mask kept in B)
-    lda rt_apu_packet,x
-    sta a:1,y
-    iny
-    xba                     ; (Z: no bits left)
-@next:
-    bne @bit
-    rts
-.endproc
-
-round3:                     ; a length rounded up to whole transfers of 3 bytes
-.repeat 28, i
-    .byte (i + 2) / 3 * 3
-.endrepeat
 
 ; --- upload -------------------------------------------------------------------------
 .proc rt_apu_upload
@@ -801,110 +428,6 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
 .endproc
 
 .segment "CODE"
-
-; --- the sound driver's multiplications (bank 26, the SNES build) ------------
-; set_note_length's and scale_by_timer's loops (one add per unit of the
-; multiplier, up to 16 and 256) by the multiplier: the same RAM as the loops
-; leave it (sound_temp 0, sound_save_x the product's high byte >> 4), A as
-; they return it; the flags as the callers need them (none: the next
-; instruction sets them). Under SEI: the IRQ handler's division (irq.asm
-; advance) shares RDMPY. Called from the game's code (A, X, Y 8 bits; D 0;
-; the data bank a view, with the WRAM at $0000-$1FFF)
-.export rt_note_length, rt_scale_by_timer
-WRMPYA = $4202
-WRMPYB = $4203
-RDMPYL = $4216
-SND_STREAM        = $D0         ; sound_stream (src/ram.inc)
-SND_TEMP          = $D2         ; sound_temp
-SND_SAVE_X        = $D4         ; sound_save_x
-SND_BASE_LEN      = $0100       ; sound_base_len,x
-SND_TIMER         = $0106       ; sound_timer,x
-SND_RELEASE       = $018C       ; sound_release,x
-SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
-
-.segment "CODE2"
-; set_note_length but its last load: sound_timer = (the stream byte's low
-; nibble, 0 = 16) x sound_base_len (8 bits); for channels 0-2
-; sound_release_timer = scale_by_timer(sound_release & $0F) when not 0, else 0
-.proc rt_note_length
-    .a8
-    .i8
-    php
-    sei
-    lda (SND_STREAM),y
-    and #$0F
-    bne :+
-    lda #$10
-:   sta f:WRMPYA
-    lda a:SND_BASE_LEN,x
-    sta f:WRMPYB
-    stz SND_TEMP            ; (the loop leaves it 0)
-    nop                     ; (8 cycles for the product)
-    nop
-    lda f:RDMPYL
-    sta a:SND_TIMER,x
-    cpx #$03
-    bcs @done
-    lda a:SND_RELEASE,x
-    and #$0F
-    beq @set
-    jsr snd_scale
-@set:
-    sta a:SND_RELEASE_TIMER,x
-@done:
-    plp
-    rtl
-.endproc
-
-; scale_by_timer: A (0 = 256) x sound_timer,x >> 4
-.proc rt_scale_by_timer
-    .a8
-    .i8
-    php
-    sei
-    jsr snd_scale
-    plp
-    rtl
-.endproc
-
-; A x sound_timer,x (A 0: 256) >> 4: A its low byte, sound_save_x its high
-; byte, sound_temp 0. A 8 bits (B not kept)
-.proc snd_scale
-    .a8
-    .i8
-    sta f:WRMPYA
-    cmp #0
-    beq @n256
-    lda a:SND_TIMER,x
-    sta f:WRMPYB
-    stz SND_TEMP            ; (8 cycles for the product)
-    rep #$20
-    .a16
-    nop
-    lda f:RDMPYL
-@shift:
-    .a16
-    lsr a
-    lsr a
-    lsr a
-    lsr a
-    sep #$20
-    .a8
-    xba
-    sta SND_SAVE_X
-    xba
-    rts
-@n256:                      ; (256 adds: t * 256)
-    .a8
-    stz SND_TEMP
-    lda a:SND_TIMER,x
-    xba
-    lda #0
-    rep #$20
-    .a16
-    bra @shift
-.endproc
-
 
 ; --- the sound driver on the SPC700 (docs/snes-native.md 6) ------------
 ; The driver runs in the sound program (tools/snes/sound_xlate.py); the 65816

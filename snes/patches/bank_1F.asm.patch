@@ -254,65 +254,6 @@
 +    sta a:rt_prg
 +    rts
 +
-+; the sound driver's map of a channel's data bank at $C000 (R6; bank $1A's
-+; channel loop, the SNES build): its bank select and data writes in one
-+; call, as rt_mmc3_data does them (the view of R7 and R6 from the runtime's
-+; table, nothing for the bank mapped already), with hw_map_pair's guard
-+; against an NMI in between. A = the bank; A, X, Y and the flags kept
-+hw_sound_bank:
-+    php
-+    sei
-+    phy
-+    ldy #$46
-+    sty bank_select_copy        ; (first, as the NES writes them: an IRQ handler
-+    cmp a:rt_prg                ; writes it back to the bank select)
-+    beq @same
-+    ldy #$C6
-+    sty a:rt_bank_select
-+    sta a:rt_prg
-+    pha
-+    phx
-+    rep #$30
-+    .a16
-+    .i16
-+    lda a:rt_prg                ; R7 * 32 + R6
-+    and #$1F1F
-+    tax
-+    lsr
-+    lsr
-+    lsr
-+    and #$03E0
-+    pha
-+    txa
-+    and #$001F
-+    ora 1,s
-+    tax
-+    pla
-+    sep #$20
-+    .a8
-+    lda f:rt_view_table,x
-+    and #$7F
-+    ora #$80
-+    sep #$10
-+    .i8
-+    plx
-+    cmp a:rt_view_bank
-+    beq @kept
-+    sta a:rt_view_bank
-+    pha
-+    plb                         ; the data bank, then the code's bank: on in the view
-+    pha
-+    pea @kept - 1
-+    rtl
-+@kept:
-+    pla
-+@same:
-+    ldy #$46
-+    sty a:rt_bank_select
-+    ply
-+    plp
-+    rts
-+
 +; irq_status_bar's three splits (the HUD) in one IRQ: the status bar is the
 +; runtime's BG2 (snes/runtime/ppu.asm, rt_hud: a record per split at its
 +; line; the splits' PPU and CHR writes are the runtime's), the IRQs between

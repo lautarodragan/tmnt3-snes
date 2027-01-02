@@ -20,7 +20,6 @@ RT_ATTR      = $7E3000      ; 2 x 64 attribute bytes, as the NES holds them
 RT_OAM       = $7E17E0      ; 544 bytes: the SNES OAM to DMA (512 + high table); in the
                             ; low WRAM, as its two other buffers (oam.asm): absolute from
                             ; any bank $00-$3F/$80-$BF
-RT_APU_LOG   = $7E3400      ; test builds: packets sent (tests/test_snes_runtime.py)
 RT_VIEW_LOG  = $7E4F00      ; the last 64 view switches: return address (3 bytes), new bank
 RT_SPLITS    = $7E5000      ; 512 records of the frame's mid-frame writes (4 bytes)
 RT_HDMA_A    = $7E6000      ; HDMA tables, double-buffered (split.asm)

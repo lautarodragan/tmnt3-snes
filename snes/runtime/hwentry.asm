@@ -10,11 +10,10 @@
 .include "rt.inc"
 
 .import rt_ppu_write_2003, rt_ppu_write_2005, rt_ppu_write_2006, rt_oam_dma
-.import rt_mmc3_select, rt_mmc3_mirror, rt_apu_w01, rt_apu_w05
+.import rt_mmc3_select, rt_mmc3_mirror
 
 .export rt_ppu_write_2003_y
 .export rt_oam_dma_y, rt_mmc3_select_x, rt_mmc3_select_y, rt_mmc3_mirror_y
-.export rt_apu_w01_y, rt_apu_w05_y
 .export rt_mmc3_irq_C000_y, rt_mmc3_irq_E000_plus_y
 .import rt_mmc3_irq_C000, rt_mmc3_irq_E000, rt_mmc3_irq_E001
 
@@ -52,8 +51,6 @@ FROM_Y rt_oam_dma_y, rt_oam_dma
 FROM_X rt_mmc3_select_x, rt_mmc3_select
 FROM_Y rt_mmc3_select_y, rt_mmc3_select
 FROM_Y rt_mmc3_mirror_y, rt_mmc3_mirror
-FROM_Y rt_apu_w01_y, rt_apu_w01
-FROM_Y rt_apu_w05_y, rt_apu_w05
 
 FROM_Y rt_mmc3_irq_C000_y, rt_mmc3_irq_C000
 

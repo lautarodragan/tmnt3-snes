@@ -40,15 +40,22 @@
     jsr hw_oam_dma_y
 .endmacro
 
+; the APU: init_apu's two stores (bank 31) go to the runtime. The others are the
+; sound driver's (bank 26), which runs on the SPC700: never executed here, as
+; the NES build has them
 .macro apu_sta reg, index
     .ifblank index
-        jsr .ident(.sprintf("hw_apu_w%02x", reg - $4000))
+        .if reg = SND_CHN .or reg = DMC_FREQ
+            jsr .ident(.sprintf("hw_apu_w%02x", reg - $4000))
+        .else
+            sta reg
+        .endif
     .else
-        jsr .ident(.sprintf("hw_apu_x%02x", reg - $4000))
+        sta reg, index
     .endif
 .endmacro
 .macro apu_sty reg
-    jsr .ident(.sprintf("hw_apu_w%02x_y", reg - $4000))
+    sty reg
 .endmacro
 
 .macro joy_lda reg
