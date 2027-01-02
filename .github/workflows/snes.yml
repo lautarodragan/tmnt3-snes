@@ -110,4 +110,4 @@ jobs:
       - name: SNES tests
         run: |
           export PATH="$HOME/cc65/bin:$PATH"
-          python3 -m pytest -ra tests/test_snes.py tests/test_snes_sound.py tests/test_snes_spc_driver.py tests/test_snes_runtime.py tests/test_snes_story.py tests/test_snes_oam.py tests/test_snes_oam_chr.py tests/test_snes_hud.py tests/test_snes_edge.py tests/test_snes_build_id.py tests/test_patch_src.py
+          python3 -m pytest -ra tests/test_snes.py tests/test_snes_sound.py tests/test_snes_spc_driver.py tests/test_snes_runtime.py tests/test_snes_lag.py tests/test_snes_story.py tests/test_snes_oam.py tests/test_snes_oam_chr.py tests/test_snes_hud.py tests/test_snes_edge.py tests/test_snes_build_id.py tests/test_patch_src.py
