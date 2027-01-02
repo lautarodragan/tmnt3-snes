@@ -79,6 +79,18 @@ hx_src:     .res 2          ; template: the source of b_hx (a record, SRC_START,
 ch_owner:   .res 2          ;   that of the scroll channel's pending entry
 tpl_rec:    .res 1          ;   recording this build's patch list
 tpl_abort:  .res 1          ;   this picture cannot be a template
+em_src:     .res 2          ;   the record whose line the emissions are at (its index; $FF:
+v_src:      .res 2          ;   none), the one the vertical scroll is from, pend_line's
+pend_src:   .res 2
+ch_src:     .res 10         ;   per channel: its pending entry's em_src
+ch_vsrc:    .res 2          ;   the scroll channel's pending entry's v_src
+ln_n:       .res 10         ;   per channel: the entries written (TPL_LSRC)
+ln_bad:     .res 2          ;   nonzero: too many
+ln_end:     .res 2          ; tpl_line_patch: the records' end
+ln_xor:     .res 2
+ln_s:       .res 2          ;   an entry's old start, its new one
+ln_p:       .res 2
+tpl_bgdep:  .res 1          ;   a record changes R0 or R1 alone
 tpl_sig:    .res 2          ;   this buffer's signature, patch list (bank $7E offsets)
 tpl_patch:  .res 2
 tpl_n:      .res 2
@@ -206,6 +218,15 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     ldx #SRC_START              ; (template: the horizontal scroll's source)
     stx hx_src
     stx ch_owner
+    stz tpl_bgdep
+    ldx #$00FF
+    stx em_src
+    stx v_src
+    ldx #0
+    stx ln_bad
+.repeat 5, k
+    stx ln_n + 2 * k
+.endrepeat
     ; the sets
     rep #$20
     .a16
@@ -260,6 +281,14 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     lda f:RT_SPLITS_C,x
     sta b_line
     stz b_line + 1
+    rep #$20
+    .a16
+    txa
+    lsr
+    lsr
+    sta em_src
+    sep #$20
+    .a8
     jsr flush_chr               ; a register set at an earlier line: its set now
     rep #$20
     .a16
@@ -299,6 +328,7 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     lsr
     lsr
     sta hx_src
+    sta v_src
     lda f:RT_SPLITS_C + 2,x
     sta b_tmp
     jsr v_to_y
@@ -351,14 +381,18 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     sta b_chr,y
     lda #1
     cpy #2
-    bcc :+
-    lda #2
+    bcs :+
+    sta tpl_bgdep               ; (the other of R0/R1 from before the record)
+    bra :++
+:   lda #2
 :   ora chr_pend
     sta chr_pend
     rep #$20
     .a16
     lda b_line
     sta pend_line
+    lda em_src
+    sta pend_src
     sep #$20
     .a8
     jmp @next
@@ -423,6 +457,8 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     .a16
     lda b_line
     sta pend_line
+    lda em_src
+    sta pend_src
     inc b_line
     sep #$20
     .a8
@@ -442,6 +478,8 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     lda b_line
     inc a
     sta pend_line
+    lda em_src
+    sta pend_src
     sep #$20
     .a8
     lda #2
@@ -455,6 +493,8 @@ obj_vram: .word VRAM_OBJ >> 1, $4000 >> 1, $8000 >> 1
     .a16
     lda b_line
     sta pend_line
+    lda em_src
+    sta pend_src
     sep #$20
     .a8
 @next:
@@ -528,6 +568,10 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     .a16
     lda b_line
     pha
+    lda em_src
+    pha
+    lda pend_src
+    sta em_src
     lda pend_line
     sta b_line
     sep #$20
@@ -543,6 +587,8 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
 :   stz chr_pend
     rep #$20
     .a16
+    pla
+    sta em_src
     pla
     sta b_line
     sep #$20
@@ -623,6 +669,10 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     .a16
     lda b_line                  ; (keep the record's line)
     pha
+    lda em_src
+    pha
+    lda v_src
+    sta em_src
     lda b_y0
     and #$00FF
     cmp #240
@@ -640,6 +690,8 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     jsr emit_scroll
     rep #$20
     .a16
+    pla
+    sta em_src
     pla
     sta b_line
     rts
@@ -830,6 +882,9 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     lda hx_src
     cmp ch_owner
     bne @cmp
+    lda v_src                   ; (and so is another one of the vertical scroll)
+    cmp ch_vsrc
+    bne @cmp
 :   lda ch_new + 2
     eor ch_data + 2,x
     sta we_ptr                  ; (scratch)
@@ -881,6 +936,7 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     lda we_ptr
     inc a
     jsr tpl_entry               ; (template: where this entry's HOFS is)
+    jsr tpl_line_entry
     lda #5
     bra @adv
 @one_w:
@@ -889,7 +945,8 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     lda we_ptr
     inc a
     jsr tpl_obj_entry           ; (template: where this OBSEL entry's set is)
-:   lda #2
+:   jsr tpl_line_entry
+    lda #2
 @adv:
     clc
     adc ch_ptr,y
@@ -905,10 +962,14 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     sta ch_data,x
     lda ch_new + 2
     sta ch_data + 2,x
+    lda em_src
+    sta ch_src,y
     cpy #0
     bne :+
     lda hx_src
     sta ch_owner
+    lda v_src
+    sta ch_vsrc
 :
 @done:
     sep #$20
@@ -969,7 +1030,9 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     sty we_ch
 @more:
     lda we_lines
-    beq @done
+    bne :+
+    jmp @done
+:
     cmp #127
     bcc :+
     lda #127
@@ -995,7 +1058,9 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     bne :+
     txa
     jsr tpl_obj_entry
-:   lda we_ch
+:   ldy we_ch
+    jsr tpl_line_entry
+    lda we_ch
     asl
     tay                         ; 4 * channel: the pending data
     lda we_ch
@@ -1026,7 +1091,7 @@ RT_SPLITS_C = $7ED000           ; (bank $7E: 512 records at most)
     sec
     adc we_lines
     sta we_lines
-    bra @more
+    jmp @more
 @done:
     ldy we_ch
     ldx sp_x
@@ -1077,6 +1142,12 @@ TPL_OBJ_A  = $A400              ; per buffer: count, then offset and set per OBS
 TPL_OBJ_B  = $A600
 TPL_OBJCFG = $300               ; (in the signature) n_obj and obj_cfg as built
 TPL_OBJIMG = $322               ; (in the signature) the OBJ sets' images its OBSEL entries have
+TPL_LSRC   = $210              ; (in the signature) per channel, TPL_LN bytes: each entry's
+TPL_LN     = 36                 ;   record (em_src); then the scroll entries' v_src (tpl_line_patch)
+TPL_LINES  = $2E8              ; (in the signature) nonzero: TPL_LSRC is whole
+TPL_D      = $7EDA00           ; tpl_line_patch: per record (4 bytes each), how far its line moved
+TPL_BGCFG  = $2EC              ; (in the signature) n_bg (0: not to patch) and the BG sets as
+TPL_BGIMG  = $2F8              ;   built (5 at most), then their images (5 bytes): tpl_bg_patch
 TPL_SCROLLS = $2FE              ; (in the signature) nonzero: a scroll entry from a record
 TPL_CHLEN  = $32A               ; (in the signature) the channels' ch_ptr as built: their ends
 TPL_FAST_A = $A800              ; per buffer: its patch list compiled (tpl_compile):
@@ -1127,6 +1198,18 @@ SRC_FIXED  = $FFFE
     bne @to_new
     jsr tpl_start_bytes         ; X = tpl_sig: compares the start (Z)
     beq @start_same
+    cpy #4                      ; only R0/R1 differ (animated tiles), the records
+    bne @not_bg                 ; the same shape: the start's BG set changed, the
+    jsr tpl_hash_x              ; rest kept (tpl_bg_patch)
+    lda tpl_n
+    beq :+
+    lda rt_split_hash
+:   cmp tpl_hash,x
+    bne @to_new
+    jsr tpl_bg_patch
+    bcc @to_new
+    jmp @same
+@not_bg:
     cpy #0                      ; only the vertical scroll (t & $7BE0) differs,
     bne @to_new                  ; the records have the same shape and none of
     ldy #2                      ; them moves the scroll: the scroll channel
@@ -1163,7 +1246,9 @@ SRC_FIXED  = $FFFE
     beq :+
     lda rt_split_hash
 :   cmp tpl_hash,x
-    bne @new
+    beq @same
+    jsr tpl_line_patch          ; (only lines moved: the entries' counts)
+    bcc @new
 @same:
     TLOG 16
     ldx #2                      ; (b_mask: the start's, for the left-column window)
@@ -1253,6 +1338,405 @@ SRC_FIXED  = $FFFE
     sta f:$7E0000,x
     sep #$20
     .a8
+    clc
+    rts
+.endproc
+
+; (the build) an entry of channel Y / 2 written: its record, and v's for the
+; scroll channel (A16, not kept)
+.proc tpl_line_entry
+    .a16
+    lda tpl_rec
+    and #$00FF
+    beq @out
+    lda ln_n,y
+    cmp #TPL_LN
+    bcs @full
+    inc a
+    sta ln_n,y
+    dec a
+    phx
+    tyx
+    clc
+    adc f:ln_off,x
+    adc tpl_sig
+    tax
+    sep #$20
+    .a8
+    lda ch_src,y
+    sta f:$7E0000,x
+    cpy #0
+    bne :+
+    lda ch_vsrc
+    sta f:$7E0000 + 5 * TPL_LN,x
+:   rep #$20
+    .a16
+    plx
+@out:
+    rts
+@full:
+    lda #1
+    sta ln_bad
+    rts
+.endproc
+ln_off: .word TPL_LSRC, TPL_LSRC + TPL_LN, TPL_LSRC + 2 * TPL_LN, TPL_LSRC + 3 * TPL_LN, TPL_LSRC + 4 * TPL_LN
+
+; the buffer's template but lines: the same records, some at other lines (stage
+; 3's parallax bands, whose heights bob). Each entry of the tables starts at
+; its record's line (or a fixed one, TPL_LSRC): the counts are written again
+; from where the records are now, and the vertical offsets, which are relative
+; to the line of the record that set the scroll. C clear: a full build
+; (another record, or an entry that would vanish or outgrow its count; the
+; tables may be half written then). A16, I16
+.proc tpl_line_patch
+    .a16
+    .i16
+    ldx tpl_sig
+    lda f:$7E0000 + TPL_LINES,x
+    bne :+
+@no16:
+    clc
+    rts
+:   lda tpl_n
+    beq @no16
+    asl
+    asl
+    sta ln_end
+    lda tpl_sig
+    clc
+    adc #14
+    tay
+    phb
+    sep #$20
+    .a8
+    lda #$7E
+    pha
+    plb
+    stz a:.loword(TPL_D) + 4 * $FF  ; (an entry of no record)
+    ldx #0
+    ; the records: each one's kind and value as built (the values of kinds 1
+    ; and 6 are patched), its line's move in TPL_D, its new line kept
+@record:
+    rep #$20
+    .a16
+    lda a:.loword(RT_SPLITS),x
+    eor a:$0000,y
+    beq @key_same
+    sta ln_xor
+    and #$FF00
+    beq @moved
+    lda a:$0000,y               ; (kind 2: its fine X, bits 12-14, is not in the key)
+    and #$0700
+    cmp #$0200
+    bne @no
+    lda ln_xor
+    and #$8F00
+    bne @no
+    lda ln_xor
+    and #$00FF
+    bne @moved
+@key_same:
+    sep #$20
+    .a8
+    stz a:.loword(TPL_D),x
+    lda a:$0000,y
+    bra @value
+@moved:
+    sep #$20
+    .a8
+    lda a:.loword(RT_SPLITS),x  ; (both lines on the picture, below its first)
+    cmp #7
+    bcc @no8
+    cmp #SNES_LINES + 6
+    bcs @no8
+    lda a:$0000,y
+    cmp #7
+    bcc @no8
+    cmp #SNES_LINES + 6
+    bcs @no8
+    sec
+    sbc a:.loword(RT_SPLITS),x
+    eor #$FF
+    inc a
+    sta a:.loword(TPL_D),x
+    lda a:$0000,y
+@value:                         ; A: its old line
+    cpx #0
+    beq :+
+    cmp ln_s                    ; two on one line stay on one line
+    bne :+
+    pha
+    lda a:.loword(RT_SPLITS),x
+    cmp a:.loword(RT_SPLITS) - 4,x
+    beq @one_line
+    pla
+@no8:
+    .a8
+@no:
+    sep #$20
+    .a8
+    plb
+    rep #$20
+    clc
+    rts
+@one_line:
+    .a8
+    pla
+:   sta ln_s                    ; (the last record's old line)
+    lda a:.loword(RT_SPLITS),x
+    sta a:$0000,y
+    lda a:$0001,y
+    and #$07
+    cmp #1
+    beq @next
+    cmp #6
+    beq @next
+    rep #$20
+    .a16
+    lda a:.loword(RT_SPLITS) + 2,x
+    cmp a:$0002,y
+    bne @no
+@next:
+    rep #$20
+    .a16
+    inx
+    inx
+    inx
+    inx
+    iny
+    iny
+    iny
+    iny
+    cpx ln_end
+    beq :+
+    jmp @record
+:
+    ; the tables
+    ldy #0
+@channel:
+    phy
+    tyx
+    lda f:ch_base,x
+    clc
+    adc b_buf
+    pha
+    lda f:ln_off,x
+    clc
+    adc tpl_sig
+    cpy #0
+    beq :+
+    tay
+    plx
+    jsr channel_1
+    bra :++
+:   tay
+    plx
+    jsr channel_0
+:   ply
+    bcs @no
+    iny
+    iny
+    cpy #10
+    bne @channel
+    plb
+    jsr tpl_hash_x
+    lda rt_split_hash
+    sta tpl_hash,x
+    sec
+    rts
+
+; one channel's table at X (stride: 1 + its data's size), its records at Y:
+; C set if it does not fit (A16 on entry and return)
+.macro LINE_CHANNEL stride
+    .local entry, last, set, bad, out
+    stz ln_s
+    stz ln_p
+entry:
+  .if stride = 5
+    .a16
+    phx                         ; the vertical offset: less the move of its record
+    lda a:5 * TPL_LN,y
+    and #$00FF
+    asl
+    asl
+    tax
+    lda a:.loword(TPL_D),x
+    plx
+    and #$00FF
+    beq :+
+    cmp #$0080
+    bcc :++
+    ora #$FF00
+    bra :++
+:   bra :++
+:   eor #$FFFF
+    sec
+    adc a:3,x
+    and #$03FF
+    sta a:3,x
+:
+  .endif
+    sep #$20
+    .a8
+    lda a:0,x
+    clc
+    adc ln_s
+    sta ln_s                    ; the next entry's old start
+    lda a:stride,x
+    beq last
+    iny
+    rep #$20
+    .a16
+    phx
+    lda a:0,y
+    and #$00FF
+    asl
+    asl
+    tax
+    lda a:.loword(TPL_D),x
+    plx
+    sep #$20
+    .a8
+    clc
+    adc ln_s                    ; its new one
+    sec
+    sbc ln_p
+    beq bad
+    bmi bad
+    sta a:0,x
+    clc
+    adc ln_p
+    sta ln_p
+    rep #$20
+    .a16
+  .repeat stride
+    inx
+  .endrepeat
+    bra entry
+last:
+    .a8
+    lda ln_s                    ; (the picture's end)
+    sec
+    sbc ln_p
+    beq bad
+    bmi bad
+    sta a:0,x
+    rep #$20
+    .a16
+    clc
+    rts
+bad:
+    .a8
+    rep #$20
+    .a16
+    sec
+    rts
+.endmacro
+channel_0:
+    LINE_CHANNEL 5
+channel_1:
+    LINE_CHANNEL 2
+.endproc
+
+; the buffer's template but the start's R0/R1 (a background's animated tiles:
+; animate_bg_chr, one picture in 32 in stage 1, which a full build made late):
+; the BG sets as built with the first (the frame start's) changed, their
+; images assigned as assign_images does; the new block goes into the image
+; the set has, so that the tables stand. C clear: a full build (the sets or
+; their images do not allow it; what was loaded meanwhile stays right). A16,
+; I16
+.proc tpl_bg_patch
+    .a16
+    .i16
+    ldx tpl_sig
+    lda f:$7E0000 + TPL_BGCFG,x
+    bne :+
+    clc
+    rts
+:   sta n_bg
+.repeat 5, k
+    lda f:$7E0000 + TPL_BGCFG + 2 + 2 * k,x
+    sta bg_cfg + 2 * k
+.endrepeat
+    ldx #4
+    jsr tpl_start_value         ; R0, R1
+    and #$FEFE
+    sta bg_cfg
+    lda n_bg                    ; another set the same already: its image is that
+    dec a                       ; set's (the full build gives both one)
+    asl
+    beq @free
+    tax
+    lda bg_cfg
+:   cmp bg_cfg,x
+    beq @same_set
+    dex
+    dex
+    bne :-
+    bra @free
+@same_set:
+    clc
+    rts
+@free:
+.repeat 5, k
+    lda bg_slot + 2 * k
+    sta bg_before + 2 * k
+.endrepeat
+.repeat 4, k
+    stz slot_used + 2 * k
+.endrepeat
+    sep #$20
+    .a8
+    ldx #0
+:   phx
+    jsr bg_set
+    plx
+    inx
+    cpx n_bg
+    bne :-
+    rep #$20
+    .a16
+.repeat 5, k
+    lda bg_slot + 2 * k
+    cmp bg_before + 2 * k
+    bne @changed
+.endrepeat
+    bra @images
+@changed:
+    inc img_epoch               ; (templates made before are stale)
+@images:                        ; the images the tables have?
+    sep #$20
+    .a8
+    ldx tpl_sig
+    ldy #0
+:   lda f:$7E0000 + TPL_BGIMG,x
+    cmp cfg_slot,y
+    bne @no
+    inx
+    iny
+    cpy n_bg
+    bne :-
+    rep #$20
+    .a16
+    ldx #4
+    jsr tpl_start_value
+    ldx tpl_sig
+    sta f:$7E0008,x
+    lda bg_cfg
+    sta f:$7E0000 + TPL_BGCFG + 2,x
+    lda img_epoch
+    sta f:$7E0002,x
+    lda tpl_abort               ; (a block deferred, bg_block: this picture, but
+    and #$00FF                  ; not the next ones)
+    beq :+
+    lda #$FFFF
+    sta f:$7E0000,x
+    stz tpl_abort
+:   sec
+    rts
+@no:
+    rep #$20
+    .a16
     clc
     rts
 .endproc
@@ -1353,14 +1837,28 @@ SRC_FIXED  = $FFFE
     lda to_sig
     eor #TPL_SIG_A ^ TPL_SIG_B
     clc
-    adc #TPL_SCROLLS
+    adc #TPL_LSRC
     tax
     lda to_sig
     clc
-    adc #TPL_SCROLLS
+    adc #TPL_LSRC
     tay
-    lda #TPL_BAND + 14 - TPL_SCROLLS ; (to TPL_CHLEN and TPL_BAND)
+    lda #TPL_BAND + 14 - TPL_LSRC ; (to TPL_CHLEN and TPL_BAND)
     jsr copy7e
+    lda tpl_n                   ; (the records as built, for tpl_line_patch)
+    beq :+
+    asl
+    asl
+    pha
+    lda to_sig
+    clc
+    adc #14
+    tay
+    eor #TPL_SIG_A ^ TPL_SIG_B
+    tax
+    pla
+    jsr copy7e
+:
     ; the patch list, the OBSEL list
     lda tpl_patch
     tay
@@ -2370,19 +2868,23 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     .a8
     .i16
     lda tpl_rec
-    bne :+
-    jmp @out
-:   stz tpl_rec
+    beq @out
+    stz tpl_rec
     rep #$20
     .a16
     ldx tpl_sig
     lda tpl_abort
     and #$00FF
-    beq :+
+    beq @keep
     lda #$FFFF
     sta f:$7E0000,x
-    bra :++
-:   lda img_epoch
+    sep #$20
+    .a8
+@out:
+    rts
+@keep:
+    .a16
+    lda img_epoch
     sta f:$7E0002,x
     jsr tpl_compile
     ldx tpl_sig
@@ -2402,7 +2904,32 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     iny
     cpy #32
     bne @cfg
-    ldx tpl_sig                 ; (the OBJ sets' images the OBSEL entries got)
+    ldx tpl_sig                 ; (the BG sets and images, for tpl_bg_patch: not
+    lda tpl_bgdep               ; when a record changes one of R0/R1 alone, its set
+    and #$00FF                  ; following from the start's)
+    bne @no_bg
+    lda n_bg
+    cmp #6
+    bcc @bg_sets
+@no_bg:
+    lda #0
+@bg_sets:
+    sta f:$7E0000 + TPL_BGCFG,x
+.repeat 5, k
+    lda bg_cfg + 2 * k
+    sta f:$7E0000 + TPL_BGCFG + 2 + 2 * k,x
+.endrepeat
+    lda ln_bad
+    and #$00FF
+    eor #$0001
+    sta f:$7E0000 + TPL_LINES,x
+    lda cfg_slot
+    sta f:$7E0000 + TPL_BGIMG,x
+    lda cfg_slot + 2
+    sta f:$7E0000 + TPL_BGIMG + 2,x
+    lda cfg_slot + 3
+    sta f:$7E0000 + TPL_BGIMG + 3,x
+                                ; (the OBJ sets' images the OBSEL entries got)
 .repeat 4, k
     lda cfg_slot + 8 + 2 * k
     sta f:$7E0000 + TPL_OBJIMG + 2 * k,x
@@ -2411,9 +2938,8 @@ TPL_HX = $A800                  ; (bank $7E) the scroll after each record
     lda ch_ptr + 2 * k
     sta f:$7E0000 + TPL_CHLEN + 2 * k,x
 .endrepeat
-:   sep #$20
+    sep #$20
     .a8
-@out:
     rts
 .endproc
 
