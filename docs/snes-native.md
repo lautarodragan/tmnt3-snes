@@ -2396,9 +2396,9 @@ camera stands on a tile.
 
 ### 9.5 No lag in one player (LAG, 2027-01)
 
-**The census** (`tools/snes/lag.py`): every 1P play from power-on to its end
-(tools/emu/plays.py; the stages' counts below are logic frames: stages 1, 2, 3
-and 6 to the next stage, 4, 5, 7 and 8 to their last third or the boss), the
+**The census** (`tools/snes/lag.py`): every 1P play of tools/emu/plays.py from
+power-on (stages 1, 2, 3 and 6 to the next stage, 4, 5, 7 and 8 as long as the
+play; then those four longer, below), the
 VERIFY SNES at normal speed against the NES without lag, one script of pads
 and pokes replayed on every machine. *Lag* is what Mesen counts: an emulated
 frame in which the game does not read the pads. *Real* lag leaves out what the
@@ -2427,6 +2427,33 @@ loads' `real` was 2 before.) Where the lag was: stage 2's waves at spawn index
 7 places; the owner's 10 in Mesen), stage 3 (34: full builds of the picture, or
 the race below). The late pictures were mostly not about the load: 444 in
 stage 1 at 50-70% of a frame, one each 32 frames.
+
+The whole game: stages 4, 5 and 7 played on to the next stage (55383, 71438 and
+57417 logic frames), stage 8 for 111747 (into the last area, spawn index 39) and
+the ending (scratch LAG/ending.py: GAME_MODE 7 poked, 9000 logic frames, back to
+the intro): no real lag in the play in any. On bsnes, stage2_wave and stage 3
+(4047 logic frames each): the same 7 lag frames as on snes9x, none in the play.
+
+The work with no lag (`--load`, percent of a frame per logic frame of the play;
+before: this census's tools on the code before it, with 9.4):
+
+| play | mean | 99% | worst frame | frames over 100% |
+|---|---|---|---|---|
+| stage1 | 53 → 48 | 80 → 76 | 106 → 106 | 15 → 5 of 38770 |
+| stage2 | 61 → 59 | 90 → 88 | 110 → 107 | 15 → 10 of 27129 |
+| stage3 | 73 → 66 | 106 → 97 | 133 → 149 | 812 → 199 of 33200 |
+| stage4 | 51 → 45 | 74 → 67 | 134 → 126 | 4 → 2 of 40001 |
+| stage5 | 51 → 45 | 72 → 66 | 106 → 91 | 4 → 0 of 40001 |
+| stage6 | 58 → 52 | 75 → 69 | 122 → 143 | 1 → 1 of 24826 |
+| stage7 | 58 → 52 | 85 → 79 | 117 → 105 | 28 → 2 of 40001 |
+| stage8 | 57 → 52 | 77 → 71 | 93 → 101 | 0 → 1 of 59415 |
+
+(The worst frame of stages 3 and 6 is heavier than before: a full build, which
+now also keeps what tpl_line_patch needs, about 2% of a frame, and in stage 6 one
+frame in 24826; neither frame lags.)
+
+In two players, not the goal: stage 2, 26 real lag frames in 17331 to 0; stage 3,
+97 in 30384 to 0 (late pictures in both, too: 6982 to 175 in stage 3, the screens outside the play included).
 
 **What took them out**, in order of effect:
 
