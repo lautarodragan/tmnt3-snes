@@ -2394,6 +2394,87 @@ to 51.6%. At normal speed stage 3 shows 1272 new pictures in 1948 frames (1265
 before), in two players 1021 in 1769 (1003). Nothing of it runs while the
 camera stands on a tile.
 
+### 9.5 No lag in one player (LAG, 2027-01)
+
+**The census** (`tools/snes/lag.py`): every 1P play from power-on to its end
+(tools/emu/plays.py; the stages' counts below are logic frames: stages 1, 2, 3
+and 6 to the next stage, 4, 5, 7 and 8 to their last third or the boss), the
+VERIFY SNES at normal speed against the NES without lag, one script of pads
+and pokes replayed on every machine. *Lag* is what Mesen counts: an emulated
+frame in which the game does not read the pads. *Real* lag leaves out what the
+original has by design (the boot, the intro's screen loads with the NMIs off:
+6 frames in every play). *Late* is a vblank of the play that showed the last
+picture again. At 9eaeaa5 (before) and now:
+
+| play | logic frames | NES lag | real lag in the play | late pictures | load, mean | load, 99% |
+|---|---|---|---|---|---|---|
+@@TABLE@@
+
+(The one frame left outside the play is the stage's load, logic frame 1380: two
+screens drawn in one logic frame, two frames' work, on a black screen. The
+loads' `real` was 2 before.) Where the lag was: stage 2's waves at spawn index
+8, 21 and 25 (7 or 8 enemies, 2 to 6 aux objects: 12 frames, one at a time, in
+7 places; the owner's 10 in Mesen), stage 3 (34: full builds of the picture, or
+the race below). The late pictures were mostly not about the load: 444 in
+stage 1 at 50-70% of a frame, one each 32 frames.
+
+**What took them out**, in order of effect:
+
+* **A logic frame that runs past the vblank delays the next one instead of
+  losing it** (nmi.asm `rt_late`). The NES's NMI that finds the last frame's
+  logic running (`nmi_busy`) takes `nmi_lagged`: the frame is lost, whether the
+  logic is 1% or 90% over. Here the next NES NMI handler waits for the end of
+  the running one (nmi_pending, as for an NMI in the runtime) and runs then,
+  late: it takes its time from the next frames' idle part. So an average under
+  100% is enough, not a peak under it. One vblank only: a handler that meets a
+  second one (a screen load with the NMIs on) lags as on the NES, the sound
+  driver's run of the first one owed. The RAM is the lag-free NES's.
+* **The frame's IRQs after its logic** (irq.asm `rt_irq_rest`). Their writes
+  carry their own lines, so they need not wait for the beam: with the logic
+  done they all run at once, and the frame end after them, with the rest of the
+  frame for it. Before, it started after the last IRQ (the status bar's, line
+  208 and on), and a picture built anew (100 lines) missed its vblank: stage
+  3's bobbing bands lost one picture in six. While the logic runs no IRQ comes
+  (but in a late frame): the order of the lag-free NES, whose logic ends before
+  the first one (stage 3's play was not the NES's game from logic frame 9053 on
+  for it; now every play is, to its end).
+* **Pictures patched, not built anew** (split.inc): `tpl_bg_patch`, when only
+  the start's R0/R1 changed (animate_bg_chr's tiles: a new block into the same
+  image); `tpl_line_patch`, when the same records are at other lines (the
+  parallax bands' heights): each table entry's count from where its record is
+  now (TPL_LSRC: the record of every entry, kept at the build), the vertical
+  offsets less their record's move. About 8% of a frame for 40.
+* **A race**: an NMI in rt_irq, between its check for a waiting NMI and its
+  `schedule`, had its timer turned off by it: the NES NMI handler waited a whole
+  idle frame. `schedule` asks for it again.
+* **The sound driver's run in one transfer** (apu.asm `rt_snd_tick`, tick.s:
+  $20, or $21 with one sound start): no queue, no wait for echoes: 2.8% of a
+  frame to 0.6 (and the gap of section 6: the messages' items and the two
+  echoes' wait were most of what was left).
+* Fewer view switches: `snes_far_bg_collision`'s pop, the two useless maps
+  between the hit test, the HUD and the background's palettes (1% of a frame);
+  rt_nmi_deferred's fast exit.
+* Found on the way: `tpl_vscroll` wrote its patch list's offsets with
+  `sta a:$0000 - 2,x`, which is in the next bank: after a vertical scroll that
+  ended on three entries, the next patch put a 0 over the first count, and one
+  buffer's picture lost its top band (an intro scene, every other frame, when
+  the timing chose that path). tests/test_snes_lag.py compares every picture
+  shown at normal speed with the overclocked run's now.
+
+Tried and left out: the bubble sort's passes with the moved slot kept in a
+register (4.47% to 4.10 in the worst frames, for 3.5 KB).
+
+**What is left**: stage 2's worst frames are at 106% (lag-free work), made up
+for by the next frame and on time in practice (late_flush); stage 3's full
+builds where a band's height reaches 0 (its entries vanish) or the records'
+number changes: @@S3LATE@@ late pictures. The loads' frame at 1380.
+
+**The sounds of stages 3 to 8** (scratch LAG/sndcmp.py, the same plays; the
+requests the 65816 sends against the NES's): every sound start the same id in the
+same logic frame, every run of the driver, stage by stage: @@SND@@. And the
+translated driver's APU writes against the NES driver's, run for run
+(tools/snes/sound_harness.py, `--rom-layout`): @@HARN@@.
+
 ## 10. Build id
 
 Every SNES build carries the git commit it was built from, so a ROM or a

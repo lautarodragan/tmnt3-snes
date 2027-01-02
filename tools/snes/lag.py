@@ -24,7 +24,7 @@ lag has them too: screen loads, the frames with the NMI off. So:
            loop), the play's mean, 99th percentile and the frames with no
            idle time at all
 
-The census of docs/snes-native.md 9.4 is this tool's output;
+The census of docs/snes-native.md 9.5 is this tool's output;
 tests/test_snes_lag.py is the gate.
 """
 import argparse

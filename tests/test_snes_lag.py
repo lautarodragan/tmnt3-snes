@@ -9,7 +9,7 @@ past the vblank is made up for by the next one (snes/runtime/nmi.asm,
 rt_late), but its picture comes a vblank late.
 
 stage2_wave goes into stage 2's surfing waves, up to 12 enemies: the heaviest
-of the game. The whole game (about an hour): docs/snes-native.md 9.4.
+of the game. The whole game (about an hour): docs/snes-native.md 9.5.
 
     SNES_LAG_PLAYS="stage4 stage5" SNES_LAG_FRAMES=10000 python3 -m pytest -s tests/test_snes_lag.py
 """
