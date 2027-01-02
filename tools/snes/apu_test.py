@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Standalone test of the SNES port's sound program: the APU writes recorded
-from the NES (tools/snes/apu_log.py) played through snes/sound/apu.s in an
-SNES core, and the audio compared with the NES's (docs/snes-port.md 3.7).
+"""Standalone test of the SNES port's sound program: the sound driver's
+requests and runs recorded from the NES (tools/snes/sound_harness.py)
+played through it (snes/sound/) in an SNES core, and the audio compared with the NES's (docs/snes-port.md 3.7).
 
     python3 -m tools.snes.apu_test                  build, play, compare (stage 2)
     python3 -m tools.snes.apu_test --solo           also one run per voice
 
 Steps:
-  1. build/snes/apu.bin (tools/snes/apu_build.py)
-  2. packets from out/sound/stage2.apulog (tools/snes/apu_packets.py)
-  3. build/snes/apu-test.sfc: snes/sound/player.asm + the image + packets
-  4. play it in snes9x, one packet per frame, recording the audio:
+  1. the sound program (tools/snes/apu_build.py)
+  2. per frame, the messages the 65816 would send (snes/sound/tick.s) for the
+     requests and runs of the play that tools/snes/apu_log.py recorded
+  3. build/snes/apu-test.sfc: snes/sound/player.asm + the image + them
+  4. play it in snes9x, a frame's messages per frame, recording the audio:
      out/sound/stage2_snes.wav (and stage2_snes_<voice>.wav with --solo)
   5. compare with out/sound/stage2_nes.wav (tools/snes/apu_compare.py)
 """
@@ -23,37 +24,66 @@ import wave
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
 
-from tools.snes import apu_build, apu_log, apu_packets  # noqa: E402
+from tools.snes import apu_build, apu_log, sound_harness  # noqa: E402
 from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
 VOICES = ["pulse1", "pulse2", "triangle", "noise", "dmc"]
 
 
-def build_rom(packets, image, out):
+SLOT = 64           # player.asm: a frame's messages
+
+
+def messages(play, frames, rom=None):
+    """Per emulated frame of the play from power-on: the messages (bytes) the
+    65816 would send for the NES driver's requests and runs in it."""
+    per_frame = []
+    runs = sound_harness.record(play, frames, None, rom, audio=per_frame)
+    out, done = [], 0
+    for n, _ in per_frame[:frames]:
+        msgs = []
+        for r in runs[done:n]:
+            items = []
+            for q in r["req"]:
+                items.append({"start": (1,), "stop": (2, 0), "ch4": (3,), "clear7": (4, 0),
+                              "w": (5,)}[q[0]] + tuple(q[1:]))
+            items.append((6, r["paused"]))
+            for k in range(0, len(items), 8):
+                part = items[k:k + 8]
+                msgs.append(bytes([len(part), 0, 0]) + b"".join(bytes((i + (0, 0))[:3]) for i in part))
+        done = max(done, n)
+        out.append(msgs)
+    return out
+
+
+def build_rom(frames, built, out):
+    """The test ROM: frames (messages()), built (apu_build.build)."""
+    image, info = built
     obj = os.path.join(BUILD, "player.o")
     code = os.path.join(BUILD, "player.bin")
     subprocess.check_call(["ca65", "--cpu", "65816", "-o", obj, "snes/sound/player.asm"], cwd=ROOT)
     subprocess.check_call(["ld65", "-C", "snes/sound/player.cfg", "-o", code, obj], cwd=ROOT)
-    n = len(packets) // apu_packets.PACKET
-    P = apu_packets.PACKET
-    slots = bytearray()
-    for i in range(n):          # (player.asm: the wire form, its length in byte 26)
-        w = apu_packets.wire(packets[i * P:(i + 1) * P], extras=True)
-        slots += w + bytes(26 - len(w)) + bytes([-(-len(w) // 3) * 3])
-    packets = bytes(slots)
-    size = 0x20000 + len(packets)
+    slots, left = bytearray(), []
+    for msgs in frames:         # (more than two in a frame, the start-up's: the rest in the next ones)
+        left += msgs
+        now, left = left[:2], left[2:]
+        slots += (bytes([len(now)]) + b"".join(bytes([len(m)]) + m + bytes(27 - len(m)) for m in now)).ljust(
+            SLOT, b"\0")
+    n = len(frames)
+    ring, fill0 = info["ring"], info["fill0"]
+    size = 0x30000 + len(slots)
     total = 0x10000
     while total < size:
         total *= 2
     rom = bytearray(b"\xFF" * total)
     rom[0x8000:0x10000] = open(code, "rb").read()
-    hdr = [len(image), apu_build.LOAD, apu_build.LOAD, n]
-    rom[0x10000:0x10008] = b"".join(v.to_bytes(2, "little") for v in hdr)
-    if len(image) > 0x10000 - 8:
+    hdr = [len(image), apu_build.LOAD, apu_build.LOAD, n, ring[1], fill0[1], fill0[0] - apu_build.LOAD + 0x10]
+    rom[0x10000:0x1000E] = b"".join(v.to_bytes(2, "little") for v in hdr)
+    if len(image) > 0x10000 - 0x10:
         raise SystemExit("image too large for one bank")
-    rom[0x10008:0x10008 + len(image)] = image
-    rom[0x20000:0x20000 + len(packets)] = packets
+    rom[0x10010:0x10010 + len(image)] = image
+    rom[0x20000:0x20000 + len(info["stream"])] = info["stream"]
+    rom[0x30000:0x30000 + len(slots)] = slots
     kb, e = total // 1024, 0
     while (1 << e) < kb:
         e += 1
@@ -66,8 +96,8 @@ def build_rom(packets, image, out):
     return n
 
 
-def play(rom, frames, mute=0, core=None):
-    """Audio (s16 stereo bytes, the core's rate) of the packets, from the
+def play(rom, frames, core=None):
+    """Audio (s16 stereo bytes, the core's rate) of the frames, from the
     frame the first one is sent; and that rate."""
     from tools.snes import emu as snes
     c = snes.Console(rom, core=core, audio=True)
@@ -78,7 +108,6 @@ def play(rom, frames, mute=0, core=None):
                 break
         else:
             raise RuntimeError("the sound program did not answer")
-        c.write_ram(0x01, mute)
         c.write_ram(0x00, 1)
         c.take_audio()
         while c.peek16(0x02) == 0:
@@ -102,30 +131,29 @@ def save_wav(path, pcm, rate):
         w.writeframes(pcm)
 
 
+def render(frames, out, voices=(), core=None):
+    """The frames' audio into out_snes.wav, and out_snes_<voice>.wav for each
+    of voices (the others muted in the sound program)."""
+    rom = out + ".sfc"
+    for suffix, mute in [("", 0)] + [("_" + v, 0x1F & ~(1 << VOICES.index(v))) for v in voices]:
+        n = build_rom(frames, apu_build.build(disasm.NES_ROM, disasm.CDL, mute=mute), rom)
+        pcm, rate = play(rom, n, core)
+        save_wav(out + "_snes%s.wav" % suffix, pcm, rate)
+        print("%s_snes%s.wav: %.1f s at %d Hz" % (out, suffix, len(pcm) / 4 / rate, rate))
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--log", default=os.path.join(ROOT, "out", "sound", "stage2"))
+    ap.add_argument("--play", default="stage2")
+    ap.add_argument("--log", default=os.path.join(ROOT, "out", "sound", "stage2"),
+                    help="apu_log.py's recording of the play")
     ap.add_argument("--solo", action="store_true")
     ap.add_argument("--core")
     args = ap.parse_args(argv)
     os.makedirs(BUILD, exist_ok=True)
-    image, info = apu_build.build(disasm.NES_ROM,
-                                  disasm.CDL)
-    with open(os.path.join(BUILD, "apu.bin"), "wb") as f:
-        f.write(image)
-    log = apu_log.load(args.log + ".apulog")
-    rom = os.path.join(BUILD, "apu-test.sfc")
-    n = build_rom(apu_packets.packets(log), image, rom)
-    print("%s: %d packets" % (rom, n))
-    runs = [("", 0)]
-    if args.solo:
-        runs += [("_" + v, 0x1F & ~(1 << i)) for i, v in enumerate(VOICES)]
-    for suffix, mute in runs:
-        pcm, rate = play(rom, n, mute, args.core)
-        path = args.log + "_snes%s.wav" % suffix
-        save_wav(path, pcm, rate)
-        print("%s: %.1f s at %d Hz" % (path, len(pcm) / 4 / rate, rate))
+    frames = messages(args.play, len(apu_log.load(args.log + ".apulog")))
+    render(frames, args.log, VOICES if args.solo else [], args.core)
     if os.environ.get("APU_TEST_NO_COMPARE"):
         return 0
     from tools.snes import apu_compare

@@ -79,16 +79,13 @@
 @@ loc_1E8260 @@
      bne @loop2
      ldx #$80
-+.ifdef SPC_DRIVER
-+    jmp hw_snd_clear7           ; (the SPC700 driver build: this loop, then the driver's
+-@loop3:
+-    sta ppu_queue,x
+-    inx
+-    bne @loop3
+-    rts
++    jmp hw_snd_clear7           ; (the SNES build: this loop, then the driver's
 +    .res 4, $FF                 ; $07C0-$07FB cleared, a request, bank_1F.asm; the NES size)
-+.else
- @loop3:
-     sta ppu_queue,x
-@@ loc_1E8260 @@
-     bne @loop3
-     rts
-+.endif
  ; jsr dispatch_jump_table / .addr table: jumps to entry A of the table that
  ; follows the jsr (pulls the return address; the caller never returns there).
 @@ far_load_area_map @@
@@ -153,11 +150,7 @@
      mmc3_bank_stx MMC3_BANK_DATA
      inc sound_call_busy
 -    jsr sound_frame
-+.ifdef SPC_DRIVER
-+    jsr sound_frames_sel        ; (the SPC700 driver build: bank_select_copy as sound_frame leaves it)
-+.else
-+    jsr sound_frames
-+.endif
++    jsr sound_frames_sel        ; (the SNES build: bank_select_copy as sound_frame leaves it)
      dec sound_call_busy
  loc_1E9168:
 @@ loc_1E9168 @@
@@ -178,21 +171,15 @@
 @@ play_sound @@
      mmc3_bank_sta MMC3_BANK_DATA
      pla
-+.ifdef SPC_DRIVER
-+    jsr hw_snd_start            ; (the SPC700 driver build: a request, bank_1F.asm)
-+.else
-     jsr sound_start
-+.endif
+-    jsr sound_start
++    jsr hw_snd_start            ; (the SNES build: a request, bank_1F.asm)
      ldy #$47
      sty bank_select_copy
 @@ stop_all_sounds @@
      mmc3_bank_sty MMC3_BANK_SELECT
      mmc3_bank_sta MMC3_BANK_DATA
-+.ifdef SPC_DRIVER
-+    jsr hw_snd_stop             ; (the SPC700 driver build: a request, bank_1F.asm)
-+.else
-     jsr sound_stop_all
-+.endif
+-    jsr sound_stop_all
++    jsr hw_snd_stop             ; (the SNES build: a request, bank_1F.asm)
      lda zp_F0
      ldy #$47
 @@ draw_vram_screen @@

@@ -73,6 +73,7 @@ tmp2        = $58       ; word
 vbase       = $5A       ; DSP register base of the voice ($00, $10 ...)
 pl          = $5B       ; pitch
 ph          = $5C
+thr         = $80       ; [5] words: the period each length level starts from (THR_1 ...)
 k           = $5D       ; sample length level from the pitch table
 srcn        = $5E
 wire        = $60       ; the packet as received: at most 26 bytes (+ 2 of padding)
@@ -109,6 +110,42 @@ clear_dp:
 	cmp x, #$F0
 	bne clear_dp
 
+	mov thr+0, #<THR_1
+	mov thr+1, #>THR_1
+	mov thr+2, #<THR_2
+	mov thr+3, #>THR_2
+	mov thr+4, #<THR_3
+	mov thr+5, #>THR_3
+	mov thr+6, #<THR_4
+	mov thr+7, #>THR_4
+	mov thr+8, #<THR_5
+	mov thr+9, #>THR_5
+	mov x, #$AE
+	mov a, #0
+clear_p1:
+	mov !$00FF+x, a
+	dec x
+	bne clear_p1
+	mov x, #$3C
+clear_ram7:
+	mov !SND_RAM7-1+x, a
+	dec x
+	bne clear_ram7
+	mov st_mrg, #<ST_MARGIN
+	mov st_mrg+1, #>ST_MARGIN
+	mov st_on, #3
+	mov st_first, #1
+	mov st_wp, #<FILL0
+	mov st_wp+1, #>FILL0
+	mov st_left, #<ST_FILL
+	mov st_left+1, #>ST_FILL
+	mov st_rl, #<ST_F0M
+	mov st_rl+1, #>ST_F0M
+	mov $FA, #ST_PER
+	mov $FB, #TICK_PER
+	mov $F1, #$81
+	mov a, $FD
+	call !st_status
 	mov x, #0
 dsp_init_loop:
 	mov a, !dsp_init+x
@@ -135,7 +172,7 @@ dsp_init_done:
 ; bytes follow: those, then the values of the written registers in order.
 ; The registers not written keep their last values in pkt ---------------
 main:
-	mov $F5, #$52           ; "R": waiting for a packet (the 65816 sends only then)
+	mov $F5, st_stat           ; "R": waiting for a packet (the 65816 sends only then)
 	mov x, #0
 recv:
 	mov a, $F4
@@ -155,11 +192,19 @@ recv:
 	mov $F4, a
 	cmp x, #3
 	bne recv_more
-	call wire_len           ; (the masks: the length)
+	call tick_len
 recv_more:
 	cmp x, wlen
 	bcc recv
 	mov $F5, #0             ; busy with it
+	bbs wire+0.6, tick_data
+	call !tick_t1
+	call !tick
+	call !tick_post
+	call !tick_wait
+	jmp !tick_apply
+tick_data:
+	jmp !st_data
 
 	; the packet from the wire form
 	mov a, wire+0
@@ -190,6 +235,7 @@ recv_regs:
 	mov a, MASK2
 	call scatter
 
+tick_apply:
 	mov kon, #0
 	mov kof, #0
 	mov $F2, #DSP_KOF
@@ -343,12 +389,15 @@ noise_vol:
 	mov a, $F3
 	and a, #$10
 	beq dmc_cmd
-	mov dmc_play, #0        ; the sample reached its end
 	mov $F3, #0
+	call !st_endx
+	bcs dmc_cmd
+	mov dmc_play, #0        ; the sample reached its end
 dmc_cmd:
 	mov a, DMCCMD
 	cmp a, #1
 	bne dmc_not_stop
+	call !st_stop
 	mov kof, #$10
 	mov dmc_play, #0
 	bra dmc_done
@@ -382,6 +431,8 @@ dmc_next:
 dmc_found:
 	mov a, !DMC_TAB+2+x
 	mov srcn, a
+	call !st_keyon
+	mov kof, #0
 	mov a, pkt+16
 	and a, #$0F
 	mov y, a
@@ -564,6 +615,7 @@ sweep_done:
 
 ; pl, ph, k for the period y (low), a (high)
 lookup:
+	mov lk_hi, a
 	clrc
 	adc a, #PTAB_LO
 	mov ptr+1, a
@@ -576,12 +628,26 @@ lookup:
 	mov ptr+1, a
 	mov a, [ptr]+y
 	mov ph, a
-	mov a, ptr+1
-	clrc
-	adc a, #8
-	mov ptr+1, a
-	mov a, [ptr]+y
-	mov k, a
+	mov a, y
+	mov y, lk_hi
+	mov k, #0
+	cmpw ya, thr+0
+	bcc lookup_lv
+	inc k
+	cmpw ya, thr+2
+	bcc lookup_lv
+	inc k
+	cmpw ya, thr+4
+	bcc lookup_lv
+	inc k
+	cmpw ya, thr+6
+	bcc lookup_lv
+	inc k
+	cmpw ya, thr+8
+	bcc lookup_lv
+	inc k
+lookup_lv:
+	mov y, a
 	ret
 
 ; both volumes of voice vbase to a (0 if the debug mask mutes it)

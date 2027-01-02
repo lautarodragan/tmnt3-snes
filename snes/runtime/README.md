@@ -15,7 +15,7 @@ pictures with the NES's (`tests/test_snes.py`).
 | `oam.asm` | OAM DMA: the 64 NES sprites as 128 SNES 8x8 objects, same order |
 | `vblank.asm` | `rt_frame_end` (after the frame: a queue of DMA transfers within the budget, the palette converted, the HDMA tables) and `rt_vblank` (in the NMI: the queue, the HDMA channels) |
 | `split.inc` | the picture as HDMA tables: the frame-start state plus the mid-frame records, line by line; the CHR images in VRAM |
-| `apu.asm` | the APU shadow and the per-frame packet to the sound program (`tools/snes/apu_packets.py` in 65816), the IPL upload of `build/snes/apu.bin` |
+| `apu.asm` | the sound driver's requests and runs as messages to the sound program (`snes/sound/`), the ring's data, the upload of `build/snes/apu.bin` |
 | `verify.asm` | the VERIFY builds' RNG mailbox |
 | `nmi.asm` | the start-up into the NES reset handler; the SNES NMI: the vblank's transfers, then the NES NMI handler |
 | `irq.asm` | the MMC3 IRQ: a model of its scanline counter, the SNES timer IRQ that runs the game's IRQ handler at its line, the lines of the handler's writes (`snes/irq_sites.inc`) |
@@ -38,7 +38,7 @@ Entry points: `rt_ppu_write_2000`-`2007`, `rt_ppu_read_2002` (`_y`),
 `rt_oam_dma` (A = page), `rt_apu_w00`-`w13`, `w15`, `w17`, `rt_apu_x00`-`x03`
 (register + X, the sound driver's indexed stores). Per frame:
 `rt_frame_end` after the game's NMI work, `rt_vblank` at the start of the
-SNES NMI, `rt_apu_frame` after the sound driver. At start-up: `rt_init`,
+SNES NMI, `rt_snd_tick` where the sound driver ran. At start-up: `rt_init`,
 `rt_apu_upload`.
 
 ## Decisions
@@ -118,12 +118,11 @@ handlers' writes without a PPU.
 `tools/snes/runtime_test.py` records from Mesen, from power-on through the
 title, the turtle select and a stage, every PPU register access (writes and
 the `PPUSTATUS`/`PPUDATA` reads, in order: `retro.Console.watch_reads`),
-the MMC3 writes, the APU writes and the OAM of each DMA; plays them through
+the MMC3 writes and the OAM of each DMA; plays them through
 the entry points in snes9x, one NES frame per SNES frame; and after every
 frame compares the SNES VRAM (both tilemaps, BG and OBJ images), CGRAM and
 OAM with what Mesen's nametables, palette RAM, OAM and CHR mapping of the
-same frame become under the rules above, and the packet the 65816 sent with
-`apu_packets.py`'s.
+same frame become under the rules above.
 
 | Play (frames from power-on) | Frames compared | Identical |
 |---|---|---|
@@ -143,8 +142,7 @@ and stage 3's bands are pixel-exact.
 The one memory difference: frame 4, where the NES shows the palette RAM's power-on contents
 before the game has written it. Frames with the NES picture off (91 or 96: screen
 loads) are not compared. No transfer was deferred, no vblank overran (the
-latest flush ended on line 253 of 261), and the 2500 packets of a stage 2
-run equal the reference; the sound program received them.
+latest flush ended on line 253 of 261).
 
 ## The game on the SNES (`nmi.asm`, `irq.asm`)
 

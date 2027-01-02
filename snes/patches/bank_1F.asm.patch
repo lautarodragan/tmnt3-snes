@@ -837,17 +837,13 @@
 @@ reset_handler @@
      cli
  @stir_random:
-+.ifdef SPC_DRIVER
-+    jsl rt_snd_feed             ; (the SPC700 driver build: the sound program's ring, snes/runtime/apu.asm)
-+.endif
++    jsl rt_snd_feed             ; (the SNES build: the sound program's ring, snes/runtime/apu.asm)
  .ifdef VERIFY
      ; VERIFY builds (tools/shift.py, tools/shift_check.py): no stirring, whose
 @@ nmi_handler @@
      jsr run_game_frame
      jsr draw_objects
-+.ifdef SPC_DRIVER
-+    jsl rt_snd_sel_end          ; (the SPC700 driver build: bank_select_copy as sound_frame left it)
-+.endif
++    jsl rt_snd_sel_end          ; (the SNES build: bank_select_copy as sound_frame left it)
      lda #$00
      ldx ppu_queue_end
 @@ nmi_lagged @@
@@ -858,23 +854,17 @@
 +; (snes/runtime/apu.asm), then again for each run owed by a vblank whose NMI
 +; handler the runtime held up (rt_sound_take, snes/runtime/nmi.asm)
 +sound_frames:
-+.ifdef SPC_DRIVER
-+    jsl rt_snd_tick             ; (the SPC700 driver build: a run of the sound program's)
-+.else
-+    jsr sound_frame
-+    jsl rt_apu_frame
-+.endif
++    jsl rt_snd_tick             ; (the SNES build: a run of the sound program's)
 +    jsl rt_sound_take
 +    bcs sound_frames
 +    rts
-+.ifdef SPC_DRIVER
-+; update_sound's (the SPC700 driver build): the runs, then bank_select_copy and
++; update_sound's (the SNES build): the runs, then bank_select_copy and
 +; the bank select as sound_frame leaves them (snes/runtime/apu.asm rt_snd_sel)
 +sound_frames_sel:
 +    jsr sound_frames
 +    jsl rt_snd_sel
 +    rts
-+; the SPC700 driver build (docs/snes-native.md 6; snes/runtime/apu.asm): the
++; the sound driver on the SPC700 (docs/snes-native.md 6; snes/runtime/apu.asm): the
 +; game's calls of the sound driver and its stores to the driver's RAM as
 +; requests to the sound program, for banks 5, 8 and 30 (no room there)
 +hw_snd_start:                   ; play_sound's sound_start (X, Y kept)
@@ -899,7 +889,6 @@
 +    jsr sub_1FFAF4              ; sound_channel_id+4, +5 as the sound program
 +    jsl rt_snd_sync             ; has them after every request and run so far
 +    rts
-+.endif
 +; update_sound_lagged's check: if the sound driver is busy (an NMI in
 +; sound_frame or in play_sound), returns from update_sound_lagged. On the
 +; SNES, where the NMI handler can start late in the frame, an NMI in

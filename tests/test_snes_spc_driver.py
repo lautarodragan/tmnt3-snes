@@ -39,12 +39,11 @@ def test_same_apu_writes_as_the_nes(lbl, runs, tmp_path):
     assert bad == 0
 
 
-def test_driver_build_layout(lbl, runs, tmp_path):
-    """The driver build's sound program (tools/snes/apu_build.py
-    build_driver): everything in ARAM below the IPL ROM, the channel banks
+def test_program_layout(lbl, runs, tmp_path):
+    """The sound program (tools/snes/apu_build.py): everything in ARAM below the IPL ROM, the channel banks
     where snd_bank_delta says, the same APU writes as the NES from it."""
     from tools.snes import apu_build
-    image = apu_build.build_driver(disasm.NES_ROM, disasm.CDL, lbl)
+    image = apu_build.build(disasm.NES_ROM, disasm.CDL, lbl)
     data, info = image
     assert 0x0200 + len(data) <= apu_build.IPL and info["code_end"] <= apu_build.TABLES
     bad, d = sound_harness.compare(runs, lbl, str(tmp_path / "h.s"), verbose=3, image=image)

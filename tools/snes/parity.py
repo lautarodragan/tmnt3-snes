@@ -372,7 +372,7 @@ def main(argv):
         nes, sfc = bench.verify_roms(tempfile.mkdtemp())
     from tools.snes import bench
     maps = (CodeMap(["VERIFY"], "src/tmnt3.cfg"),
-            CodeMap(["SNES", "VERIFY"] + bench.build_options(), "snes/program.cfg"))
+            CodeMap(["SNES", "VERIFY"], "snes/program.cfg"))
     maps = maps + (code_high_pairs(maps),)
     reports, ok = [], True
     for name in args.plays:

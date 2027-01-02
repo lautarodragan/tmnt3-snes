@@ -6,10 +6,7 @@
 @@ area_clear_step_1 @@
  area_clear_step_1:
  ; (not executed in the CDL traces)
-+.ifdef SPC_DRIVER
-+    jsr hw_snd_sync_ids         ; (the SPC700 driver build: sub_1FFAF4, then the ids
-+.else                           ; below from the sound program, bank_1F.asm)
-     jsr sub_1FFAF4
-+.endif
+-    jsr sub_1FFAF4
++    jsr hw_snd_sync_ids         ; (the SNES build: sub_1FFAF4, then the ids
  ; (not executed in the CDL traces)
      lda sound_channel_id+5

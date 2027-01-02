@@ -1,5 +1,5 @@
 ; player.asm -- test driver of the runtime (tools/snes/runtime_test.py): plays
-; a trace of the NES's PPU, mapper and APU accesses, recorded from Mesen with
+; a trace of the NES's PPU and mapper accesses, recorded from Mesen with
 ; the write watch (tools/snes/ppu_trace.py), through the runtime's entry
 ; points, one NES frame per SNES frame, the runtime's vblank flushing each.
 ; The harness compares VRAM, CGRAM and OAM with the NES's state.
@@ -12,7 +12,6 @@
 ;   $0D n + n   n writes to PPUDATA
 ;   $0E L       the writes that follow take effect at NES line L (mid-frame)
 ;   $0F L       the same, written after cycle 257 (rt_split_line_late)
-;   $10+r v     a write of v to $4000+r
 ;   $00         end of the frame
 ;
 ; RAM for the harness: $0010 go (set it to start), $0012 frames flushed (word),
@@ -23,15 +22,11 @@
 
 .include "rt.inc"
 
-.import rt_init, rt_vblank, rt_frame_end, rt_apu_upload, rt_apu_frame
+.import rt_init, rt_vblank, rt_frame_end
 .import rt_ppu_write_2000, rt_ppu_write_2001, rt_ppu_write_2003, rt_ppu_write_2004
 .import rt_ppu_write_2005, rt_ppu_write_2006, rt_ppu_write_2007
 .import rt_ppu_read_2002, rt_ppu_read_2007, rt_oam_dma
 .import rt_mmc3_select, rt_mmc3_data, rt_mmc3_mirror, rt_split_line, rt_split_line_late
-.import rt_apu_w00, rt_apu_w01, rt_apu_w02, rt_apu_w03, rt_apu_w04, rt_apu_w05
-.import rt_apu_w06, rt_apu_w07, rt_apu_w08, rt_apu_w09, rt_apu_w0a, rt_apu_w0b
-.import rt_apu_w0c, rt_apu_w0d, rt_apu_w0e, rt_apu_w0f, rt_apu_w10, rt_apu_w11
-.import rt_apu_w12, rt_apu_w13, rt_apu_w15, rt_apu_w17
 
 GO     = $10
 FRAMES = $12
@@ -112,11 +107,7 @@ reset:
     sta MDMAEN
 
     jsl rt_init
-    lda test_flags
-    and #$01
-    beq :+
-    jsl rt_apu_upload
-:   ldx test_trace
+    ldx test_trace
     stx PTR
     lda test_trace + 2
     sta PTR + 2
@@ -155,8 +146,6 @@ get:
 
 ; A = the event's code
 event:
-    cmp #$10
-    bcs @apu
     rep #$20
     .a16
     and #$000F
@@ -165,18 +154,6 @@ event:
     sep #$20
     .a8
     jmp (events,x)
-@apu:
-    sec
-    sbc #$10
-    rep #$20
-    .a16
-    and #$001F
-    asl
-    tax
-    sep #$20
-    .a8
-    jsr get
-    jmp (apu_events,x)
 
 events:
     .addr ev_none, ev_2000, ev_2001, ev_r2002, ev_2003, ev_2005, ev_2006, ev_2007
@@ -242,38 +219,6 @@ ev_run:   jsr get
           bne :-
           rts
 
-.macro APU_EV name
-    .local here
-    jsl name
-    rts
-.endmacro
-apu_events:
-    .addr a00, a01, a02, a03, a04, a05, a06, a07, a08, a09, a0a, a0b, a0c, a0d, a0e, a0f
-    .addr a10, a11, a12, a13, ev_none, a15, ev_none, a17
-    .addr ev_none, ev_none, ev_none, ev_none, ev_none, ev_none, ev_none, ev_none
-a00: APU_EV rt_apu_w00
-a01: APU_EV rt_apu_w01
-a02: APU_EV rt_apu_w02
-a03: APU_EV rt_apu_w03
-a04: APU_EV rt_apu_w04
-a05: APU_EV rt_apu_w05
-a06: APU_EV rt_apu_w06
-a07: APU_EV rt_apu_w07
-a08: APU_EV rt_apu_w08
-a09: APU_EV rt_apu_w09
-a0a: APU_EV rt_apu_w0a
-a0b: APU_EV rt_apu_w0b
-a0c: APU_EV rt_apu_w0c
-a0d: APU_EV rt_apu_w0d
-a0e: APU_EV rt_apu_w0e
-a0f: APU_EV rt_apu_w0f
-a10: APU_EV rt_apu_w10
-a11: APU_EV rt_apu_w11
-a12: APU_EV rt_apu_w12
-a13: APU_EV rt_apu_w13
-a15: APU_EV rt_apu_w15
-a17: APU_EV rt_apu_w17
-
 nmi:
     rep #$30
     pha
@@ -292,11 +237,7 @@ nmi:
     lda READY
     beq @done
     jsl rt_vblank
-    lda test_flags
-    and #$01
-    beq :+
-    jsl rt_apu_frame
-:   rep #$20
+    rep #$20
     .a16
     inc FRAMES
     sep #$20
@@ -318,7 +259,7 @@ zero: .byte 0
 
 .segment "TESTHDR"
 test_trace: .faraddr 0          ; set by tools/snes/runtime_test.py
-test_flags: .byte 0             ; bit 0: upload the sound program, send packets
+            .byte 0
 
 .segment "HEADER"
     .byte "TMNT3 RUNTIME TEST   "

@@ -1,7 +1,7 @@
 """The SNES port's sound program (snes/sound/, docs/snes-port.md 3.7): its
-pieces without an emulator, then the standalone test: stage 2's APU writes
-recorded from the NES (Mesen), played through the sound program in snes9x,
-the audio compared (tools/snes/apu_test.py, apu_compare.py).
+pieces without an emulator, then the standalone test: the sound driver's
+requests and runs recorded from the NES (Mesen) up to stage 2, played through
+the sound program in snes9x, the audio compared with the NES's (tools/snes/apu_test.py, apu_compare.py).
 
 The standalone test needs the ROM (or the byte-identical build/tmnt3.nes),
 the Mesen core and the snes9x core; it is skipped without them."""
@@ -10,15 +10,9 @@ import os
 import numpy as np
 import pytest
 
-from tools.snes import apu_build, apu_packets, brr, spcasm
-from tools.snes import disasm
+from tools.snes import apu_build, apu_packets, brr
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def test_program_assembles_and_fits():
-    at, code = spcasm.assemble(apu_build.SRC)
-    assert at == apu_build.LOAD and at + len(code) <= apu_build.TABLES
 
 
 def test_waveforms_are_exact():
@@ -71,13 +65,7 @@ def standalone(rom, core, tmp_path_factory):
     out = str(tmp_path_factory.mktemp("sound") / "stage2")
     log, audio, stage = apu_log.record("stage2", 2700, rom)
     apu_log.save(log, audio, out)
-    image, _ = apu_build.build(rom, disasm.CDL)
-    sfc = out + ".sfc"
-    n = apu_test.build_rom(apu_packets.packets(log), image, sfc)
-    for suffix, mute in [("", 0)] + [("_" + v, 0x1F & ~(1 << i))
-                                     for i, v in enumerate(apu_test.VOICES[:3])]:
-        pcm, rate = apu_test.play(sfc, n, mute)
-        apu_test.save_wav(out + "_snes%s.wav" % suffix, pcm, rate)
+    apu_test.render(apu_test.messages("stage2", 2700, rom), out, apu_test.VOICES[:3])
     return out, stage
 
 
@@ -118,19 +106,10 @@ def test_driver_runs_per_vblank_match_the_nes(rom, core):
     if not os.path.exists(sfc):
         pytest.skip("no SNES build (make snes)")
     frames = 4000
-    lbl = os.path.join(ROOT, "build", "tmnt3-snes.lbl")
-    driver = os.path.exists(lbl) and ".snd_items" in open(lbl).read()
-    if driver:
-        # the SPC700 driver build (SPC_DRIVER=1): the runs the 65816 sends,
-        # against the NES's runs and play_sound's starts (the intro has one,
-        # its music: the driver's own starts are the sound program's)
-        rows = sound_ticks.compare(sound_ticks.record_nes_driver(frames, rom, story=True),
-                                   sound_ticks.record_snes(frames, sfc, story=True, driver=True))
-    else:
-        rows = sound_ticks.compare(sound_ticks.record_nes(frames, rom, story=True),
-                                   sound_ticks.record_snes(frames, sfc, story=True))
+    rows = sound_ticks.compare(sound_ticks.record_nes(frames, rom, story=True),
+                               sound_ticks.record_snes(frames, sfc, story=True))
     story = next(i for i, r in enumerate(rows) if r[0] == STORY_SOUND)
-    assert story > (0 if driver else 40) and len(rows) - story > 20
+    assert story > 0 and len(rows) - story > 20
     intro = [r[4] - r[3] for r in rows[:story]]
     assert max(map(abs, intro)) <= 2, intro
     steps = [(rows[i][0], rows[i][2], (rows[i][4] - rows[i][3]) - (rows[i - 1][4] - rows[i - 1][3]))

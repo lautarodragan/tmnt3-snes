@@ -102,12 +102,10 @@ write its full sha into `disassembly.ref` and commit both together.
    (`tools/snes/emu.py`: the SNES console; `tools/snes/sync.py`: the SNES
    machines added to `tools.emu.sync`'s).
 
-The sound: by default the game's sound driver (bank 26) runs on the SPC700,
-translated to SPC700 code (`tools/snes/sound_xlate.py`), and the 65816 only
-sends it the sound starts and the runs (`make snes`, `SPC_DRIVER=1`;
-[`docs/snes-native.md`](docs/snes-native.md) 6). `make snes SPC_DRIVER=0`
-builds the earlier path, kept for comparison: the driver on the 65816 and a
-packet of its APU writes per run to the SPC700.
+The sound: the game's sound driver (bank 26) runs on the SPC700, translated
+to SPC700 code (`tools/snes/sound_xlate.py`), and the 65816 only sends it the
+sound starts and the runs ([`docs/snes-native.md`](docs/snes-native.md) 6).
+The last commit with the earlier path, the driver on the 65816, is 9eaeaa5.
 
 The dependency is one way: nothing in the disassembly refers to this
 repository.

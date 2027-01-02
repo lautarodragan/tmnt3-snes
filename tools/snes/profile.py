@@ -26,16 +26,12 @@ def runtime_labels():
     """[(address, label)] of the runtime, every label of its procs (the
     runtime assembled with debug information into a temporary directory)."""
     import re
-    from tools.snes import bench
     mods = ["boot"] + ["runtime/" + m for m in RT_MODULES]
-    defines = []
-    for d in bench.build_options():          # (the runtime as the last `make snes` built it)
-        defines += ["-D", d]
     with tempfile.TemporaryDirectory() as tmp:
         objs = []
         for m in mods:
             o = os.path.join(tmp, m.replace("/", "_") + ".o")
-            subprocess.check_call(["ca65", "--cpu", "65816", "-g"] + defines + ["-I", "snes", "-I", "snes/runtime",
+            subprocess.check_call(["ca65", "--cpu", "65816", "-g", "-I", "snes", "-I", "snes/runtime",
                                    "-I", "build/snes", "-I", "build/snes/src", "--bin-include-dir", "build/snes", "-o", o,
                                    "snes/%s.asm" % m], cwd=ROOT)
             objs.append(o)
@@ -73,7 +69,7 @@ def program_labels():
     with tempfile.TemporaryDirectory() as tmp:
         obj, dbg, rom = (os.path.join(tmp, n) for n in ("p.o", "p.dbg", "p.nes"))
         from tools.snes import bench
-        subprocess.check_call(disasm.program_ca65(obj, bench.build_options()), cwd=ROOT)
+        subprocess.check_call(disasm.program_ca65(obj), cwd=ROOT)
         subprocess.check_call(["ld65", "-C", "snes/program.cfg", "--dbgfile", dbg, "-o", rom, obj], cwd=ROOT)
         info = nesdbg.parse(dbg)
     out = {}

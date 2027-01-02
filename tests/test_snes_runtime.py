@@ -1,8 +1,8 @@
 """The SNES port's runtime (snes/runtime/) against the NES: a trace of the
-game's PPU, mapper and APU accesses recorded from Mesen, played through the
-runtime in snes9x; after every frame VRAM (tilemaps, CHR images), CGRAM,
-OAM and the sound packet must be what the NES state becomes under the
-port's rules (tools/snes/runtime_test.py, docs/snes-port.md 3.3-3.7).
+game's PPU and mapper accesses recorded from Mesen, played through the
+runtime in snes9x; after every frame VRAM (tilemaps, CHR images), CGRAM
+and OAM must be what the NES state becomes under the
+port's rules (tools/snes/runtime_test.py, docs/snes-port.md 3.3-3.6).
 
 Needs the ROM (or the byte-identical build/tmnt3.nes), the Mesen core and
 the snes9x core; skipped without them."""
@@ -25,8 +25,8 @@ def result(rom, core, recording):
     if not os.path.exists(snes.SNES9X):
         pytest.skip("no snes9x core (make snes-cores)")
     rec, rom_data = recording
-    sfc, labels = runtime_test.build_rom(rec, rom, apu=True)
-    return runtime_test.run(rec, rom_data, sfc, labels, apu=True)
+    sfc, labels = runtime_test.build_rom(rec, rom)
+    return runtime_test.run(rec, rom_data, sfc, labels)
 
 
 @pytest.fixture(scope="module")
@@ -49,13 +49,6 @@ def test_vblank_budget(result):
     stats, first, (deferred, overruns, maxline) = result
     assert overruns == 0                # every flush ended within the vblank
     assert 225 <= maxline <= 261
-
-
-def test_apu_packets(result):
-    stats, first, _ = result
-    assert stats["apu packet differs"] == 0, first.get("apu")
-    assert stats["apu packet ok"] == FRAMES
-    assert stats["sound program has the last packet"] == 1
 
 
 def test_pictures_match_the_nes(result):

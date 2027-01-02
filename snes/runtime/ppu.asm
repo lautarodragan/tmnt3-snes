@@ -1126,11 +1126,14 @@ val:
     .a8
 val:
     sta rt_val
+.ifndef RT_TEST
     lda f:apu_chunk         ; (APU_POLL)
     ora f:apu_queued
     beq :+
     jsl rt_apu_poll
-:   lda rt_w
+:
+.endif
+    lda rt_w
     bne @second
     lda rt_val
     and #$3F

@@ -32,12 +32,10 @@
 .export rt_apu_w12, rt_apu_w13, rt_apu_w15, rt_apu_w17
 .export rt_apu_x00, rt_apu_x01, rt_apu_x02, rt_apu_x03
 .import rt_apu_blocks, RT_APU_START
-.ifdef SPC_DRIVER
 .import rt_apu_fast, SND_RING_BLOCKS
 .importzp RT_APU_FAST_CHUNK, SND_RING_K
 .import SND_FILL0_BLOCKS
 .import rt_apu_fill0: far
-.endif
 
 APUIO0 = $2140
 APUIO1 = $2141
@@ -56,10 +54,8 @@ apu_reg:        .res 1
 apu_ptr:        .res 3
 apu_left:       .res 2
 apu_blocks:     .res 1
-.ifdef SPC_DRIVER
 apu_aram:       .res 2      ; rt_apu_upload's loader phase: the block's sound-RAM address
 apu_n:          .res 2      ;   the chunk's transfers
-.endif
 apu_busy:       .res 1
 apu_chunk:      .res 1      ; the next chunk of the packet on its way: its offset in
                             ; apu_fifo (0: none on its way)
@@ -81,29 +77,10 @@ apu_last_mute:  .res 1
 ; it is enabled (apu_store's work, folded for the register); $4015 and an
 ; indexed store past $4013 go through apu_store. A and P kept
 .macro APU_W n
-.ifdef SPC_DRIVER
     php
     phx
     ldx #n
     jmp snd_apu_req
-.else
-    php
-    sep #$20
-    sta f:rt_apu_packet + n
-    pha
-    lda f:rt_apu_packet + 20 + (n >> 3)
-    ora #(1 << (n & 7))
-    sta f:rt_apu_packet + 20 + (n >> 3)
-.if (n & 3) = 3 && n < $10
-    lda f:apu_enabled
-    and #(1 << (n >> 2))
-    ora f:rt_apu_packet + 23
-    sta f:rt_apu_packet + 23
-.endif
-    pla
-    plp
-    rtl
-.endif
 .endmacro
 
 .macro APU_X n
@@ -145,18 +122,10 @@ slow:
 .endmacro
 
 .macro APU_W_SLOW n
-.ifdef SPC_DRIVER
     php
     phx
     ldx #n
     jmp snd_apu_req
-.else
-    php
-    sep #$20
-    sta f:apu_val
-    lda #n
-    jmp apu_store
-.endif
 .endmacro
 
 rt_apu_w00: APU_W $00
@@ -333,13 +302,8 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     lda apu_queued
     beq @out
     lda APUIO1              ; the sound program still busy with the last packet
-.ifdef SPC_DRIVER
-    and #$10                ; (the driver build: bit 4, the rest its requests and
+    and #$10                ; (bit 4, the rest its requests and
     beq @out                ; flags: rt_snd_feed, rt_snd_sel)
-.else
-    cmp #$52
-    bne @out
-.endif
     rep #$20
     .a16
     lda apu_tail
@@ -383,9 +347,7 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
 ; not 0 (APU_POLL). Keeps every register and the data bank
 .proc rt_apu_poll
     php
-.ifdef SPC_DRIVER
-    sei                     ; (the driver build polls from rt_snd_tick and the idle
-.endif                      ; loop too: an IRQ's NMI handler must not poll inside one)
+    sei                     ; (polled from rt_snd_tick and the idle
     sep #$20
     .a8
     pha
@@ -447,7 +409,6 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
 
 ; from the NMI: the queue's next packet, if it can go (keeps every register)
 .proc rt_apu_pump
-.ifndef RT_TEST
     php
     sep #$20
     .a8
@@ -460,7 +421,6 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
 @out:
     pla
     plp
-.endif
     rtl
 .endproc
 
@@ -480,17 +440,10 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     lda apu_busy            ; an NMI in the middle of rt_apu_frame: these
     beq :+                  ; writes go with the next packet
     jmp @skip
-.ifndef RT_TEST
 :   lda apu_queued          ; the queue full: these writes go with the next
     cmp #APU_QUEUE          ; packet
     bcc :+
     jmp @skip
-.else
-:   lda APUIO1              ; (tests: sent at once, the sound program ready)
-    cmp #$52
-    beq :+
-    jmp @skip
-.endif
 :   inc apu_busy
     lda rt_apu_mute
     sta rt_apu_packet + 25
@@ -572,71 +525,13 @@ APU_QUEUE = 4               ; packets (32 bytes apart in apu_fifo, 8 slots)
     .a8
     lda f:round3,x
     sta a:0,y
-.ifndef RT_TEST
     lda apu_head
     inc a
     and #7
     sta apu_head
     inc apu_queued
     jsr start_next
-.else
-    ; (tests: sent at once)
-    sta apu_left
-@xfer:
-    lda a:1,y
-    sta APUIO1
-    lda a:2,y
-    sta APUIO2
-    lda a:3,y
-    sta APUIO3
-    inc apu_token
-    lda apu_token
-    sta APUIO0
-:   cmp APUIO0
-    bne :-
-    iny
-    iny
-    iny
-    lda apu_left
-    sec
-    sbc #3
-    sta apu_left
-    bne @xfer
-.endif
 @sent:
-.ifdef RT_TEST
-    ; tests: every packet sent, at RT_APU_LOG + 27 * (frame & 255)
-    rep #$20
-    .a16
-    lda rt_apu_frames
-    and #$00FF
-    sta f:RT_APU_LOG - 2        ; (scratch)
-    asl
-    asl
-    asl
-    asl
-    asl                         ; * 32
-    sec
-    sbc f:RT_APU_LOG - 2
-    sec
-    sbc f:RT_APU_LOG - 2
-    sec
-    sbc f:RT_APU_LOG - 2
-    sec
-    sbc f:RT_APU_LOG - 2
-    sec
-    sbc f:RT_APU_LOG - 2        ; * 27
-    tax
-    sep #$20
-    .a8
-    ldy #0
-:   lda rt_apu_packet,y
-    sta f:RT_APU_LOG,x
-    inx
-    iny
-    cpy #PACKET
-    bne :-
-.endif
     stz rt_apu_packet + 20      ; the next frame's: nothing written yet
     stz rt_apu_packet + 21
     stz rt_apu_packet + 22
@@ -759,9 +654,7 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
     sta APUIO0
 :   cmp APUIO0
     bne :-
-.ifdef SPC_DRIVER
     jsl fast_upload             ; (the IPL loaded the loader: the rest through it)
-.endif
 :   lda APUIO1                  ; the program's "OK"
     cmp #'O'
     bne :-
@@ -776,8 +669,7 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
     rtl
 .endproc
 
-.ifdef SPC_DRIVER
-; the SPC700 driver build: the image but the ring through the loader the IPL
+; the image but the ring through the loader the IPL
 ; started (tools/snes/apu_build.py LOADER): port 0 a counter, a chunk's header
 ; (sound-RAM address, transfers: at most RT_APU_FAST_CHUNK) then its transfers
 ; of 3 bytes, each echoed; a header of 0 transfers starts the program. DB $80,
@@ -909,9 +801,7 @@ round3:                     ; a length rounded up to whole transfers of 3 bytes
 .endproc
 
 .segment "CODE"
-.endif
 
-.ifndef RT_TEST
 ; --- the sound driver's multiplications (bank 26, the SNES build) ------------
 ; set_note_length's and scale_by_timer's loops (one add per unit of the
 ; multiplier, up to 16 and 256) by the multiplier: the same RAM as the loops
@@ -1014,10 +904,9 @@ SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
     .a16
     bra @shift
 .endproc
-.endif
 
 
-; --- the sound driver on the SPC700 (SPC_DRIVER; docs/snes-native.md 6) ------------
+; --- the sound driver on the SPC700 (docs/snes-native.md 6) ------------
 ; The driver runs in the sound program (tools/snes/sound_xlate.py); the 65816
 ; sends it items, in the order the game makes them: 1 id (play_sound's
 ; sound_start), 2 (stop_all_sounds), 3 id (bank 5's store to
@@ -1028,7 +917,6 @@ SND_RELEASE_TIMER = $018F       ; sound_release_timer,x
 ; ending at its run (the sound program applies the writes of each message as
 ; one packet: one per run, as before). After each message the sound program
 ; has sound_channel_id+4 and +5 on ports 2 and 3 (rt_snd_sync).
-.ifdef SPC_DRIVER
 .export rt_snd_start, rt_snd_stop, rt_snd_ch4, rt_snd_clear7, rt_snd_tick, rt_snd_sync, snd_items
 .export rt_snd_feed, rt_snd_sel, rt_snd_sel_end, snd_drain
 .import rt_bank_select
@@ -1795,4 +1683,3 @@ rt_snd_sync:
     plp
     rtl
 .segment "CODE"
-.endif

@@ -1,57 +1,40 @@
 # The SNES port's sound
 
-The NES APU (2A03) played by the SNES's sound CPU (SPC700) and DSP, from a
-register shadow the 65816 sends each frame. Design: `docs/snes-port.md`,
-3.7. Status: milestone 3, the SPC700 side done and checked standalone; the
-65816 side (the `apu_*` macros of `src/hw.inc`, the upload at start-up, the
-packet in the NMI) waits for the `src/hw.inc` pass.
+The game's sound driver (bank 26) and the NES APU (2A03) it writes, both on
+the SNES's sound CPU (SPC700) and DSP. The 65816 sends the driver's requests
+and its runs; the sound program runs the driver, translated to SPC700 code,
+and plays what it writes. Design: `docs/snes-native.md` 6 (the driver),
+`docs/snes-port.md` 3.7 (the APU).
 
 | File | What |
 |---|---|
-| `snes/sound/apu.s` | the SPC700 program (Sony syntax, `tools/snes/spcasm.py`) |
-| `tools/snes/apu_build.py` | its image: program, tables, samples (`make snes-sound` → `build/snes/apu.bin`) |
-| `tools/snes/apu_packets.py` | the per-frame packet from the frame's APU writes: the reference for the 65816 side |
+| `apu.s` | the sound program: the messages' receiver, the NES APU on the DSP (Sony syntax, `tools/snes/spcasm.py`) |
+| `tick.s` | the messages: requests and runs of the driver, the apply's time, the flags for `bank_select_copy` |
+| `ring.s` | the longest DMC sample ($BB) from a ring the 65816 keeps filled |
+| `loader.s` | the upload's second stage |
+| `tools/snes/sound_xlate.py` | bank 26's code to SPC700 code |
+| `tools/snes/apu_build.py` | the image: program, driver, tables, samples, the driver's data (`make snes-sound`: `build/snes/apu.bin`) |
+| `tools/snes/sound_harness.py` | the translated driver against the NES's: the same requests, the APU writes run for run |
 | `tools/snes/apu_log.py` | records the APU writes per frame and the NES audio (Mesen) |
-| `snes/sound/player.asm`, `player.cfg` | a test ROM: uploads the image, sends recorded packets |
+| `player.asm`, `player.cfg` | a test ROM: uploads the image, sends recorded messages |
 | `tools/snes/apu_test.py`, `apu_compare.py` | plays a recording in snes9x and compares the audio (`make snes-sound-test`) |
-| `tools/snes/brr.py` | BRR encoder (new) and decoder (from the contra3 disassembly) |
-| `tests/test_snes_sound.py` | unit checks and the standalone comparison |
+| `tools/snes/apu_packets.py` | the APU registers' state per frame, for the expected pitches |
+| `tools/snes/brr.py` | BRR encoder and decoder (the decoder from the contra3 disassembly) |
+| `tests/test_snes_sound.py`, `test_snes_spc_driver.py` | unit checks, the standalone comparisons, the runs per vblank |
 
 ## Protocol
 
-After the IPL upload (image at `$0200`, started there) the program writes
-`"O"`, `"K"` to ports 1 and 2, then `"R"` on port 1 whenever it waits for a
-packet (the 65816 starts one only then). A packet goes as transfers of 3
-bytes: bytes 3i..3i+2 of its *wire form* to ports 1-3, then a new token
-(any value other than the previous one; the 65816 counts up from the value
-that started the program) to port 0; the program reads the three bytes and
-echoes the token on port 0, and the 65816 waits for the echo before the
-next transfer. The program knows the length from the first transfer; after
-the last it applies the packet (a few hundred SPC700 cycles) and waits for
-the next.
+After the upload the program writes `"O"`, `"K"` to ports 1 and 2; then port 1
+says when it waits for a message (bit 4), what it asks for (`ring.s`) and
+`tick.s`'s flags. A message goes as transfers of 3 bytes to ports 1-3, each
+announced by a new token on port 0 (the 65816 counts up) and echoed there by
+the program; its first transfer says its length (`tick.s`: items of 3 bytes,
+at most 8, a run the last; or a header for the ring's data). After a run
+ports 2 and 3 hold `sound_channel_id`+4 and +5.
 
-The wire form (`tools/snes/apu_packets.py`, `wire()`): bytes 20, 21 and 22
-of the packet below (bit 7 of the third set when bytes 23-25 follow), then
-bytes 23-25 if so (the 65816 sends them when the DMC command is not 0 or
-bytes 23 or 25 differ from the last ones sent), then the values of the
-registers written this frame, in register order. The program keeps the
-values of the registers not written and bytes 23 and 25 (the DMC command
-is 0 when not sent). A frame that writes 5 registers is 3 transfers.
-
-Packet (`tools/snes/apu_packets.py`):
-
-| Bytes | Content |
-|---|---|
-| 0-19 | `$4000-$4013`, the last value written |
-| 20, 21, 22 | which of `$4000-$4007`, `$4008-$400F`, `$4010-$4013` were written this frame (one bit each) |
-| 23 | length counter running, bit 0 pulse 1 .. bit 3 noise (set by a length load while enabled, cleared by `$4015`) |
-| 24 | DMC: 0 none, 1 stop, 2 start if idle, 3 restart |
-| 25 | debug: mute DSP voices (bit n = voice n) |
-| 26 | 0 |
-
-The 65816 side keeps the state the packet needs as the writes happen, in
-order (bytes 23-24 depend on it: `$4015` and the length loads come in
-either order in the same frame).
+The driver's writes to `$4000-$4015` go to the registers' copy (`pkt`), the
+mask of those written and the channels' running lengths; the apply turns them
+into DSP settings once a run, 13 ms after its message.
 
 ## Channels
 
@@ -111,11 +94,6 @@ music and the play's sound effects), snes9x against Mesen:
 
 ## Remaining work
 
-* The 65816 side (done: snes/runtime/apu.asm): the `apu_*` macros in
-  `src/hw.inc` keep the shadow (`apu_packets.py` in 65816), the runtime
-  uploads `apu.bin` at start-up, and each run of the sound driver
-  (`update_sound`, `update_sound_lagged`) ends a packet, queued and sent a
-  chunk at a time (docs/snes-native.md 9.1, "Sound driver runs").
 * Listening tests by a person (`out/sound/stage2_nes.wav` against
   `stage2_snes.wav`, and the per-voice files from `--solo`); the other
   stages' music and every sound effect id.

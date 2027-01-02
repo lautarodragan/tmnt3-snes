@@ -40,14 +40,15 @@ def nes_labels(lbl=None):
     return sound_xlate.data_labels(lbl)
 
 
-def record(play_name, frames, lbl, rom=None):
-    """[run] from power-on: each {'req': [...], 'paused': v, 'writes': [(reg, v)]}."""
+def record(play_name, frames, lbl, rom=None, audio=None):
+    """[run] from power-on (audio, a list: gets each emulated frame's (runs so
+    far, the core's audio) until `frames` of them): each {'req': [...], 'paused': v, 'writes': [(reg, v)]}."""
     from tools.emu import plays, retro
     from tools.emu.rom import rom_path
     L = nes_labels(lbl)
     sf = L["sound_frame"]
     stop_loop = L["sound_stop_all"] + 3          # its `sta sound_channel_id,x`
-    c = retro.Console(rom_path(rom))
+    c = retro.Console(rom_path(rom), audio=audio is not None)
     c.watch(0x4000, 0x16)
     for a in (0x45, 0x0110, 0x010C, 0x0120, 0x07C0):
         c.watch(a)
@@ -102,6 +103,8 @@ def record(play_name, frames, lbl, rom=None):
         for _ in range(n):
             run1(1)
             take()
+            if audio is not None:
+                audio.append((len(runs), bytes(c.take_audio())))
     c.run = run
     play = plays.PLAYS[play_name]
     p = plays.Play(play.name, play.stage, frames, play.seed, players=play.players,
@@ -111,6 +114,13 @@ def record(play_name, frames, lbl, rom=None):
         done += 1
         if len(runs) >= frames:
             break
+    # (the core keeps the watches, not the console: off, for the next console
+    # in this process)
+    c.watch(0x4000, 0x16, on=False)
+    for a in (0x45, 0x0110, 0x010C, 0x0120, 0x07C0, 0x2A, 0xE9):
+        c.watch(a, on=False)
+    c.watch_reads(0x45, on=False)
+    c.close()
     return runs
 
 
@@ -119,7 +129,7 @@ class SpcDriver:
     banks at HARNESS_BANKS and bank $1A's data at its NES address."""
 
     def __init__(self, lbl, scratch, nes=None, image=None):
-        """image: (bytes, info) of tools/snes/apu_build.build_driver (the
+        """image: (bytes, info) of tools/snes/apu_build.build (the
         ROM's sound program, at its layout) instead of the harness's."""
         from tools.snes import spc_cpu
         if image:
@@ -211,7 +221,7 @@ def main(argv):
     ap.add_argument("--lbl", help="an ld65 -Ln file for bank $1A's labels (default: the NES build's)")
     ap.add_argument("--scratch", default=os.path.join(disasm.BUILD, "sound_harness.s"))
     ap.add_argument("--rom-layout", action="store_true",
-                    help="compare: the driver build's sound program (apu_build.build_driver) as the ROM has it")
+                    help="compare: the sound program as the ROM has it (apu_build.build)")
     a = ap.parse_args(argv)
     if a.cmd == "record":
         runs = record(a.arg, a.frames, a.lbl)
@@ -225,7 +235,7 @@ def main(argv):
         image = None
         if a.rom_layout:
             from tools.snes import apu_build
-            image = apu_build.build_driver(disasm.NES_ROM, disasm.CDL, a.lbl)
+            image = apu_build.build(disasm.NES_ROM, disasm.CDL, a.lbl)
         bad, d = compare(runs, a.lbl, a.scratch, image=image)
         rc = sorted(d.run_cycles)
         print("%d runs, %d differ; SPC700 instructions %.0f a run; cycles a run: mean %.0f, "

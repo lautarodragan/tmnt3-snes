@@ -206,14 +206,11 @@ what goes away is the switching cost. The sound driver's partial switches
 
 ## 6. Sound
 
-**By default (SP2, 2027-01) the driver runs on the SPC700** (`make snes`,
-SPC_DRIVER=1: below, "Status (SP)" and SP2's rounds): the 65816 sends the
-sound starts and the runs, the sound program runs bank 26's driver
-translated to SPC700 code and applies its APU writes. The old path is kept
-for comparison, `make snes SPC_DRIVER=0`: the driver on the 65816 and the
-SPC700 player given one packet per run of the driver, sent a chunk at a
-time while the frame goes on (no waiting on the SPC; 9.1, "Sound driver
-runs").
+**The driver runs on the SPC700** (below, "Status (SP)" and SP2's rounds):
+the 65816 sends the sound starts and the runs, the sound program runs bank
+26's driver translated to SPC700 code and applies its APU writes. The last
+commit with the old path (the driver on the 65816, `SPC_DRIVER=0`) is 9eaeaa5;
+the notes below compare the two and name the option as it was then.
 
 **Backlog milestone: the sound driver on the SPC700.** Port the game's 6502
 sound driver (bank 26, `sound_frame` and `sound_start`, shared with

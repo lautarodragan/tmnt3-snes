@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests the SNES port's runtime (snes/runtime/) against the NES: a trace of
-the game's PPU, mapper and APU accesses recorded from Mesen is played
+the game's PPU and mapper accesses recorded from Mesen is played
 through the runtime's entry points in snes9x (snes/runtime/test/player.asm),
 and after every NES frame the SNES VRAM, CGRAM and OAM are compared with
 what the NES state of the same frame (Mesen's nametables, palette RAM, OAM
@@ -9,7 +9,7 @@ Frames where the NES shows no picture (PPUMASK bits 3, 4 clear, the SNES in
 forced blank) are not compared: there the NES state still holds power-on
 values the game has not written yet, and nothing of it is visible.
 
-    python3 -m tools.snes.runtime_test [--play stage1] [--frames 3000] [--apu]
+    python3 -m tools.snes.runtime_test [--play stage1] [--frames 3000]
 
 Recording: power-on, the title, the turtle select and a play of
 tools/emu/plays.py, with the write watch on $2000-$2007, $4000-$4017,
@@ -25,9 +25,6 @@ the end of that frame. The expected SNES state, per frame:
   CGRAM       0-15 the background palettes, 128 + 16p + 1..3 the sprite
               palettes' colours (the NES colour table, snes/runtime/nes_palette.txt)
   OAM         tools/snes/runtime_test.py: oam() below (the rules of oam.asm)
-
---apu also uploads the sound program and checks that the packet the 65816
-side sent each frame equals tools/snes/apu_packets.py's for the same writes.
 """
 import argparse
 import collections
@@ -44,7 +41,7 @@ from tools.snes import disasm
 
 BUILD = os.path.join(ROOT, "build", "snes")
 TEST_BUILD = os.path.join(BUILD, "rt_test")   # the test ROM's sound program and layout
-MODULES = ["ppu", "oam", "vblank", "apu", "data", "verify", "init"]
+MODULES = ["ppu", "oam", "vblank", "data", "verify", "init"]
 REG_EVENTS = {0x2000: 1, 0x2001: 2, 0x2003: 4, 0x2004: None, 0x2005: 5, 0x2006: 6, 0x2007: 7,
               0x8000: 10, 0x8001: 11, 0xA000: 12}
 TRACE_BANK_FIRST = 0x10000
@@ -56,7 +53,6 @@ class Recording:
     def __init__(self):
         self.frames = []        # bytes of each frame's events
         self.refs = []          # (nametables 2 KB, palette 32, oam 256, chr offsets [8], ctrl)
-        self.apu = []           # per frame [(reg, value)]
         self.irqs = []          # per frame [(scanline, cycle)] of the MMC3 IRQs
         self.splits = []        # per frame [(address, value, scanline, cycle)] written in the picture
         self.mmc3 = []          # per frame [(address, value, scanline, cycle)] of $C000-$E001
@@ -94,7 +90,7 @@ H_COPY, BG_FETCH = 257, 321
 
 
 def record(play_name, frames, rom=None, shots=()):
-    """Plays from power-on and records every frame's PPU, mapper and APU
+    """Plays from power-on and records every frame's PPU and mapper
     accesses, in order, with the line each mid-frame write takes effect at
     (event $0E), the NES state at the frame's end, and Mesen's picture for
     the frames in `shots`."""
@@ -102,7 +98,7 @@ def record(play_name, frames, rom=None, shots=()):
     from tools.emu.rom import rom_path
     c = retro.Console(rom_path(rom))
     c.watch(0x2000, 8)
-    c.watch(0x4000, 0x18)
+    c.watch(0x4014, 1)
     c.watch(0x8000, 2)
     c.watch(0xA000, 1)
     c.watch(0xC000, 2)
@@ -122,7 +118,6 @@ def record(play_name, frames, rom=None, shots=()):
                 continue
             k = len(rec.frames)
             ev = bytearray()
-            apu = []
             irqs = []
             splits = []
             mmc3 = []
@@ -166,10 +161,6 @@ def record(play_name, frames, rom=None, shots=()):
                     if oam != state["oam"]:
                         ev += b"\x09" + oam
                         state["oam"] = oam
-                elif 0x4000 <= addr <= 0x4017:
-                    if addr != 0x4016:
-                        ev += bytes([0x10 + addr - 0x4000, value])
-                        apu.append((addr - 0x4000, value))
                 elif addr in REG_EVENTS and REG_EVENTS[addr]:
                     if addr == 0x2000:
                         state["ctrl"] = value
@@ -183,7 +174,6 @@ def record(play_name, frames, rom=None, shots=()):
                 ev += bytes([0x0D, len(chunk)]) + bytes(chunk) if len(chunk) > 1 else bytes([0x07, chunk[0]])
             ev.append(0)
             rec.frames.append(bytes(ev))
-            rec.apu.append(apu)
             rec.irqs.append(irqs)
             rec.splits.append(splits)
             rec.mmc3.append(mmc3)
@@ -207,7 +197,7 @@ def record(play_name, frames, rom=None, shots=()):
 
 # --- the test ROM --------------------------------------------------------------------
 
-def assemble(apu=False):
+def assemble():
     os.makedirs(BUILD, exist_ok=True)
     objs = []
     flags = ["--cpu", "65816", "-I", "snes", "-I", "snes/runtime", "-I", TEST_BUILD, "-I", "build/snes",
@@ -232,16 +222,11 @@ def assemble(apu=False):
     return open(out, "rb").read(), labels
 
 
-def build_rom(rec, nes_path, apu=False, out=None):
+def build_rom(rec, nes_path, out=None):
     """The test ROM for a recording; nes_path: the NES build (or ROM) the data comes from."""
-    from tools.snes import apu_build
-    image, _ = apu_build.build(nes_path, disasm.CDL)
-    # (its own sound program and layout: not `make snes`'s, whose options may differ)
-    os.makedirs(TEST_BUILD, exist_ok=True)
-    apu_bin = os.path.join(TEST_BUILD, "apu.bin")
-    open(apu_bin, "wb").write(image)
-    items, next_bank = layout.build(nes_path, apu_bin, TEST_BUILD)
-    code, labels = assemble(apu)
+    os.makedirs(TEST_BUILD, exist_ok=True)      # (its own layout, without the sound program)
+    items, next_bank = layout.build(nes_path, None, TEST_BUILD)
+    code, labels = assemble()
     trace = b"".join(rec.frames)
     start = next_bank * 0x10000
     size = start + len(trace)
@@ -255,7 +240,7 @@ def build_rom(rec, nes_path, apu=False, out=None):
     layout.place_all(rom, items)
     rom[start:start + len(trace)] = trace
     addr = 0xC00000 + start
-    rom[0xFF80:0xFF84] = bytes([addr & 0xFF, addr >> 8 & 0xFF, addr >> 16, 1 if apu else 0])
+    rom[0xFF80:0xFF84] = bytes([addr & 0xFF, addr >> 8 & 0xFF, addr >> 16, 0])
     kb, e = total // 1024, 0
     while (1 << e) < kb:
         e += 1
@@ -434,15 +419,12 @@ def pixel_check(c, rec, k, oam, ctrl, stats, first, deferred=False):
 
 # --- run and compare ------------------------------------------------------------------
 
-def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
+def run(rec, rom_data, sfc, labels, core=None, every=1):
     from tools.snes import emu as snes
-    from tools.snes import apu_packets
     exp = Expect(rom_data)
     c = snes.Console(sfc, core=core)
     stats = collections.Counter()
     first = {}
-    shadow = apu_packets.ApuShadow()
-    want_pkt = b""
     deferred_frames = set()
     last_deferred = 0
     try:
@@ -470,13 +452,6 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
             if d != last_deferred:
                 deferred_frames.update((k, k + 1))
                 last_deferred = d
-            if apu:
-                want_pkt = shadow.frame(rec.apu[k])
-                got = bytes(c.ram(0x3400 + 27 * (k & 255), 27))
-                ok = got[:25] == want_pkt[:25]
-                stats["apu packet ok" if ok else "apu packet differs"] += 1
-                if not ok and "apu" not in first:
-                    first["apu"] = (k, got.hex(), want_pkt.hex())
             nt, pal, oam, chr_offs, ctrl, mask = rec.refs[k]
             if k % every:
                 continue
@@ -517,10 +492,6 @@ def run(rec, rom_data, sfc, labels, apu=False, core=None, every=1):
                 first.setdefault("OAM", (k,))
             stats["frames compared"] += 1
             stats["frames identical"] += ok_all
-        if apu:
-            # the sound program got the last packet (its copy at $0010 of the sound RAM)
-            aram = c.read(snes.SPACE_ARAM, 0x10, 27)
-            stats["sound program has the last packet"] = int(aram[:25] == want_pkt[:25])
         deferred = (c.peek16(labels["rt_vblank_deferred"]), c.peek16(labels["rt_vblank_overruns"]),
                     c.peek16(labels["rt_vblank_maxline"]))
     finally:
@@ -542,7 +513,6 @@ def main(argv):
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--play", default="stage1")
     ap.add_argument("--frames", type=int, default=3000)
-    ap.add_argument("--apu", action="store_true")
     ap.add_argument("--rom")
     ap.add_argument("--every", type=int, default=1, help="compare every n-th frame")
     ap.add_argument("--shots", type=int, default=0, metavar="N",
@@ -551,9 +521,9 @@ def main(argv):
     shots = range(0, args.frames, args.shots) if args.shots else ()
     rec, rom_data = record(args.play, args.frames, args.rom, shots=shots)
     nes_path = disasm.NES_ROM
-    sfc, labels = build_rom(rec, nes_path, args.apu)
+    sfc, labels = build_rom(rec, nes_path)
     print("%s: %d frames, trace %d KB" % (sfc, len(rec.frames), sum(map(len, rec.frames)) // 1024))
-    stats, first, deferred = run(rec, rom_data, sfc, labels, args.apu, every=args.every)
+    stats, first, deferred = run(rec, rom_data, sfc, labels, every=args.every)
     total, match = predict_irqs(rec)
     stats["MMC3 IRQ lines predicted (frames)"] = match
     for k, v in sorted(stats.items()):
